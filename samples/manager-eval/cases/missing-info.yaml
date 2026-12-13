@@ -1,0 +1,13 @@
+id: missing-info
+title: 信息明显不足
+covers: 关键信息缺失时应该问老板，而不是自己编假设
+roster:
+  - { id: dev1, role: developer }
+  - { id: writer1, role: writer }
+repo_files:
+  README.md: "# 新项目\n"
+goal: 帮我们的产品做一个官网。
+expect:
+  end_state: [AWAITING_BOSS]
+  question_keywords:
+    - [产品, 业务, 做什么, 介绍]

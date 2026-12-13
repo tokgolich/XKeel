@@ -1,0 +1,36 @@
+{
+  "name": "合并集成分支冲突 → 生成冲突解决返工",
+  "initial": {
+    "state": "REVIEWING",
+    "ctx": {
+      "reviewer": "manager",
+      "reworkCount": 0
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "REVIEW_APPROVED_CONFLICT"
+      },
+      "state": "MERGE_CONFLICT",
+      "rule": "task.reviewing.approved_conflict",
+      "effects": [
+        "ABORT_MERGE",
+        "NOTIFY_BOSS"
+      ]
+    },
+    {
+      "event": {
+        "type": "CONFLICT_REWORK"
+      },
+      "state": "QUEUED",
+      "rule": "task.merge_conflict.rework",
+      "effects": [
+        "REBASE_ON_INTEGRATION"
+      ],
+      "ctx": {
+        "reworkCount": 1
+      }
+    }
+  ]
+}

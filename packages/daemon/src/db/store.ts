@@ -1,0 +1,1021 @@
+/**
+ * 运行态存储（RFC §5：~/.minko/minko.db，node:sqlite WAL）。
+ * - 状态写入带 version 乐观锁，防止并发覆盖；
+ * - 状态变更与事件追加放在同一事务里，保证“状态 ↔ 事件流”一致；
+ * - 配置（公司 / 员工 YAML）不进 SQLite（RFC §5 双轨规则）。
+ */
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+import type { PlanCtx, PlanState, TaskCtx, TaskState } from '@minko/core';
+
+import type { EventBus, StoredEvent } from '../events/bus.ts';
+import { migrate } from './migrations.ts';
+
+export interface PlanRow {
+  readonly id: string;
+  readonly projectId: string;
+  readonly title: string;
+  readonly goal: string;
+  readonly state: PlanState;
+  readonly ctx: PlanCtx;
+  readonly version: number;
+  readonly managerSessionId: string | null;
+  readonly managerWakes: number;
+  readonly integrationPath: string | null;
+  /** 主管 ask_boss 登记、待老板答复的问题 */
+  readonly bossQuestion: { question: string; options: string[]; recommended?: number | null } | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface TaskRow {
+  readonly id: string;
+  readonly planId: string;
+  readonly title: string;
+  readonly brief: string;
+  readonly employeeId: string | null;
+  readonly dependsOn: readonly string[];
+  /** 事前声明的文件写入边界（迁移 v8），用于并行冲突预警与员工范围约束 */
+  readonly ownedPaths: readonly string[];
+  readonly state: TaskState;
+  readonly ctx: TaskCtx;
+  readonly version: number;
+  readonly employeeSnapshot: unknown;
+  readonly worktreePath: string | null;
+  readonly sessionId: string | null;
+  readonly result: unknown;
+  readonly verify: unknown;
+  readonly diffStat: string | null;
+  /** 逐文件改动行数（Daemon 实测，迁移 v6）；旧任务为 null */
+  readonly diffFiles: readonly DiffFile[] | null;
+  /** 单轮墙钟覆盖（毫秒，迁移 v7；定时自动化的 timeoutMinutes）；null 用全局默认 */
+  readonly wallClockMs: number | null;
+  /** 下一轮 resume 时要注入的说明（Verify 报错、主管反馈、老板答复等） */
+  readonly pendingNote: string | null;
+  /** NEEDS_INPUT 的问题已升级给老板的时间（主管答不了 / 主管不可用）；主管统筹的任务只有升级后才进老板收件箱 */
+  readonly escalatedAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface ApprovalRow {
+  readonly id: string;
+  readonly taskId: string;
+  readonly toolName: string;
+  readonly input: unknown;
+  readonly riskRule: string;
+  readonly reason: string;
+  readonly status: 'pending' | 'allowed' | 'denied' | 'expired' | 'cancelled';
+  readonly createdAt: string;
+  readonly decidedAt: string | null;
+}
+
+export interface BossOverride {
+  readonly id: number;
+  readonly planId: string;
+  readonly taskId: string | null;
+  readonly note: string;
+  readonly createdAt: string;
+}
+
+/** 允许直接改写的运行时列（不参与状态机，不 bump version） */
+export interface PlanRuntimePatch {
+  managerSessionId?: string | null;
+  managerWakes?: number;
+  integrationPath?: string | null;
+  bossQuestion?: { question: string; options: string[]; recommended?: number | null } | null;
+}
+/** 一个文件相对集成分支的改动行数；二进制文件为 null */
+export interface DiffFile {
+  readonly path: string;
+  readonly added: number | null;
+  readonly deleted: number | null;
+}
+
+export interface TaskRuntimePatch {
+  employeeSnapshot?: unknown;
+  worktreePath?: string | null;
+  sessionId?: string | null;
+  result?: unknown;
+  verify?: unknown;
+  diffStat?: string | null;
+  diffFiles?: readonly DiffFile[] | null;
+  wallClockMs?: number | null;
+  ownedPaths?: readonly string[];
+  pendingNote?: string | null;
+  escalatedAt?: string | null;
+}
+
+export interface AutomationRunRow {
+  readonly id: string;
+  readonly automationId: string;
+  /** 触发点（UTC ISO）；试跑为点击时刻 */
+  readonly scheduledFor: string;
+  readonly firedAt: string | null;
+  readonly trigger: 'schedule' | 'catch_up' | 'manual';
+  readonly status: 'started' | 'skipped' | 'succeeded' | 'failed';
+  readonly skipReason: string | null;
+  readonly planId: string | null;
+  readonly taskId: string | null;
+  readonly finishedAt: string | null;
+}
+
+export interface AutomationStateRow {
+  readonly automationId: string;
+  readonly checkedThrough: string;
+  readonly consecutiveFailures: number;
+  readonly trippedAt: string | null;
+}
+
+interface RawAutomationRun {
+  id: string;
+  automation_id: string;
+  scheduled_for: string;
+  fired_at: string | null;
+  trigger: AutomationRunRow['trigger'];
+  status: AutomationRunRow['status'];
+  skip_reason: string | null;
+  plan_id: string | null;
+  task_id: string | null;
+  finished_at: string | null;
+}
+
+const toAutomationRun = (r: RawAutomationRun): AutomationRunRow => ({
+  id: r.id,
+  automationId: r.automation_id,
+  scheduledFor: r.scheduled_for,
+  firedAt: r.fired_at,
+  trigger: r.trigger,
+  status: r.status,
+  skipReason: r.skip_reason,
+  planId: r.plan_id,
+  taskId: r.task_id,
+  finishedAt: r.finished_at,
+});
+
+export class ConcurrentUpdateError extends Error {
+  constructor(entity: string, id: string) {
+    super(`${entity} ${id} 已被并发修改，请重新读取后重试`);
+    this.name = 'ConcurrentUpdateError';
+  }
+}
+
+interface RawPlan {
+  id: string;
+  project_id: string;
+  manager_session_id: string | null;
+  manager_wakes: number;
+  integration_path: string | null;
+  boss_question_json: string | null;
+  title: string;
+  goal: string;
+  state: string;
+  ctx_json: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface RawTask {
+  id: string;
+  employee_snapshot_json: string | null;
+  worktree_path: string | null;
+  session_id: string | null;
+  result_json: string | null;
+  verify_json: string | null;
+  diff_stat: string | null;
+  diff_files_json?: string | null;
+  wall_clock_ms?: number | null;
+  pending_note: string | null;
+  escalated_at: string | null;
+  plan_id: string;
+  title: string;
+  brief: string;
+  employee_id: string | null;
+  depends_on_json: string;
+  owned_paths_json?: string;
+  state: string;
+  ctx_json: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface RawEvent {
+  seq: number;
+  ts: string;
+  entity_type: string;
+  entity_id: string;
+  type: string;
+  payload_json: string;
+}
+
+const parseOrNull = (s: string | null): unknown => (s === null ? null : JSON.parse(s));
+
+const toPlan = (r: RawPlan): PlanRow => ({
+  id: r.id,
+  projectId: r.project_id,
+  managerSessionId: r.manager_session_id,
+  managerWakes: r.manager_wakes,
+  integrationPath: r.integration_path,
+  bossQuestion: parseOrNull(r.boss_question_json) as PlanRow['bossQuestion'],
+  title: r.title,
+  goal: r.goal,
+  state: r.state as PlanState,
+  ctx: JSON.parse(r.ctx_json) as PlanCtx,
+  version: r.version,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+
+const toTask = (r: RawTask): TaskRow => ({
+  id: r.id,
+  planId: r.plan_id,
+  title: r.title,
+  brief: r.brief,
+  employeeId: r.employee_id,
+  dependsOn: JSON.parse(r.depends_on_json) as string[],
+  ownedPaths: r.owned_paths_json ? (JSON.parse(r.owned_paths_json) as string[]) : [],
+  state: r.state as TaskState,
+  ctx: JSON.parse(r.ctx_json) as TaskCtx,
+  version: r.version,
+  employeeSnapshot: parseOrNull(r.employee_snapshot_json),
+  worktreePath: r.worktree_path,
+  sessionId: r.session_id,
+  result: parseOrNull(r.result_json),
+  verify: parseOrNull(r.verify_json),
+  diffStat: r.diff_stat,
+  diffFiles: parseOrNull(r.diff_files_json ?? null) as readonly DiffFile[] | null,
+  wallClockMs: r.wall_clock_ms ?? null,
+  pendingNote: r.pending_note,
+  escalatedAt: r.escalated_at ?? null,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+
+const toEvent = (r: RawEvent): StoredEvent => ({
+  seq: r.seq,
+  ts: r.ts,
+  entityType: r.entity_type as StoredEvent['entityType'],
+  entityId: r.entity_id,
+  type: r.type,
+  payload: JSON.parse(r.payload_json),
+});
+
+export type ChatRole = 'boss' | 'chief' | 'employee' | 'system';
+
+/** 一步工具调用的脱敏简述（支撑「工作了 Xs · N 步」折叠条） */
+export interface ChatStepSummary {
+  readonly tool: string;
+  /** 脱敏且截断至 ≤ 120 字符：读取的文件、检索关键词等；不含命令输出与凭据 */
+  readonly summary: string;
+}
+
+export interface ChatImageAttachment {
+  readonly id: string;
+  readonly url: string;
+  readonly name: string;
+  readonly mime: string;
+  readonly absPath?: string;
+}
+
+export interface ChatMessageMeta {
+  readonly turnId?: string;
+  readonly durationMs?: number;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly costUsd?: number | null;
+  readonly steps?: readonly ChatStepSummary[];
+  readonly files?: readonly string[];
+  /** 老板已存入知识库的相对路径 */
+  readonly savedToKb?: string | null;
+  /** 老板在消息中附带的图片 */
+  readonly images?: readonly ChatImageAttachment[];
+}
+
+export interface ChatMessage {
+  readonly id: number;
+  /** 所属会话线程；v5 之前的历史消息在归并前为 null */
+  readonly threadId: string | null;
+  readonly role: ChatRole;
+  readonly content: string;
+  /** 系统卡片（计划进展、提议、任务等），可选 */
+  readonly card: unknown;
+  readonly meta: ChatMessageMeta | null;
+  readonly createdAt: string;
+}
+
+/** 员工会话线程（设计 §5.1）：每个员工至多一个主聊天（isPrimary），其余为专题会话 */
+export interface BotThreadRow {
+  readonly id: string;
+  readonly employeeId: string;
+  readonly title: string;
+  readonly isPrimary: boolean;
+  readonly projectId: string | null;
+  readonly adapterSessionId: string | null;
+  /** adapterSessionId 属于哪个工具；与员工当前工具不同时不续接 */
+  readonly sessionAdapter: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface ThreadStats {
+  readonly messageCount: number;
+  readonly lastPreview: string | null;
+}
+
+export type ProposalKind = 'project' | 'hire';
+export type ProposalStatus = 'pending' | 'approved' | 'rejected';
+
+export interface ProposalRow {
+  readonly id: string;
+  readonly kind: ProposalKind;
+  readonly status: ProposalStatus;
+  readonly payload: unknown;
+  readonly reason: string;
+  readonly proposedBy: string;
+  readonly createdAt: string;
+  readonly decidedAt: string | null;
+  readonly decisionNote: string | null;
+  readonly result: unknown;
+}
+
+export type UsageKind = 'chief' | 'manager' | 'employee' | 'employee_chat';
+/** running：轮次进行中；interrupted：Daemon 重启时发现仍是 running（进程已不在） */
+export type UsageOutcome = 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout' | 'interrupted' | 'backfilled';
+export const USAGE_GROUPS = ['adapter', 'employee', 'project', 'plan', 'kind', 'day'] as const;
+export type UsageGroupBy = (typeof USAGE_GROUPS)[number];
+
+export interface UsageStart {
+  readonly turnId: string;
+  readonly kind: UsageKind;
+  readonly adapter: string;
+  readonly model: string | null;
+  readonly employeeId: string | null;
+  readonly projectId: string | null;
+  readonly planId: string | null;
+  readonly taskId: string | null;
+}
+
+export interface UsageTotals {
+  readonly turns: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  /** 带金额的轮次合计；没有任何带金额的轮次时为 null（不估价） */
+  readonly costUsd: number | null;
+  /** 带金额的轮次数：小于 turns 时说明金额不完整 */
+  readonly costedTurns: number;
+  readonly durationMs: number;
+}
+
+export interface UsageGroup extends UsageTotals {
+  readonly key: string | null;
+}
+
+const GROUP_EXPR: Record<UsageGroupBy, string> = {
+  adapter: 'adapter',
+  employee: 'employee_id',
+  project: 'project_id',
+  plan: 'plan_id',
+  kind: 'kind',
+  // 按 Daemon 所在机器的本地日期（SQLite 的 localtime 修饰符用进程时区）
+  day: "date(started_at, 'localtime')",
+};
+
+const TOTALS_SQL = `COUNT(*) AS turns, COALESCE(SUM(input_tokens), 0) AS inputTokens, COALESCE(SUM(output_tokens), 0) AS outputTokens,
+  SUM(cost_usd) AS costUsd, COUNT(cost_usd) AS costedTurns, COALESCE(SUM(duration_ms), 0) AS durationMs`;
+
+const toTotals = (r: Record<string, unknown>): UsageTotals => ({
+  turns: Number(r.turns),
+  inputTokens: Number(r.inputTokens),
+  outputTokens: Number(r.outputTokens),
+  costUsd: r.costUsd === null || r.costUsd === undefined ? null : Number(r.costUsd),
+  costedTurns: Number(r.costedTurns),
+  durationMs: Number(r.durationMs),
+});
+
+export interface NewEvent {
+  readonly entityType: StoredEvent['entityType'];
+  readonly entityId: string;
+  readonly type: string;
+  readonly payload: unknown;
+}
+
+export class Store {
+  readonly db: DatabaseSync;
+  private readonly bus: EventBus;
+  /** 事务内产生、提交后再广播的事件 */
+  private pending: StoredEvent[] | null = null;
+
+  constructor(dbPath: string, bus: EventBus) {
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec('PRAGMA journal_mode = WAL');
+    this.db.exec('PRAGMA foreign_keys = ON');
+    this.db.exec('PRAGMA busy_timeout = 5000');
+    migrate(this.db, undefined, dbPath === ':memory:' ? undefined : { dir: path.join(path.dirname(dbPath), 'backups') });
+    this.bus = bus;
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  /** 同步事务：fn 内的写入与事件要么全部提交，要么全部回滚；提交成功后才广播事件 */
+  transaction<T>(fn: () => T): T {
+    if (this.pending) return fn(); // 嵌套调用并入外层事务
+    this.pending = [];
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      const events = this.pending;
+      this.pending = null;
+      for (const e of events) this.bus.publish(e);
+      return result;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      this.pending = null;
+      throw e;
+    }
+  }
+
+  appendEvent(e: NewEvent): StoredEvent {
+    const ts = new Date().toISOString();
+    const r = this.db
+      .prepare('INSERT INTO events (ts, entity_type, entity_id, type, payload_json) VALUES (?, ?, ?, ?, ?)')
+      .run(ts, e.entityType, e.entityId, e.type, JSON.stringify(e.payload));
+    const stored: StoredEvent = { seq: Number(r.lastInsertRowid), ts, ...e };
+    if (this.pending) this.pending.push(stored);
+    else this.bus.publish(stored);
+    return stored;
+  }
+
+  listEvents(afterSeq: number, limit = 500): StoredEvent[] {
+    return (this.db.prepare('SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?').all(afterSeq, limit) as unknown as RawEvent[]).map(toEvent);
+  }
+
+  /** 当前最大事件序号（控制台从这里开始订阅 SSE，避免重放全部历史） */
+  lastEventSeq(): number {
+    return Number((this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM events').get() as { s: number }).s);
+  }
+
+  /** 某个实体某一类型的全部事件，按时间正序（如任务的历次审阅批注） */
+  // —— 定时自动化（迁移 v7） ——
+
+  /** 插入一条运行记录；同一触发点已有记录时返回 null（幂等） */
+  insertAutomationRun(r: Omit<AutomationRunRow, 'finishedAt'>): AutomationRunRow | null {
+    const res = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO automation_runs (id, automation_id, scheduled_for, fired_at, trigger, status, skip_reason, plan_id, task_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(r.id, r.automationId, r.scheduledFor, r.firedAt, r.trigger, r.status, r.skipReason, r.planId, r.taskId);
+    return res.changes ? this.getAutomationRun(r.id) : null;
+  }
+
+  getAutomationRun(id: string): AutomationRunRow | null {
+    const row = this.db.prepare('SELECT * FROM automation_runs WHERE id = ?').get(id) as RawAutomationRun | undefined;
+    return row ? toAutomationRun(row) : null;
+  }
+
+  automationRunOfTask(taskId: string): AutomationRunRow | null {
+    const row = this.db.prepare('SELECT * FROM automation_runs WHERE task_id = ?').get(taskId) as RawAutomationRun | undefined;
+    return row ? toAutomationRun(row) : null;
+  }
+
+  patchAutomationRun(id: string, patch: { status?: AutomationRunRow['status']; planId?: string | null; taskId?: string | null; firedAt?: string | null; finishedAt?: string | null }): void {
+    const cols: Record<string, string> = { status: 'status', planId: 'plan_id', taskId: 'task_id', firedAt: 'fired_at', finishedAt: 'finished_at' };
+    const keys = Object.keys(patch).filter((k) => (patch as Record<string, unknown>)[k] !== undefined);
+    if (!keys.length) return;
+    this.db
+      .prepare(`UPDATE automation_runs SET ${keys.map((k) => `${cols[k]} = ?`).join(', ')} WHERE id = ?`)
+      .run(...keys.map((k) => (patch as Record<string, string | null>)[k] ?? null), id);
+  }
+
+  /** 最近的运行记录（新的在前） */
+  listAutomationRuns(automationId: string, limit = 50): AutomationRunRow[] {
+    return (this.db.prepare('SELECT * FROM automation_runs WHERE automation_id = ? ORDER BY scheduled_for DESC LIMIT ?').all(automationId, limit) as unknown as RawAutomationRun[]).map(toAutomationRun);
+  }
+
+  /** 实际开跑过的（有任务的）运行，新的在前 */
+  listAutomationRunsWithTask(automationId: string, limit = 50): AutomationRunRow[] {
+    return (
+      this.db.prepare('SELECT * FROM automation_runs WHERE automation_id = ? AND task_id IS NOT NULL ORDER BY fired_at DESC LIMIT ?').all(automationId, limit) as unknown as RawAutomationRun[]
+    ).map(toAutomationRun);
+  }
+
+  /** 本自动化在 since 之后开跑的运行合计 Token（输入 + 输出） */
+  automationTokensSince(automationId: string, since: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(u.input_tokens + u.output_tokens), 0) AS n FROM usage_stats u
+         JOIN automation_runs r ON r.plan_id = u.plan_id
+         WHERE r.automation_id = ? AND r.fired_at >= ?`,
+      )
+      .get(automationId, since) as { n: number };
+    return Number(row.n);
+  }
+
+  getAutomationState(automationId: string): AutomationStateRow | null {
+    const row = this.db.prepare('SELECT * FROM automation_state WHERE automation_id = ?').get(automationId) as
+      | { automation_id: string; checked_through: string; consecutive_failures: number; tripped_at: string | null }
+      | undefined;
+    return row ? { automationId: row.automation_id, checkedThrough: row.checked_through, consecutiveFailures: row.consecutive_failures, trippedAt: row.tripped_at } : null;
+  }
+
+  putAutomationState(s: AutomationStateRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO automation_state (automation_id, checked_through, consecutive_failures, tripped_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (automation_id) DO UPDATE SET checked_through = excluded.checked_through, consecutive_failures = excluded.consecutive_failures, tripped_at = excluded.tripped_at`,
+      )
+      .run(s.automationId, s.checkedThrough, s.consecutiveFailures, s.trippedAt);
+  }
+
+  /** 任务 id → 自动化 id（overview 给任务打「⏱」标记用） */
+  automationOfTasks(taskIds: readonly string[]): Map<string, string> {
+    const out = new Map<string, string>();
+    if (!taskIds.length) return out;
+    const rows = this.db.prepare(`SELECT task_id, automation_id FROM automation_runs WHERE task_id IN (${taskIds.map(() => '?').join(',')})`).all(...taskIds) as Array<{
+      task_id: string;
+      automation_id: string;
+    }>;
+    for (const r of rows) out.set(r.task_id, r.automation_id);
+    return out;
+  }
+
+  listEntityEventsOfType(entityType: StoredEvent['entityType'], entityId: string, type: string): StoredEvent[] {
+    return (this.db.prepare('SELECT * FROM events WHERE entity_type = ? AND entity_id = ? AND type = ? ORDER BY seq').all(entityType, entityId, type) as unknown as RawEvent[]).map(toEvent);
+  }
+
+  /** 某个实体最近的事件（任务详情抽屉用），按时间正序 */
+  listEntityEvents(entityType: StoredEvent['entityType'], entityId: string, limit = 200): StoredEvent[] {
+    return (
+      this.db.prepare('SELECT * FROM events WHERE entity_type = ? AND entity_id = ? ORDER BY seq DESC LIMIT ?').all(entityType, entityId, limit) as unknown as RawEvent[]
+    )
+      .map(toEvent)
+      .reverse();
+  }
+
+  insertPlan(p: { id: string; projectId: string; title: string; goal: string; state: PlanState; ctx: PlanCtx }): PlanRow {
+    const now = new Date().toISOString();
+    this.db
+      .prepare('INSERT INTO plans (id, project_id, title, goal, state, ctx_json, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)')
+      .run(p.id, p.projectId, p.title, p.goal, p.state, JSON.stringify(p.ctx), now, now);
+    return this.getPlan(p.id) as PlanRow;
+  }
+
+  getPlan(id: string): PlanRow | null {
+    const r = this.db.prepare('SELECT * FROM plans WHERE id = ?').get(id) as RawPlan | undefined;
+    return r ? toPlan(r) : null;
+  }
+
+  listPlans(): PlanRow[] {
+    return (this.db.prepare('SELECT * FROM plans ORDER BY created_at DESC, rowid DESC').all() as unknown as RawPlan[]).map(toPlan);
+  }
+
+  updatePlanState(id: string, expectedVersion: number, state: PlanState, ctx: PlanCtx): PlanRow {
+    const r = this.db
+      .prepare('UPDATE plans SET state = ?, ctx_json = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?')
+      .run(state, JSON.stringify(ctx), new Date().toISOString(), id, expectedVersion);
+    if (r.changes !== 1) throw new ConcurrentUpdateError('Plan', id);
+    return this.getPlan(id) as PlanRow;
+  }
+
+  insertTask(t: {
+    id: string;
+    planId: string;
+    title: string;
+    brief: string;
+    employeeId: string | null;
+    dependsOn: readonly string[];
+    ownedPaths?: readonly string[];
+    state: TaskState;
+    ctx: TaskCtx;
+  }): TaskRow {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        'INSERT INTO tasks (id, plan_id, title, brief, employee_id, depends_on_json, owned_paths_json, state, ctx_json, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)',
+      )
+      .run(t.id, t.planId, t.title, t.brief, t.employeeId, JSON.stringify(t.dependsOn), JSON.stringify(t.ownedPaths ?? []), t.state, JSON.stringify(t.ctx), now, now);
+    return this.getTask(t.id) as TaskRow;
+  }
+
+  getTask(id: string): TaskRow | null {
+    const r = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as RawTask | undefined;
+    return r ? toTask(r) : null;
+  }
+
+  listTasks(planId?: string): TaskRow[] {
+    const rows = planId
+      ? this.db.prepare('SELECT * FROM tasks WHERE plan_id = ? ORDER BY created_at, rowid').all(planId)
+      : this.db.prepare('SELECT * FROM tasks ORDER BY created_at, rowid').all();
+    return (rows as unknown as RawTask[]).map(toTask);
+  }
+
+  updateTaskState(id: string, expectedVersion: number, state: TaskState, ctx: TaskCtx): TaskRow {
+    const r = this.db
+      .prepare('UPDATE tasks SET state = ?, ctx_json = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?')
+      .run(state, JSON.stringify(ctx), new Date().toISOString(), id, expectedVersion);
+    if (r.changes !== 1) throw new ConcurrentUpdateError('Task', id);
+    return this.getTask(id) as TaskRow;
+  }
+
+  patchPlan(id: string, patch: PlanRuntimePatch): PlanRow {
+    const cols: Record<keyof PlanRuntimePatch, string> = {
+      managerSessionId: 'manager_session_id',
+      managerWakes: 'manager_wakes',
+      integrationPath: 'integration_path',
+      bossQuestion: 'boss_question_json',
+    };
+    this.patch('plans', id, cols, patch as Record<string, unknown>, ['bossQuestion']);
+    return this.getPlan(id) as PlanRow;
+  }
+
+  patchTask(id: string, patch: TaskRuntimePatch): TaskRow {
+    const cols: Record<keyof TaskRuntimePatch, string> = {
+      employeeSnapshot: 'employee_snapshot_json',
+      worktreePath: 'worktree_path',
+      sessionId: 'session_id',
+      result: 'result_json',
+      verify: 'verify_json',
+      diffStat: 'diff_stat',
+      diffFiles: 'diff_files_json',
+      wallClockMs: 'wall_clock_ms',
+      ownedPaths: 'owned_paths_json',
+      pendingNote: 'pending_note',
+      escalatedAt: 'escalated_at',
+    };
+    this.patch('tasks', id, cols, patch as Record<string, unknown>, ['employeeSnapshot', 'result', 'verify', 'diffFiles', 'ownedPaths']);
+    return this.getTask(id) as TaskRow;
+  }
+
+  private patch(table: 'plans' | 'tasks', id: string, cols: Record<string, string>, patch: Record<string, unknown>, jsonKeys: string[]): void {
+    const keys = Object.keys(patch).filter((k) => k in cols);
+    if (!keys.length) return;
+    const sets = keys.map((k) => `${cols[k]} = ?`).join(', ');
+    const values = keys.map((k) => {
+      const v = patch[k];
+      if (jsonKeys.includes(k)) return v === null || v === undefined ? null : JSON.stringify(v);
+      return (v ?? null) as string | number | null;
+    });
+    const r = this.db.prepare(`UPDATE ${table} SET ${sets}, updated_at = ? WHERE id = ?`).run(...values, new Date().toISOString(), id);
+    if (r.changes !== 1) throw new Error(`${table} ${id} 不存在`);
+  }
+
+  insertApproval(a: { id: string; taskId: string; toolName: string; input: unknown; riskRule: string; reason: string }): ApprovalRow {
+    this.db
+      .prepare("INSERT INTO approvals (id, task_id, tool_name, input_json, risk_rule, reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)")
+      .run(a.id, a.taskId, a.toolName, JSON.stringify(a.input), a.riskRule, a.reason, new Date().toISOString());
+    return this.getApproval(a.id) as ApprovalRow;
+  }
+
+  getApproval(id: string): ApprovalRow | null {
+    const r = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Record<string, string> | undefined;
+    if (!r) return null;
+    return {
+      id: r.id as string,
+      taskId: r.task_id as string,
+      toolName: r.tool_name as string,
+      input: JSON.parse(r.input_json as string),
+      riskRule: r.risk_rule as string,
+      reason: r.reason as string,
+      status: r.status as ApprovalRow['status'],
+      createdAt: r.created_at as string,
+      decidedAt: (r.decided_at ?? null) as string | null,
+    };
+  }
+
+  pendingApprovalForTask(taskId: string): ApprovalRow | null {
+    const r = this.db.prepare("SELECT id FROM approvals WHERE task_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1").get(taskId) as
+      | { id: string }
+      | undefined;
+    return r ? this.getApproval(r.id) : null;
+  }
+
+  decideApproval(id: string, status: Exclude<ApprovalRow['status'], 'pending'>): void {
+    const r = this.db.prepare("UPDATE approvals SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'").run(status, new Date().toISOString(), id);
+    if (r.changes !== 1) throw new ConcurrentUpdateError('Approval', id);
+  }
+
+  // ───────────── 总控对话与提议（公司模型修订 §4、§8） ─────────────
+
+  getKv(key: string): string | null {
+    const r = this.db.prepare('SELECT value FROM kv WHERE key = ?').get(key) as { value: string } | undefined;
+    return r?.value ?? null;
+  }
+
+  setKv(key: string, value: string | null): void {
+    if (value === null) this.db.prepare('DELETE FROM kv WHERE key = ?').run(key);
+    else this.db.prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
+  }
+
+  // ───────────── 员工会话线程（多 Bot 聊天工作台 §5.1、§5.2） ─────────────
+
+  /** 员工的主聊天线程，没有就建（部分唯一索引保证每人至多一个） */
+  ensurePrimaryThread(employeeId: string): BotThreadRow {
+    const found = this.db.prepare('SELECT * FROM bot_threads WHERE employee_id = ? AND is_primary = 1').get(employeeId) as Record<string, unknown> | undefined;
+    if (found) return toThread(found);
+    const now = new Date().toISOString();
+    this.db
+      .prepare('INSERT INTO bot_threads (id, employee_id, title, is_primary, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?) ON CONFLICT DO NOTHING')
+      .run(randomUUID(), employeeId, '主聊天', now, now);
+    return toThread(this.db.prepare('SELECT * FROM bot_threads WHERE employee_id = ? AND is_primary = 1').get(employeeId) as Record<string, unknown>);
+  }
+
+  /** v5 之前的总控消息（thread_id 为空）一次性归入指定线程；返回归并条数 */
+  adoptLegacyMessages(threadId: string): number {
+    return Number(this.db.prepare('UPDATE chat_messages SET thread_id = ? WHERE thread_id IS NULL').run(threadId).changes);
+  }
+
+  createThread(t: { id: string; employeeId: string; title: string; projectId?: string | null }): BotThreadRow {
+    const now = new Date().toISOString();
+    this.db
+      .prepare('INSERT INTO bot_threads (id, employee_id, title, is_primary, project_id, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?, ?)')
+      .run(t.id, t.employeeId, t.title, t.projectId ?? null, now, now);
+    return this.getThread(t.id) as BotThreadRow;
+  }
+
+  getThread(id: string): BotThreadRow | null {
+    const r = this.db.prepare('SELECT * FROM bot_threads WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return r ? toThread(r) : null;
+  }
+
+  /** 主聊天在前，其余按最近活动倒序 */
+  listThreads(employeeId: string): BotThreadRow[] {
+    return (this.db.prepare('SELECT * FROM bot_threads WHERE employee_id = ? ORDER BY is_primary DESC, updated_at DESC, id').all(employeeId) as Array<Record<string, unknown>>).map(toThread);
+  }
+
+  threadStats(threadId: string): ThreadStats {
+    const n = this.db.prepare('SELECT COUNT(*) AS n FROM chat_messages WHERE thread_id = ?').get(threadId) as { n: number };
+    const last = this.db.prepare('SELECT content FROM chat_messages WHERE thread_id = ? ORDER BY id DESC LIMIT 1').get(threadId) as { content: string } | undefined;
+    return { messageCount: Number(n.n), lastPreview: last ? preview(last.content) : null };
+  }
+
+  /** 会话续接 id 与它所属的工具一起写入（换工具后不续接） */
+  patchThread(id: string, patch: { title?: string; projectId?: string | null; session?: { id: string; adapter: string } | null }): BotThreadRow {
+    const sets: string[] = [];
+    const args: Array<string | null> = [];
+    if (patch.title !== undefined) {
+      sets.push('title = ?');
+      args.push(patch.title);
+    }
+    if (patch.projectId !== undefined) {
+      sets.push('project_id = ?');
+      args.push(patch.projectId);
+    }
+    if (patch.session !== undefined) {
+      sets.push('adapter_session_id = ?', 'session_adapter = ?');
+      args.push(patch.session?.id ?? null, patch.session?.adapter ?? null);
+    }
+    if (sets.length) {
+      sets.push('updated_at = ?');
+      args.push(new Date().toISOString());
+      this.db.prepare(`UPDATE bot_threads SET ${sets.join(', ')} WHERE id = ?`).run(...args, id);
+    }
+    const t = this.getThread(id);
+    if (!t) throw new Error(`线程不存在：${id}`);
+    return t;
+  }
+
+  /** 删除专题会话及其消息；主聊天不可删 */
+  deleteThread(id: string): void {
+    this.transaction(() => {
+      const t = this.getThread(id);
+      if (!t) return;
+      if (t.isPrimary) throw new PrimaryThreadError();
+      this.db.prepare('DELETE FROM chat_messages WHERE thread_id = ?').run(id);
+      this.db.prepare('DELETE FROM bot_threads WHERE id = ?').run(id);
+    });
+  }
+
+  addThreadMessage(m: { threadId: string; role: ChatRole; content: string; card?: unknown; meta?: ChatMessageMeta | null }): ChatMessage {
+    const createdAt = new Date().toISOString();
+    const r = this.db
+      .prepare('INSERT INTO chat_messages (thread_id, role, content, card_json, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(m.threadId, m.role, m.content, m.card === undefined ? null : JSON.stringify(m.card), m.meta ? JSON.stringify(m.meta) : null, createdAt);
+    this.db.prepare('UPDATE bot_threads SET updated_at = ? WHERE id = ?').run(createdAt, m.threadId);
+    return { id: Number(r.lastInsertRowid), threadId: m.threadId, role: m.role, content: m.content, card: m.card ?? null, meta: m.meta ?? null, createdAt };
+  }
+
+  getChatMessage(id: number): ChatMessage | null {
+    const r = this.db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return r ? toChatMessage(r) : null;
+  }
+
+  /** 合并更新消息的 meta（例如老板存入知识库后记下路径） */
+  patchMessageMeta(id: number, patch: Partial<ChatMessageMeta>): void {
+    const cur = this.getChatMessage(id);
+    if (!cur) return;
+    this.db.prepare('UPDATE chat_messages SET meta_json = ? WHERE id = ?').run(JSON.stringify({ ...(cur.meta ?? {}), ...patch }), id);
+  }
+
+  listThreadMessages(threadId: string, afterId = 0, limit = 200): ChatMessage[] {
+    return (this.db.prepare('SELECT * FROM chat_messages WHERE thread_id = ? AND id > ? ORDER BY id LIMIT ?').all(threadId, afterId, limit) as Array<Record<string, unknown>>).map(toChatMessage);
+  }
+
+  /** 线程最近 N 条（给轮次冷启做上下文），按时间正序 */
+  recentThreadMessages(threadId: string, limit: number): ChatMessage[] {
+    return (this.db.prepare('SELECT * FROM chat_messages WHERE thread_id = ? ORDER BY id DESC LIMIT ?').all(threadId, limit) as Array<Record<string, unknown>>).map(toChatMessage).reverse();
+  }
+
+  /** 每个任务进入当前状态的时间（最后一次 task.created / task.transition 事件，单条 SQL，供左栏「按项目」视图显示已持续时长） */
+  taskStateSince(taskIds: readonly string[]): Map<string, string> {
+    const out = new Map<string, string>();
+    if (!taskIds.length) return out;
+    const rows = this.db
+      .prepare(
+        `SELECT entity_id AS id, MAX(ts) AS since FROM events
+         WHERE entity_type = 'task' AND type IN ('task.created', 'task.transition') AND entity_id IN (${taskIds.map(() => '?').join(', ')})
+         GROUP BY entity_id`,
+      )
+      .all(...taskIds) as Array<{ id: string; since: string }>;
+    for (const r of rows) out.set(r.id, r.since);
+    return out;
+  }
+
+  /** 每个员工所有线程里的最后一条消息（单条 SQL，供控制台首屏左栏） */
+  lastMessageByEmployee(): Map<string, { preview: string; createdAt: string; role: ChatRole }> {
+    const rows = this.db
+      .prepare(
+        `SELECT t.employee_id AS employeeId, m.content, m.created_at AS createdAt, m.role
+         FROM chat_messages m JOIN bot_threads t ON t.id = m.thread_id
+         WHERE m.id IN (SELECT MAX(m2.id) FROM chat_messages m2 JOIN bot_threads t2 ON t2.id = m2.thread_id GROUP BY t2.employee_id)`,
+      )
+      .all() as Array<{ employeeId: string; content: string; createdAt: string; role: ChatRole }>;
+    return new Map(rows.map((r) => [r.employeeId, { preview: preview(r.content), createdAt: r.createdAt, role: r.role }]));
+  }
+
+  insertProposal(p: { id: string; kind: ProposalKind; payload: unknown; reason: string; proposedBy: string }): ProposalRow {
+    this.db
+      .prepare("INSERT INTO proposals (id, kind, status, payload_json, reason, proposed_by, created_at) VALUES (?, ?, 'pending', ?, ?, ?, ?)")
+      .run(p.id, p.kind, JSON.stringify(p.payload), p.reason, p.proposedBy, new Date().toISOString());
+    return this.getProposal(p.id) as ProposalRow;
+  }
+
+  getProposal(id: string): ProposalRow | null {
+    const r = this.db.prepare('SELECT * FROM proposals WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      id: r.id as string,
+      kind: r.kind as ProposalKind,
+      status: r.status as ProposalStatus,
+      payload: JSON.parse(r.payload_json as string),
+      reason: r.reason as string,
+      proposedBy: r.proposed_by as string,
+      createdAt: r.created_at as string,
+      decidedAt: (r.decided_at ?? null) as string | null,
+      decisionNote: (r.decision_note ?? null) as string | null,
+      result: r.result_json ? JSON.parse(r.result_json as string) : null,
+    };
+  }
+
+  listProposals(status?: ProposalStatus): ProposalRow[] {
+    const rows = (status
+      ? this.db.prepare('SELECT id FROM proposals WHERE status = ? ORDER BY created_at, rowid').all(status)
+      : this.db.prepare('SELECT id FROM proposals ORDER BY created_at, rowid').all()) as Array<{ id: string }>;
+    return rows.map((r) => this.getProposal(r.id) as ProposalRow);
+  }
+
+  /** 乐观锁：只能从 pending 决定一次 */
+  decideProposal(id: string, status: Exclude<ProposalStatus, 'pending'>, note: string | null, result: unknown): ProposalRow {
+    const r = this.db
+      .prepare("UPDATE proposals SET status = ?, decided_at = ?, decision_note = ?, result_json = ? WHERE id = ? AND status = 'pending'")
+      .run(status, new Date().toISOString(), note, result === undefined ? null : JSON.stringify(result), id);
+    if (r.changes !== 1) throw new ConcurrentUpdateError('Proposal', id);
+    return this.getProposal(id) as ProposalRow;
+  }
+
+  // ───────── 用量台账（第 7 批） ─────────
+
+  /** 轮次开始时登记一行（outcome=running）；Daemon 中途崩溃也不会漏记已花的额度 */
+  startUsage(u: UsageStart): void {
+    this.db
+      .prepare(
+        `INSERT INTO usage_stats (turn_id, kind, adapter, model, employee_id, project_id, plan_id, task_id, started_at, outcome)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running')`,
+      )
+      .run(u.turnId, u.kind, u.adapter, u.model, u.employeeId, u.projectId, u.planId, u.taskId, new Date().toISOString());
+  }
+
+  /** 累加一次 usage 事件（各适配器的 usage 都是增量） */
+  addUsage(turnId: string, inputTokens: number, outputTokens: number, costUsd: number | undefined): void {
+    this.db
+      .prepare(
+        `UPDATE usage_stats SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ?,
+           cost_usd = CASE WHEN ? IS NULL THEN cost_usd ELSE COALESCE(cost_usd, 0) + ? END
+         WHERE turn_id = ?`,
+      )
+      .run(Math.max(0, Math.round(inputTokens)), Math.max(0, Math.round(outputTokens)), costUsd ?? null, costUsd ?? null, turnId);
+  }
+
+  /** 轮次收尾；只更新仍是 running 的行（重复调用无副作用） */
+  endUsage(turnId: string, outcome: Exclude<UsageOutcome, 'running' | 'backfilled' | 'interrupted'>): void {
+    const now = new Date();
+    this.db
+      .prepare(
+        `UPDATE usage_stats SET ended_at = ?, outcome = ?,
+           duration_ms = MAX(0, CAST(ROUND((julianday(?) - julianday(started_at)) * 86400000) AS INTEGER))
+         WHERE turn_id = ? AND outcome = 'running'`,
+      )
+      .run(now.toISOString(), outcome, now.toISOString(), turnId);
+  }
+
+  /** Daemon 启动时调用：上次异常退出遗留的 running 行标为 interrupted（耗时未知，留空） */
+  markInterruptedUsage(): number {
+    return Number(this.db.prepare(`UPDATE usage_stats SET outcome = 'interrupted' WHERE outcome = 'running'`).run().changes);
+  }
+
+  getUsage(turnId: string): Record<string, unknown> | null {
+    return (this.db.prepare('SELECT * FROM usage_stats WHERE turn_id = ?').get(turnId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  /** [from, to) 时间范围（ISO 字符串）内的合计 */
+  usageTotals(filter: { from?: string; to?: string; planId?: string; employeeId?: string }): UsageTotals {
+    const { where, args } = usageWhere(filter);
+    return toTotals(this.db.prepare(`SELECT ${TOTALS_SQL} FROM usage_stats ${where}`).get(...args) as Record<string, unknown>);
+  }
+
+  usageGroups(filter: { from?: string; to?: string }, groupBy: UsageGroupBy): UsageGroup[] {
+    const { where, args } = usageWhere(filter);
+    const expr = GROUP_EXPR[groupBy];
+    const rows = this.db.prepare(`SELECT ${expr} AS key, ${TOTALS_SQL} FROM usage_stats ${where} GROUP BY ${expr} ORDER BY ${groupBy === 'day' ? 'key DESC' : 'inputTokens + outputTokens DESC'}`).all(...args) as Record<string, unknown>[];
+    return rows.map((r) => ({ key: r.key === null || r.key === undefined ? null : String(r.key), ...toTotals(r) }));
+  }
+
+  addBossOverride(o: { planId: string; taskId: string | null; note: string }): BossOverride {
+    const createdAt = new Date().toISOString();
+    const r = this.db.prepare('INSERT INTO boss_overrides (plan_id, task_id, note, created_at) VALUES (?, ?, ?, ?)').run(o.planId, o.taskId, o.note, createdAt);
+    return { id: Number(r.lastInsertRowid), ...o, createdAt };
+  }
+
+  listBossOverrides(planId: string, taskId?: string): BossOverride[] {
+    const rows = (
+      taskId
+        ? this.db.prepare('SELECT * FROM boss_overrides WHERE plan_id = ? AND (task_id = ? OR task_id IS NULL) ORDER BY id').all(planId, taskId)
+        : this.db.prepare('SELECT * FROM boss_overrides WHERE plan_id = ? ORDER BY id').all(planId)
+    ) as Array<{ id: number; plan_id: string; task_id: string | null; note: string; created_at: string }>;
+    return rows.map((r) => ({ id: r.id, planId: r.plan_id, taskId: r.task_id, note: r.note, createdAt: r.created_at }));
+  }
+}
+
+function usageWhere(filter: { from?: string; to?: string; planId?: string; employeeId?: string }): { where: string; args: string[] } {
+  const cond: string[] = [];
+  const args: string[] = [];
+  if (filter.from) {
+    cond.push('started_at >= ?');
+    args.push(filter.from);
+  }
+  if (filter.to) {
+    cond.push('started_at < ?');
+    args.push(filter.to);
+  }
+  if (filter.planId) {
+    cond.push('plan_id = ?');
+    args.push(filter.planId);
+  }
+  if (filter.employeeId) {
+    cond.push('employee_id = ?');
+    args.push(filter.employeeId);
+  }
+  return { where: cond.length ? `WHERE ${cond.join(' AND ')}` : '', args };
+}
+
+/** 试图删除主聊天（HTTP 层映射为 409） */
+export class PrimaryThreadError extends Error {
+  constructor() {
+    super('主聊天不能删除，只能重置上下文');
+    this.name = 'PrimaryThreadError';
+  }
+}
+
+const preview = (content: string): string => content.replace(/\s+/g, ' ').trim().slice(0, 120);
+
+function toThread(r: Record<string, unknown>): BotThreadRow {
+  return {
+    id: r.id as string,
+    employeeId: r.employee_id as string,
+    title: r.title as string,
+    isPrimary: Number(r.is_primary) === 1,
+    projectId: (r.project_id as string | null) ?? null,
+    adapterSessionId: (r.adapter_session_id as string | null) ?? null,
+    sessionAdapter: (r.session_adapter as string | null) ?? null,
+    createdAt: r.created_at as string,
+    updatedAt: r.updated_at as string,
+  };
+}
+
+function toChatMessage(r: Record<string, unknown>): ChatMessage {
+  return {
+    id: Number(r.id),
+    threadId: (r.thread_id as string | null) ?? null,
+    role: r.role as ChatRole,
+    content: r.content as string,
+    card: r.card_json ? JSON.parse(r.card_json as string) : null,
+    meta: r.meta_json ? (JSON.parse(r.meta_json as string) as ChatMessageMeta) : null,
+    createdAt: r.created_at as string,
+  };
+}

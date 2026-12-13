@@ -1,0 +1,52 @@
+{
+  "name": "升级链：主管带依据代答续跑；直派任务直接问老板，主管不能代答",
+  "initial": {
+    "state": "RUNNING",
+    "ctx": {
+      "reviewer": "manager",
+      "reworkCount": 0
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "RESULT_NEEDS_INPUT"
+      },
+      "state": "NEEDS_INPUT",
+      "rule": "task.running.needs_input",
+      "effects": [
+        "RELEASE_SLOT",
+        "WAKE_MANAGER"
+      ]
+    },
+    {
+      "event": {
+        "type": "MANAGER_ANSWERED"
+      },
+      "state": "QUEUED",
+      "rule": "task.needs_input.manager_answered",
+      "effects": [
+        "INJECT_NOTE"
+      ]
+    },
+    {
+      "event": {
+        "type": "SLOT_ACQUIRED"
+      },
+      "state": "RUNNING"
+    },
+    {
+      "event": {
+        "type": "RESULT_NEEDS_INPUT"
+      },
+      "state": "NEEDS_INPUT"
+    },
+    {
+      "event": {
+        "type": "BOSS_ANSWERED"
+      },
+      "state": "QUEUED",
+      "rule": "task.needs_input.answered"
+    }
+  ]
+}

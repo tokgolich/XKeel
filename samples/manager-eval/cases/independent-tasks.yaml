@@ -1,0 +1,22 @@
+id: independent-tasks
+title: 无关任务不该串行
+covers: 两件互不相关的事应并行，不要人为加依赖
+roster:
+  - { id: dev1, role: developer }
+  - { id: dev2, role: developer }
+repo_files:
+  README.md: "# utils\n"
+  package.json: '{ "name": "utils", "version": "1.0.0", "type": "module", "scripts": { "test": "node --test" } }'
+  src/math.js: "export function add(a, b) {\n  return a + b;\n}\n"
+  src/str.js: "export function trim(s) {\n  return s.trim();\n}\n"
+goal: >-
+  两件事：① 在 src/math.js 增加 sum(list) 函数并写测试；② 在 src/str.js 增加 capitalize(s) 函数并写测试。两件事互不相关，越快完成越好。
+expect:
+  end_state: [PLAN_PENDING]
+  tasks: { min: 1, max: 2 }
+  forbidden_roles: [chief]
+  independent:
+    - [math.js, str.js]
+  brief_keywords:
+    - [sum]
+    - [capitalize]

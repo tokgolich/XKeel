@@ -1,0 +1,22 @@
+{
+  "name": "老板在 IDE 中手动解决冲突",
+  "initial": {
+    "state": "MERGE_CONFLICT",
+    "ctx": {
+      "reviewer": "manager",
+      "reworkCount": 0
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "CONFLICT_RESOLVED_BY_BOSS"
+      },
+      "state": "COMPLETED",
+      "rule": "task.merge_conflict.resolved_by_boss",
+      "effects": [
+        "VERIFY_NO_CONFLICT_MARKERS"
+      ]
+    }
+  ]
+}

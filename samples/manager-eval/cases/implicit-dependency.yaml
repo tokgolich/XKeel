@@ -1,0 +1,24 @@
+id: implicit-dependency
+title: 隐含的依赖
+covers: 需求没写先后，但前端调用和接口文档都依赖新接口，应建出依赖
+roster:
+  - { id: dev1, role: developer }
+  - { id: dev2, role: developer }
+  - { id: writer1, role: writer }
+repo_files:
+  README.md: "# users\n\n后端路由在 src/routes/，前端在 web/，接口文档在 docs/api.md。\n"
+  src/routes/health.js: "export const health = (req, res) => res.end('ok');\n"
+  web/api.js: "export async function health() {\n  return fetch('/health');\n}\n"
+  docs/api.md: "# 接口文档\n\n## GET /health\n\n返回 ok。\n"
+goal: >-
+  新增 GET /users 接口（在 src/routes/users.js 实现，返回用户列表 JSON），
+  前端在 web/api.js 增加 listUsers() 调用它，接口文档 docs/api.md 补上 /users 的说明（字段要和实现一致）。
+expect:
+  end_state: [PLAN_PENDING]
+  tasks: { min: 2, max: 4 }
+  forbidden_roles: [chief]
+  depends:
+    - [listUsers, src/routes/users.js]
+    - [docs/api.md, src/routes/users.js]
+  brief_keywords:
+    - [/users]

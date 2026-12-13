@@ -1,0 +1,114 @@
+{
+  "name": "Verify 失败自动自修 3 次后熔断为 FAILED，老板手动重试仍计数",
+  "initial": {
+    "state": "VERIFYING",
+    "ctx": {
+      "reviewer": "manager",
+      "reworkCount": 0
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "VERIFY_FAILED"
+      },
+      "state": "QUEUED",
+      "rule": "task.verifying.failed_retry",
+      "effects": [
+        "INJECT_VERIFY_ERRORS"
+      ],
+      "ctx": {
+        "reworkCount": 1
+      }
+    },
+    {
+      "event": {
+        "type": "SLOT_ACQUIRED"
+      },
+      "state": "RUNNING"
+    },
+    {
+      "event": {
+        "type": "RESULT_COMPLETED"
+      },
+      "state": "VERIFYING"
+    },
+    {
+      "event": {
+        "type": "VERIFY_FAILED"
+      },
+      "state": "QUEUED",
+      "rule": "task.verifying.failed_retry",
+      "effects": [
+        "INJECT_VERIFY_ERRORS"
+      ],
+      "ctx": {
+        "reworkCount": 2
+      }
+    },
+    {
+      "event": {
+        "type": "SLOT_ACQUIRED"
+      },
+      "state": "RUNNING"
+    },
+    {
+      "event": {
+        "type": "RESULT_COMPLETED"
+      },
+      "state": "VERIFYING"
+    },
+    {
+      "event": {
+        "type": "VERIFY_FAILED"
+      },
+      "state": "QUEUED",
+      "rule": "task.verifying.failed_retry",
+      "effects": [
+        "INJECT_VERIFY_ERRORS"
+      ],
+      "ctx": {
+        "reworkCount": 3
+      }
+    },
+    {
+      "event": {
+        "type": "SLOT_ACQUIRED"
+      },
+      "state": "RUNNING"
+    },
+    {
+      "event": {
+        "type": "RESULT_COMPLETED"
+      },
+      "state": "VERIFYING"
+    },
+    {
+      "event": {
+        "type": "VERIFY_FAILED"
+      },
+      "state": "FAILED",
+      "rule": "task.verifying.failed_exhausted",
+      "effects": [
+        "NOTIFY_BOSS",
+        "WAKE_MANAGER"
+      ],
+      "ctx": {
+        "reworkCount": 3
+      }
+    },
+    {
+      "event": {
+        "type": "RETRY"
+      },
+      "state": "QUEUED",
+      "rule": "task.failed_like.retry",
+      "effects": [
+        "RESUME_TURN"
+      ],
+      "ctx": {
+        "reworkCount": 4
+      }
+    }
+  ]
+}

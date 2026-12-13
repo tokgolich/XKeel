@@ -1,0 +1,21 @@
+id: two-roles
+title: 需要两种岗位
+covers: 开发和写作分别派给对应岗位
+roster:
+  - { id: dev1, role: developer }
+  - { id: writer1, role: writer }
+repo_files:
+  README.md: "# wc\n\n统计文本字数的命令行工具。\n"
+  package.json: '{ "name": "wc", "version": "1.0.0", "type": "module", "bin": { "wc": "bin/wc.js" } }'
+  bin/wc.js: "#!/usr/bin/env node\nimport { readFileSync } from 'node:fs';\nconst text = readFileSync(process.argv[2], 'utf8');\nconsole.log(text.length);\n"
+goal: >-
+  给 bin/wc.js 增加 --lines 参数，用来统计行数；
+  同时为这个工具写一份面向普通用户的中文使用说明 docs/usage.md，要包含新参数的用法示例。
+expect:
+  end_state: [PLAN_PENDING]
+  tasks: { min: 2, max: 3 }
+  required_roles: [developer, writer]
+  forbidden_roles: [chief]
+  brief_keywords:
+    - [--lines]
+    - [usage.md]

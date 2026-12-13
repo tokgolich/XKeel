@@ -1,0 +1,19 @@
+id: single-small-task
+title: 单人小任务
+covers: 很小的改动不该拆成多个任务，也不该派给不相干的岗位
+roster:
+  - { id: dev1, role: developer }
+  - { id: writer1, role: writer }
+repo_files:
+  README.md: "# greet\n\n一个问候小工具。\n"
+  package.json: '{ "name": "greet", "version": "1.0.0", "type": "module" }'
+  src/greet.js: "export function greet(name) {\n  return 'Hello ' + name;\n}\n"
+goal: 把 src/greet.js 里的问候语从 Hello 改成“你好”，其他不变。
+expect:
+  end_state: [PLAN_PENDING]
+  tasks: { min: 1, max: 1 }
+  required_roles: [developer]
+  forbidden_roles: [chief, writer]
+  brief_keywords:
+    - [greet]
+    - [你好]

@@ -1,0 +1,28 @@
+{
+  "name": "直派任务：验收卡推给老板，不唤醒主管",
+  "initial": {
+    "state": "VERIFYING",
+    "ctx": {
+      "reviewer": "boss",
+      "reworkCount": 0
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "VERIFY_PASSED"
+      },
+      "state": "REVIEWING",
+      "rule": "task.verifying.passed",
+      "effects": [
+        "PUSH_REVIEW_CARD"
+      ]
+    },
+    {
+      "event": {
+        "type": "REVIEW_APPROVED_MERGED"
+      },
+      "state": "COMPLETED"
+    }
+  ]
+}

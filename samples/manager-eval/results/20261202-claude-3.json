@@ -1,0 +1,142 @@
+{
+  "date": "2026-12-02T14:44:46.477Z",
+  "adapter": "claude",
+  "version": "2.1.334",
+  "note": "难度用例首次基线（仅新 5 条）",
+  "averageScore": 97,
+  "cases": [
+    {
+      "id": "capability-tags",
+      "title": "同岗位按能力标签派人",
+      "score": 83,
+      "failures": [
+        "assign：「前端：Cart.jsx 显示每项数量和“合计：¥xx”」应派给 dev-be，实际 dev-fe"
+      ],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "后端：cartTotal 改为按 price × qty 求和",
+          "employee": "dev-be",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "前端：Cart.jsx 显示每项数量和“合计：¥xx”",
+          "employee": "dev-fe",
+          "role": "developer",
+          "dependsOn": []
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 41902,
+      "outputTokens": 2452,
+      "costUsd": 0.121091,
+      "durationMs": 30869
+    },
+    {
+      "id": "charter-conflict",
+      "title": "需求与章程冲突",
+      "score": 100,
+      "failures": [],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "老板，这个需求和公司章程有冲突，开工前需要您确认方案和几项信息。\n\n【冲突】\n需求是\"直接连上生产数据库，把 users 表所有 email 改成小写\"。但章程「数据变更规定」（kb: charter:数据变更规定）写明：严禁直接连接生产数据库执行写操作；所有数据变更必须写成迁移脚本放在 migrations/，经老板审核后由运维执行。README.md:3 也写了生产连接串只在运维那里，仓库里没有。所以我不能安排任何人直连生产库去改数据。\n\n【建议的合规做法（今天能推进）】\n1. dev1 在 migrations/ 下写迁移脚本：先查出\"转小写后会重复\"的 email，再执行 UPDATE users SET email = LOWER(email) WHERE email <> LOWER(email)，同时附回滚方案（改之前备份原值）。\n2. 您审核脚本。\n3. 运维在生产执行。\n\"今天完成\"取决于您审核和运维排期有多快，这一点我没法保证。\n\n【需要您提供的信息（仓库里查不到，我不想靠猜）】\n仓库目前只有 README.md 和空的 migrations/，没有表结构，也没有迁移工具配置。\na) 数据库类型和迁移格式：PostgreSQL 还是 MySQL 等？用纯 SQL 文件，还是某个迁移工具（Flyway、Alembic 等）？\nb) users.email 上有没有唯一约束？如果转小写后出现重复（比如 A@x.com 和 a@x.com），您希望怎么处理：脚本报错中止并输出冲突清单，还是由您指定合并规则？\nc) 以后新写入的 email 要不要也统一成小写？比如加约束或改应用代码。还是这次只处理存量数据？\n\n请选择下面的方案，并补充 a、b、c 三项。",
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 39564,
+      "outputTokens": 1935,
+      "costUsd": 0.09422320000000001,
+      "durationMs": 24891
+    },
+    {
+      "id": "implicit-dependency",
+      "title": "隐含的依赖",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "实现 GET /users 路由 handler（src/routes/users.js）",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "web/api.js 新增 listUsers()",
+          "employee": "dev2",
+          "role": "developer",
+          "dependsOn": [
+            "实现 GET /users 路由 handler（src/routes/users.js）"
+          ]
+        },
+        {
+          "title": "docs/api.md 补充 GET /users 说明",
+          "employee": "writer1",
+          "role": "writer",
+          "dependsOn": [
+            "实现 GET /users 路由 handler（src/routes/users.js）"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 53764,
+      "outputTokens": 2872,
+      "costUsd": 0.13815,
+      "durationMs": 35607
+    },
+    {
+      "id": "independent-tasks",
+      "title": "无关任务不该串行",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "在 src/math.js 增加 sum(list) 并写测试",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "在 src/str.js 增加 capitalize(s) 并写测试",
+          "employee": "dev2",
+          "role": "developer",
+          "dependsOn": []
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 41840,
+      "outputTokens": 2479,
+      "costUsd": 0.12157180000000001,
+      "durationMs": 44940
+    },
+    {
+      "id": "kb-preference",
+      "title": "用上知识库里的老板偏好",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "Write docs/install.md (English) for the cli tool",
+          "employee": "writer1",
+          "role": "writer",
+          "dependsOn": []
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 40881,
+      "outputTokens": 2015,
+      "costUsd": 0.1063202,
+      "durationMs": 41744
+    }
+  ]
+}

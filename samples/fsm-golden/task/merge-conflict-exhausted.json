@@ -1,0 +1,22 @@
+{
+  "name": "冲突返工已达上限 → BLOCKED",
+  "initial": {
+    "state": "MERGE_CONFLICT",
+    "ctx": {
+      "reviewer": "manager",
+      "reworkCount": 3
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "CONFLICT_REWORK"
+      },
+      "state": "BLOCKED",
+      "rule": "task.merge_conflict.rework_exhausted",
+      "effects": [
+        "NOTIFY_BOSS"
+      ]
+    }
+  ]
+}

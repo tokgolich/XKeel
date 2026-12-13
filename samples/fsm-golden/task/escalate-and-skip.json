@@ -1,0 +1,32 @@
+{
+  "name": "主管升级老板，老板决定跳过",
+  "initial": {
+    "state": "REVIEWING",
+    "ctx": {
+      "reviewer": "manager",
+      "reworkCount": 0
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "REVIEW_ESCALATED"
+      },
+      "state": "BLOCKED",
+      "rule": "task.reviewing.escalated"
+    },
+    {
+      "event": {
+        "type": "SKIP"
+      },
+      "state": "CANCELLED",
+      "rule": "task.skip"
+    },
+    {
+      "event": {
+        "type": "RETRY"
+      },
+      "error": true
+    }
+  ]
+}

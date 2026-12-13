@@ -1,0 +1,724 @@
+//! Minko 桌面壳（Phase 3，设计见 docs/20261203-Phase3-Tauri桌面壳设计.md）。
+//!
+//! - 窗口直接加载本机 Daemon 的同源地址（D1），Cookie / CSP / Origin 防线不变；
+//! - Daemon 以宿主模式作为子进程拉起，登录链接经私有 stdout 交给窗口（D2）；
+//! - 关窗口 = 隐藏，Daemon 继续干活；菜单栏「退出」才停（D7）。
+//!
+//! 远程源（Daemon 页面）只拿到拖动窗口的两个内置权限 + HostBridge 的 3 个命令（3b，设计 §7）；
+//! 角标与通知由壳自己用只读密钥订阅（§8），不向网页开放。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod bridge;
+mod daemon;
+mod env;
+mod http;
+mod logs;
+mod protocol;
+mod runtime;
+mod settings;
+mod watcher;
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tauri::ipc::CapabilityBuilder;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{
+    AppHandle, Manager, RunEvent, TitleBarStyle, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
+};
+use tauri_plugin_notification::NotificationExt;
+
+use daemon::{Daemon, Event, Launch};
+use protocol::{valid_login_url, valid_ready, HostMsg, Ready};
+use settings::Settings;
+
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+/// 意外退出后的自动重启上限：10 分钟内最多 2 次，防崩溃循环
+const RESTART_WINDOW: Duration = Duration::from_secs(600);
+const MAX_AUTO_RESTARTS: usize = 2;
+
+#[derive(Default)]
+struct Shared {
+    settings: Settings,
+    daemon: Mutex<Option<Arc<Daemon>>>,
+    ready: Mutex<Option<Ready>>,
+    /// 每次拉起 +1；旧进程的事件按代号丢弃（重启时不误判为崩溃）
+    generation: AtomicU64,
+    /// 本代收到 MINKO_FATAL：不自动重启
+    fatal: Mutex<Option<String>>,
+    restarts: Mutex<Vec<Instant>>,
+    quitting: AtomicBool,
+    log_dir: PathBuf,
+    last_log: Mutex<Option<PathBuf>>,
+    /// 当前这一代 Daemon 的日志（壳自己的诊断也写进去，前缀 [host]）
+    log: Mutex<Option<logs::DaemonLog>>,
+    /// 菜单栏「收件箱（N）」
+    inbox_item: Mutex<Option<MenuItem<Wry>>>,
+    /// 通知编号 → 任务 id（点通知时跳到该任务）
+    notify_targets: Mutex<HashMap<i32, String>>,
+    notify_seq: AtomicI32,
+}
+
+/// 只在 Daemon 同源页面上：标记 data-host（CSS 给交通灯留位置），并定义 HostBridge（设计 §7）。
+/// spike 实测注入不受页面 CSP 限制；真正的防线是能力白名单 + Rust 侧参数校验，包装层只是方便调用。
+fn init_script(port: u16, ide: Option<&str>) -> String {
+    let ide = ide.and_then(bridge::ide).map(|(_, label)| label);
+    let ide_json = serde_json::to_string(&ide).unwrap_or_else(|_| "null".into());
+    let version =
+        serde_json::to_string(env!("CARGO_PKG_VERSION")).unwrap_or_else(|_| "\"\"".into());
+    format!(
+        r#"(()=>{{try{{
+if(location.protocol!=='http:'||location.hostname!=='127.0.0.1'||location.port!=='{port}')return;
+const mark=()=>{{const el=document.documentElement;if(el)el.dataset.host='desktop';return !!el;}};
+if(!mark())document.addEventListener('DOMContentLoaded',mark,{{once:true}});
+const inv=(cmd,args)=>window.__TAURI_INTERNALS__.invoke(cmd,args);
+Object.defineProperty(window,'__MINKO_HOST__',{{value:Object.freeze({{
+kind:'desktop',version:{version},ide:{ide_json},
+revealTask:(taskId)=>inv('reveal_task',{{taskId:String(taskId)}}),
+openTaskInIde:(taskId)=>inv('open_task_in_ide',{{taskId:String(taskId)}}),
+openExternal:(url)=>inv('open_external',{{url:String(url)}})
+}}),writable:false,configurable:false}});
+}}catch(e){{}}}})();"#
+    )
+}
+
+fn main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    app.get_webview_window("main")
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = main_window(app) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn navigate(app: &AppHandle, url: &str) {
+    if let (Some(w), Ok(u)) = (main_window(app), url.parse()) {
+        let _ = w.navigate(u);
+    }
+}
+
+/// 在控制台里切到某个 hash 路由（只在 Daemon 同源页面上生效）；hash 由调用方从固定模板 + 校验过的 id 拼出
+fn route(app: &AppHandle, hash: &str) {
+    let port = shared(app).settings.port;
+    if let (Some(w), Ok(h)) = (main_window(app), serde_json::to_string(hash)) {
+        let _ = w.eval(format!(
+            "if(location.origin==='http://127.0.0.1:{port}')location.hash={h};"
+        ));
+    }
+    show_main(app);
+}
+
+/// 错误页只接收固定的错误码，文案在本地页面里（不把任何外部文本带进页面）
+fn show_error(app: &AppHandle, code: &str) {
+    debug_assert!(code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+    navigate(app, &format!("tauri://localhost/error.html?code={code}"));
+    show_main(app);
+}
+
+fn shared(app: &AppHandle) -> Arc<Shared> {
+    app.state::<Arc<Shared>>().inner().clone()
+}
+
+/// Daemon 从哪来（Phase 3c §7.1）：release 一律用安装包内的运行时；dev 用本机 Node + 仓库源码。返回错误页代码
+fn resolve_runtime(
+    app: &AppHandle,
+    settings: &Settings,
+    shell_env: &env::ShellEnv,
+) -> Result<runtime::Runtime, &'static str> {
+    if !cfg!(debug_assertions) {
+        let dir = app
+            .path()
+            .resource_dir()
+            .map_err(|_| "bundle_incomplete")?
+            .join("runtime");
+        return runtime::packaged(&dir, std::path::Path::new(&shell_env.home)).map_err(|e| {
+            host_log(app, &e);
+            "bundle_incomplete"
+        });
+    }
+    let repo = settings.repo().map_err(|_| "repo_missing")?;
+    if !repo.join("packages/web/dist/index.html").is_file() {
+        return Err("web_not_built");
+    }
+    let node = env::which("node", &shell_env.path).ok_or("node_missing")?;
+    let ver = Command::new(&node)
+        .arg("--version")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    if env::node_major(&ver).unwrap_or(0) < 26 {
+        return Err("node_too_old");
+    }
+    Ok(runtime::from_repo(&repo, node))
+}
+
+/// 拉起 Daemon（在后台线程里跑：登录 Shell 解析与 node 检测可能要几秒）
+fn start_daemon(app: AppHandle) {
+    std::thread::spawn(move || {
+        let s = shared(&app);
+        navigate(&app, "tauri://localhost/index.html");
+        let shell_env = env::resolve(Duration::from_secs(5));
+        // 先开日志：找运行时失败的原因也要能在「查看日志」里看到
+        let log = match logs::DaemonLog::open(&s.log_dir) {
+            Ok(l) => l,
+            Err(_) => return show_error(&app, "spawn_failed"),
+        };
+        *s.last_log.lock().unwrap() = Some(log.path.clone());
+        *s.log.lock().unwrap() = Some(log.clone());
+        if let Some(w) = &shell_env.warning {
+            log.line(
+                "host",
+                &format!("登录 Shell 环境解析失败，已用常见目录兜底：{w}"),
+            );
+        }
+        let runtime = match resolve_runtime(&app, &s.settings, &shell_env) {
+            Ok(rt) => rt,
+            Err(code) => return show_error(&app, code),
+        };
+        let gen = s.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        *s.fatal.lock().unwrap() = None;
+        *s.ready.lock().unwrap() = None;
+        log.line(
+            "host",
+            &format!(
+                "Minko 桌面壳 {}：{}",
+                env!("CARGO_PKG_VERSION"),
+                if runtime.web_dir.is_some() {
+                    "使用安装包内的 Node 与 Daemon"
+                } else {
+                    "开发模式：使用本机 Node 与仓库源码"
+                }
+            ),
+        );
+        let launch = Launch {
+            runtime,
+            port: s.settings.port,
+            company_dir: s.settings.company_dir.clone(),
+            env: shell_env,
+            log,
+        };
+        let handle = app.clone();
+        let on = Arc::new(move |e: Event| on_daemon_event(&handle, gen, e));
+        match Daemon::spawn(&launch, on) {
+            Ok(d) => *s.daemon.lock().unwrap() = Some(Arc::new(d)),
+            Err(_) => return show_error(&app, "spawn_failed"),
+        }
+        // READY 超时
+        std::thread::sleep(READY_TIMEOUT);
+        if s.generation.load(Ordering::SeqCst) == gen
+            && s.ready.lock().unwrap().is_none()
+            && s.fatal.lock().unwrap().is_none()
+        {
+            *s.fatal.lock().unwrap() = Some("ready_timeout".into());
+            stop_daemon(&s);
+            show_error(&app, "ready_timeout");
+        }
+    });
+}
+
+fn stop_daemon(s: &Shared) {
+    // 先换代：旧进程的退出事件不再触发自动重启
+    s.generation.fetch_add(1, Ordering::SeqCst);
+    let d = s.daemon.lock().unwrap().take();
+    *s.ready.lock().unwrap() = None;
+    if let Some(d) = d {
+        d.shutdown(SHUTDOWN_GRACE);
+    }
+}
+
+fn on_daemon_event(app: &AppHandle, gen: u64, e: Event) {
+    let s = shared(app);
+    if s.generation.load(Ordering::SeqCst) != gen || s.quitting.load(Ordering::SeqCst) {
+        return;
+    }
+    match e {
+        Event::Msg(HostMsg::Ready(r)) => {
+            if !valid_ready(&r) || r.port != s.settings.port {
+                *s.fatal.lock().unwrap() = Some("protocol_mismatch".into());
+                let s2 = s.clone();
+                std::thread::spawn(move || stop_daemon(&s2));
+                return show_error(app, "protocol_mismatch");
+            }
+            if r.version.as_deref() != Some(env!("CARGO_PKG_VERSION")) {
+                host_log(
+                    app,
+                    &format!(
+                        "版本不一致：桌面壳 {}，Daemon {}（开发模式下正常；安装包里出现说明打包有误）",
+                        env!("CARGO_PKG_VERSION"),
+                        r.version.as_deref().unwrap_or("未知")
+                    ),
+                );
+            }
+            let url = r.login_url.clone();
+            *s.ready.lock().unwrap() = Some(r.clone());
+            navigate(app, &url);
+            start_watcher(app.clone(), gen, r);
+        }
+        Event::Msg(HostMsg::Login(url)) => {
+            if valid_login_url(&url, s.settings.port) {
+                navigate(app, &url);
+                show_main(app);
+            }
+        }
+        Event::Msg(HostMsg::LoginRateLimited) => {}
+        Event::Msg(HostMsg::Fatal(code)) => {
+            let code = match code.as_str() {
+                "port_in_use" | "config_invalid" => code,
+                _ => "daemon_crashed".into(),
+            };
+            *s.fatal.lock().unwrap() = Some(code.clone());
+            show_error(app, &code);
+        }
+        Event::Exited(code) => {
+            *s.daemon.lock().unwrap() = None;
+            *s.ready.lock().unwrap() = None;
+            if s.fatal.lock().unwrap().is_some() {
+                return;
+            }
+            // 退出码 2 = 端口被占用（万一 MINKO_FATAL 行没读到）：不进自动重启循环
+            if code == Some(2) {
+                *s.fatal.lock().unwrap() = Some("port_in_use".into());
+                return show_error(app, "port_in_use");
+            }
+            let mut r = s.restarts.lock().unwrap();
+            r.retain(|t| t.elapsed() < RESTART_WINDOW);
+            if r.len() >= MAX_AUTO_RESTARTS {
+                drop(r);
+                return show_error(app, "daemon_crashed");
+            }
+            r.push(Instant::now());
+            drop(r);
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                start_daemon(app);
+            });
+        }
+    }
+}
+
+/// 有员工正在跑任务或正在对话的人数（只读密钥查 /api/overview；查不到按 0）
+fn busy_count(s: &Shared) -> usize {
+    let Some(r) = s.ready.lock().unwrap().clone() else {
+        return 0;
+    };
+    let Ok(key) = std::fs::read_to_string(&r.read_key_file) else {
+        return 0;
+    };
+    let Ok((200, body)) = http::get(r.port, "/api/overview", key.trim(), Duration::from_secs(3))
+    else {
+        return 0;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) else {
+        return 0;
+    };
+    v["employees"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|e| e["status"] == "busy" || e["chatBusy"] == true)
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+/// 原生确认框（osascript；文案固定，只插入一个整数）
+fn confirm_quit(busy: usize) -> bool {
+    let script = format!(
+        "display dialog \"还有 {busy} 位员工正在工作。退出 Minko 会停止 Daemon，正在进行的轮次会中断。确定退出吗？\" buttons {{\"取消\", \"退出\"}} default button \"取消\" cancel button \"取消\" with title \"退出 Minko\" with icon caution"
+    );
+    Command::new("/usr/bin/osascript")
+        .args(["-e", &script])
+        .status()
+        .map(|st| st.success())
+        .unwrap_or(false)
+}
+
+fn quit_flow(app: AppHandle) {
+    std::thread::spawn(move || {
+        let s = shared(&app);
+        if s.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        let busy = busy_count(&s);
+        if busy > 0 && !confirm_quit(busy) {
+            return;
+        }
+        s.quitting.store(true, Ordering::SeqCst);
+        stop_daemon(&s);
+        app.exit(0);
+    });
+}
+
+// ───── HostBridge 命令（设计 §7）：参数只有 taskId 或 http(s) URL ─────
+
+fn current_ready(app: &AppHandle) -> Result<Ready, String> {
+    shared(app)
+        .ready
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "Daemon 还没就绪".into())
+}
+
+#[tauri::command(async)]
+fn reveal_task(app: AppHandle, task_id: String) -> Result<(), String> {
+    let path = bridge::task_worktree(&current_ready(&app)?, &task_id)?;
+    bridge::reveal(&path)
+}
+
+#[tauri::command(async)]
+fn open_task_in_ide(app: AppHandle, task_id: String) -> Result<(), String> {
+    let s = shared(&app);
+    let (app_name, _) = s
+        .settings
+        .ide
+        .as_deref()
+        .and_then(bridge::ide)
+        .ok_or("没有设置 IDE（desktop.json 的 ide）")?;
+    let path = bridge::task_worktree(&current_ready(&app)?, &task_id)?;
+    bridge::open_in(app_name, &path)
+}
+
+#[tauri::command(async)]
+fn open_external(url: String) -> Result<(), String> {
+    bridge::open_url(&bridge::check_external(&url)?)
+}
+
+// ───── 角标与通知（设计 §8）─────
+
+fn set_inbox_count(app: &AppHandle, n: usize) {
+    if let Some(w) = main_window(app) {
+        let _ = w.set_badge_count(if n > 0 { Some(n as i64) } else { None });
+    }
+    if let Some(item) = shared(app).inbox_item.lock().unwrap().as_ref() {
+        let _ = item.set_text(if n > 0 {
+            format!("收件箱（{n}）")
+        } else {
+            "收件箱".into()
+        });
+    }
+}
+
+/// 去掉控制字符并截断：通知会出现在锁屏上，不放命令参数与员工原文
+fn clean(s: &str, max: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+fn notify(
+    app: &AppHandle,
+    ready: &Ready,
+    key: &str,
+    item: &watcher::Item,
+    names: &HashMap<String, String>,
+) {
+    let s = shared(app);
+    let who = item
+        .employee_id
+        .as_ref()
+        .and_then(|id| names.get(id))
+        .map(|n| clean(n, 30))
+        .unwrap_or_else(|| "员工".into());
+    let (title, body) = match item.kind {
+        watcher::Kind::Approval => {
+            let tool = http::get(
+                ready.port,
+                &format!("/api/tasks/{}", item.task_id),
+                key,
+                Duration::from_secs(3),
+            )
+            .ok()
+            .and_then(|(_, b)| serde_json::from_str::<serde_json::Value>(&b).ok())
+            .and_then(|v| v["pendingApproval"]["toolName"].as_str().map(str::to_owned))
+            .filter(|t| {
+                t.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_:.-".contains(c))
+            })
+            .map(|t| clean(&t, 48));
+            (
+                format!("{who}请求审批"),
+                tool.map_or_else(
+                    || "有一个高危操作等你批准。".into(),
+                    |t| format!("工具：{t}。点此处理。"),
+                ),
+            )
+        }
+        watcher::Kind::Question => (format!("{who}有问题需要你回答"), "点此查看并回答。".into()),
+    };
+    let id = s.notify_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    s.notify_targets
+        .lock()
+        .unwrap()
+        .insert(id, item.task_id.clone());
+    let kind = match item.kind {
+        watcher::Kind::Approval => "审批",
+        watcher::Kind::Question => "问题",
+    };
+    let short: String = item.task_id.chars().take(8).collect();
+    let result = app
+        .notification()
+        .builder()
+        .id(id)
+        .title(title)
+        .body(body)
+        .show();
+    host_log(
+        app,
+        &match result {
+            Ok(()) => format!("已发出系统通知：{kind}（任务 {short}…，通知 #{id}）"),
+            Err(e) => format!("系统通知发送失败：{kind}（任务 {short}…）：{e}"),
+        },
+    );
+}
+
+/// 壳自己的诊断写进当前 Daemon 日志（「查看日志」能看到）
+fn host_log(app: &AppHandle, msg: &str) {
+    if let Some(log) = shared(app).log.lock().unwrap().as_ref() {
+        log.line("host", msg);
+    }
+}
+
+fn start_watcher(app: AppHandle, gen: u64, ready: Ready) {
+    std::thread::spawn(move || {
+        let s = shared(&app);
+        let stop =
+            || s.generation.load(Ordering::SeqCst) != gen || s.quitting.load(Ordering::SeqCst);
+        let mut seen = HashSet::new();
+        let mut refresh = |seed: bool| -> Result<(), String> {
+            let key = std::fs::read_to_string(&ready.read_key_file).map_err(|e| e.to_string())?;
+            let key = key.trim();
+            let (status, body) = http::get(ready.port, "/api/inbox", key, Duration::from_secs(3))?;
+            if status != 200 {
+                return Err(format!("inbox 返回 {status}"));
+            }
+            let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+            let snap = watcher::parse_inbox(&v);
+            let fresh = watcher::new_items(&mut seen, &snap, seed);
+            set_inbox_count(&app, snap.total);
+            let focused = main_window(&app).is_some_and(|w| {
+                w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false)
+            });
+            if fresh.is_empty() || focused {
+                return Ok(());
+            }
+            let names: HashMap<String, String> =
+                http::get(ready.port, "/api/overview", key, Duration::from_secs(3))
+                    .ok()
+                    .and_then(|(_, b)| serde_json::from_str::<serde_json::Value>(&b).ok())
+                    .and_then(|v| v["employees"].as_array().cloned())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|e| {
+                        Some((e["id"].as_str()?.to_owned(), e["name"].as_str()?.to_owned()))
+                    })
+                    .collect();
+            for item in &fresh {
+                notify(&app, &ready, key, item, &names);
+            }
+            Ok(())
+        };
+        watcher::run(ready.port, &ready.read_key_file, &stop, &mut refresh);
+    });
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "打开 Minko", true, None::<&str>)?;
+    let inbox = MenuItem::with_id(app, "inbox", "收件箱", true, None::<&str>)?;
+    *shared(app).inbox_item.lock().unwrap() = Some(inbox.clone());
+    let relogin = MenuItem::with_id(app, "relogin", "重新登录", true, None::<&str>)?;
+    let restart = MenuItem::with_id(app, "restart", "重启 Daemon", true, None::<&str>)?;
+    let logs = MenuItem::with_id(app, "logs", "查看日志", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 Minko", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[&open, &inbox, &relogin, &restart, &logs, &sep, &quit],
+    )?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("Minko")
+        .menu(&menu)
+        .show_menu_on_left_click(true);
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.on_menu_event(|app, ev| match ev.id().as_ref() {
+        "open" => show_main(app),
+        "inbox" => route(app, "#/inbox"),
+        "relogin" => {
+            let d = shared(app).daemon.lock().unwrap().clone();
+            match d {
+                Some(d) if d.running() => {
+                    d.request_login();
+                }
+                _ => start_daemon(app.clone()),
+            }
+        }
+        "restart" => {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let s = shared(&app);
+                s.restarts.lock().unwrap().clear();
+                stop_daemon(&s);
+                start_daemon(app);
+            });
+        }
+        "logs" => {
+            let s = shared(app);
+            let target = s
+                .last_log
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| s.log_dir.clone());
+            let _ = Command::new("/usr/bin/open").arg("-R").arg(target).status();
+        }
+        "quit" => quit_flow(app.clone()),
+        _ => {}
+    })
+    .build(app)?;
+    Ok(())
+}
+
+fn main() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main(app)
+        }))
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_notification::init())
+        .invoke_handler(tauri::generate_handler![
+            reveal_task,
+            open_task_in_ide,
+            open_external
+        ])
+        .setup(|app| {
+            let h = app.handle().clone();
+            let cfg_dir = app.path().app_config_dir()?;
+            let log_dir = app.path().app_log_dir()?;
+            let (settings, settings_err) = match Settings::load(&cfg_dir.join("desktop.json")) {
+                Ok(s) => (s, false),
+                Err(_) => (Settings::default(), true),
+            };
+            let port = settings.port;
+            let ide = settings.ide.clone().filter(|k| bridge::ide(k).is_some());
+            app.manage(Arc::new(Shared {
+                settings,
+                log_dir,
+                ..Default::default()
+            }));
+            // 远程源（Daemon 页面）：拖动窗口的两个内置权限 + HostBridge 3 个命令；不给通知、fs、shell 等任何插件权限
+            app.add_capability(
+                CapabilityBuilder::new("daemon-page")
+                    .remote(format!("http://127.0.0.1:{port}/*"))
+                    .window("main")
+                    .permission("core:window:allow-start-dragging")
+                    .permission("core:window:allow-internal-toggle-maximize")
+                    .permission("allow-reveal-task")
+                    .permission("allow-open-task-in-ide")
+                    .permission("allow-open-external"),
+            )?;
+            // 点通知：跳到对应任务（编号 → 任务 id；任务 id 已是校验过的 UUID）
+            let tap = h.clone();
+            app.notification().on_action(move |p| {
+                let target = p.notification().and_then(|n| {
+                    shared(&tap)
+                        .notify_targets
+                        .lock()
+                        .unwrap()
+                        .get(&n.id())
+                        .cloned()
+                });
+                host_log(
+                    &tap,
+                    &format!(
+                        "点击了系统通知（动作 {}，{}）",
+                        clean(p.action_id(), 20),
+                        if target.is_some() {
+                            "跳到对应任务"
+                        } else {
+                            "打开收件箱"
+                        }
+                    ),
+                );
+                match target.filter(|t| bridge::valid_task_id(t)) {
+                    Some(task) => route(&tap, &format!("#/inbox?task={task}")),
+                    None => route(&tap, "#/inbox"),
+                }
+            })?;
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("Minko")
+                .inner_size(1360.0, 860.0)
+                .min_inner_size(960.0, 600.0)
+                .title_bar_style(TitleBarStyle::Overlay)
+                .hidden_title(true)
+                .initialization_script(init_script(port, ide.as_deref()))
+                .build()?;
+            build_tray(&h)?;
+            if settings_err {
+                show_error(&h, "settings_invalid");
+            } else {
+                start_daemon(h);
+            }
+            Ok(())
+        })
+        .on_window_event(|w, e| {
+            if let WindowEvent::CloseRequested { api, .. } = e {
+                if !shared(w.app_handle()).quitting.load(Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = w.hide();
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("启动 Minko 桌面壳失败");
+
+    app.run(|app, e| match e {
+        RunEvent::ExitRequested { api, .. } => {
+            if !shared(app).quitting.load(Ordering::SeqCst) {
+                api.prevent_exit();
+                quit_flow(app.clone());
+            }
+        }
+        RunEvent::Reopen { .. } => show_main(app),
+        _ => {}
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn init_script_only_on_daemon_origin_and_exposes_three_commands() {
+        let s = init_script(3737, None);
+        assert!(s.contains("location.port!=='3737'"));
+        assert!(s.contains("location.hostname!=='127.0.0.1'"));
+        assert!(s.contains("ide:null"), "默认不设 IDE");
+        let cmds: Vec<&str> = s
+            .match_indices("inv('")
+            .map(|(i, _)| &s[i + 5..i + 5 + s[i + 5..].find('\'').unwrap()])
+            .collect();
+        assert_eq!(cmds, ["reveal_task", "open_task_in_ide", "open_external"]);
+        assert!(init_script(3737, Some("vscode")).contains(r#"ide:"VS Code""#));
+        assert!(
+            init_script(3737, Some("/bin/sh")).contains("ide:null"),
+            "白名单外的 IDE 当作没设"
+        );
+    }
+
+    #[test]
+    fn notification_text_is_cleaned() {
+        assert_eq!(clean("开发\n\u{7}小王", 30), "开发小王");
+        assert_eq!(clean(&"字".repeat(50), 30).chars().count(), 30);
+    }
+}

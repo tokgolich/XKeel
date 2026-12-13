@@ -1,0 +1,260 @@
+/**
+ * OS 级沙箱（macOS Seatbelt / sandbox-exec）—— 对应 RFC v1.0 §6.4。
+ *
+ * 这是同用户下“读取与联网硬隔离”的真正防线（RiskPolicyEngine 只是意图层）：
+ * - 读：默认放行，但拒绝受保护目录（~/.minko、~/.ssh、~/.aws、~/.gnupg、~/Library/Keychains 及调用方追加的目录）；
+ * - 写：默认拒绝，只放行 Worktree、本次运行专属临时目录、少量 /dev 节点和调用方追加的目录（如包管理器缓存）；
+ * - 网：none（全禁）/ localhost（仅本机回环，供测试起本地服务）/ all（不限，仅 worktree.setup 等需要下载依赖的场景）。
+ * 路径一律先 realpath，防止通过符号链接绕过（已实测软链接指向受保护目录同样被拦）。
+ */
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { PROTECTED_HOME_DIRS } from '../risk/risk-policy.ts';
+
+export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
+
+export type NetworkPolicy = 'none' | 'localhost' | 'all';
+
+export interface SandboxPolicy {
+  /** 任务 Worktree 根目录（可写，作为 cwd） */
+  readonly worktree: string;
+  /** 用户主目录：受保护目录据此计算 */
+  readonly homeDir: string;
+  readonly network: NetworkPolicy;
+  /** 额外可写目录（如 ~/.npm 缓存） */
+  readonly extraWritableDirs?: readonly string[];
+  /** 额外禁读目录（如公司目录下的 .minko） */
+  readonly extraDeniedReadDirs?: readonly string[];
+  /**
+   * 从默认禁读清单中豁免的目录（只给 Agent 工具进程用：例如 Claude 的登录凭据在钥匙串里，
+   * 必须能读 ~/Library/Keychains）。只能豁免默认清单中的项，不能借此放开 extraDeniedReadDirs。
+   */
+  readonly exemptDefaultDeniedReadDirs?: readonly string[];
+  /** 即使位于可写目录之下也禁止写入的路径（如 Agent 自身的 settings / hooks） */
+  readonly deniedWritePaths?: readonly string[];
+  /** 是否允许写当前工作目录（Worktree）；主管只读轮次传 false，默认 true */
+  readonly worktreeWritable?: boolean;
+  /**
+   * 是否放行所有路径的元数据读取（stat / 是否存在 / 大小），内容与目录列表仍按禁读规则拒绝。
+   * 实测 Claude 在工作目录的上级目录不可 stat 时，权限判定会整体失败（Hook 放行也无效），Agent 进程需要开启。
+   */
+  readonly allowMetadataRead?: boolean;
+  /**
+   * 是否允许建伪终端（写 /dev/ptmx 与 /dev/ttys<数字>）。新版 agy 执行命令前必须建 PTY（2026-12-03 实测）。
+   * 残余风险：规则无法限定“只写自己建的终端”，进程可向老板已打开的终端输出文字（不能注入输入）。默认关闭。
+   */
+  readonly allowPty?: boolean;
+  /** 额外按正则放行写入的路径（SBPL regex，须匹配真实路径）；用于名字带不可预知后缀的目录 */
+  readonly extraWritableRegexes?: readonly string[];
+}
+
+export class SandboxUnavailableError extends Error {
+  constructor(reason: string) {
+    super(`OS 级沙箱不可用：${reason}`);
+    this.name = 'SandboxUnavailableError';
+  }
+}
+
+/** 解析为真实路径；目录不存在时保留绝对路径（规则对其仍然有效） */
+function real(p: string): string {
+  const abs = path.resolve(p);
+  try {
+    return realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
+/** SBPL 字符串字面量：拒绝控制字符，转义反斜杠与双引号 */
+function sbplString(p: string): string {
+  if (!path.isAbsolute(p)) throw new Error(`沙箱规则只接受绝对路径：${p}`);
+  if (/[\u0000-\u001f]/.test(p)) throw new Error(`沙箱规则路径含控制字符：${JSON.stringify(p)}`);
+  return `"${p.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
+}
+
+export function defaultDeniedReadDirs(homeDir: string): string[] {
+  return PROTECTED_HOME_DIRS.map((d) => path.join(homeDir, d));
+}
+
+/**
+ * 生成 Seatbelt 配置文件。规则按“后者优先”求值：先全局放行，再收紧读、写与网络。
+ * `runTmpDir` 为本次运行专属临时目录（由调用方创建，同时注入 TMPDIR）。
+ */
+export function buildSeatbeltProfile(policy: SandboxPolicy, runTmpDir: string): string {
+  const all = [
+    policy.worktree,
+    policy.homeDir,
+    runTmpDir,
+    ...(policy.extraWritableDirs ?? []),
+    ...(policy.extraDeniedReadDirs ?? []),
+    ...(policy.exemptDefaultDeniedReadDirs ?? []),
+    ...(policy.deniedWritePaths ?? []),
+  ];
+  for (const p of all) {
+    if (!path.isAbsolute(p)) throw new Error(`沙箱规则只接受绝对路径：${p}`);
+  }
+  const exempt = new Set((policy.exemptDefaultDeniedReadDirs ?? []).map(real));
+  const deniedRead = [...defaultDeniedReadDirs(policy.homeDir).map(real).filter((d) => !exempt.has(d)), ...(policy.extraDeniedReadDirs ?? []).map(real)];
+  const writable = [...(policy.worktreeWritable === false ? [] : [policy.worktree]), runTmpDir, ...(policy.extraWritableDirs ?? [])].map(real);
+  const deniedWrite = [...deniedRead, ...(policy.deniedWritePaths ?? []).map(real)];
+
+  const lines = [
+    '(version 1)',
+    '(allow default)',
+    // 读：拒绝受保护目录
+    `(deny file-read* ${deniedRead.map((d) => `(subpath ${sbplString(d)})`).join(' ')})`,
+    ...(policy.allowMetadataRead ? ['(allow file-read-metadata)'] : []),
+    // 写：默认全拒，再放行白名单
+    '(deny file-write*)',
+    `(allow file-write* ${writable.map((d) => `(subpath ${sbplString(d)})`).join(' ')}` +
+      ' (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper") (subpath "/dev/fd"))',
+    // 受保护目录与显式禁写路径即便位于可写目录之下也不可写（最后声明，优先级最高）
+    `(deny file-write* ${deniedWrite.map((d) => `(subpath ${sbplString(d)})`).join(' ')})`,
+    // 本任务 Worktree 优先：默认运行态目录 ~/.minko/worktrees/ 本身在禁读清单里，这里单独放行本 Worktree
+    `(allow file-read* (subpath ${sbplString(real(policy.worktree))}))`,
+    ...(policy.worktreeWritable === false ? [] : [`(allow file-write* (subpath ${sbplString(real(policy.worktree))}))`]),
+    ...(policy.allowPty ? ['(allow file-write* (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))'] : []),
+    ...(policy.extraWritableRegexes?.length ? [`(allow file-write* ${policy.extraWritableRegexes.map((r) => `(regex #"${r.replaceAll('"', '\\"')}")`).join(' ')})`] : []),
+  ];
+
+  if (policy.network === 'none') {
+    lines.push('(deny network*)');
+  } else if (policy.network === 'localhost') {
+    // 注意：不能写 `(allow network* (local ip "localhost:*"))` —— 实测它会连带放行对外网的出站连接
+    lines.push(
+      '(deny network*)',
+      '(allow network-outbound (remote ip "localhost:*"))',
+      '(allow network-bind (local ip "localhost:*"))',
+      '(allow network-inbound (local ip "localhost:*"))',
+    );
+  }
+  return lines.join('\n');
+}
+
+export interface SandboxRunOptions {
+  readonly policy: SandboxPolicy;
+  /** 已按白名单清洗的环境变量（TMPDIR 由沙箱覆盖） */
+  readonly env: Readonly<Record<string, string>>;
+  readonly timeoutMs: number;
+  /** stdout / stderr 各自的截断上限，默认 64 KiB */
+  readonly maxOutputBytes?: number;
+}
+
+export interface SandboxRunResult {
+  readonly exitCode: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly timedOut: boolean;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly truncated: boolean;
+  readonly durationMs: number;
+}
+
+/**
+ * 在沙箱中以独立进程组运行一条 shell 命令；超时 kill(-pgid) 回收整棵进程树。
+ * 非 macOS 或 sandbox-exec 缺失时抛 SandboxUnavailableError —— 绝不静默降级为无沙箱执行。
+ */
+export async function runSandboxedShell(command: string, options: SandboxRunOptions): Promise<SandboxRunResult> {
+  if (process.platform !== 'darwin') throw new SandboxUnavailableError(`当前平台 ${process.platform} 不支持 sandbox-exec`);
+  if (!existsSync(SANDBOX_EXEC)) throw new SandboxUnavailableError(`${SANDBOX_EXEC} 不存在`);
+
+  const limit = options.maxOutputBytes ?? 64 * 1024;
+  const runTmp = mkdtempSync(path.join(realpathSync(tmpdir()), 'minko-sbx-'));
+  const profile = buildSeatbeltProfile(options.policy, runTmp);
+  const started = Date.now();
+
+  try {
+    return await new Promise<SandboxRunResult>((resolve, reject) => {
+      const child = spawn(SANDBOX_EXEC, ['-p', profile, '/bin/sh', '-c', command], {
+        cwd: options.policy.worktree,
+        env: { ...options.env, TMPDIR: runTmp },
+        detached: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+
+      const out: Buffer[] = [];
+      const err: Buffer[] = [];
+      let outBytes = 0;
+      let errBytes = 0;
+      let truncated = false;
+      const capture = (chunks: Buffer[], size: number, chunk: Buffer): number => {
+        const room = limit - size;
+        if (room <= 0) {
+          truncated = true;
+          return size;
+        }
+        if (chunk.length > room) truncated = true;
+        chunks.push(chunk.subarray(0, room));
+        return size + Math.min(chunk.length, room);
+      };
+      child.stdout.on('data', (c: Buffer) => (outBytes = capture(out, outBytes, c)));
+      child.stderr.on('data', (c: Buffer) => (errBytes = capture(err, errBytes, c)));
+
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        try {
+          if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          // 进程组已退出
+        }
+      }, options.timeoutMs);
+
+      child.on('error', (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+      child.on('close', (code, signal) => {
+        clearTimeout(timer);
+        resolve({
+          exitCode: code,
+          signal,
+          timedOut,
+          stdout: Buffer.concat(out).toString('utf8'),
+          stderr: Buffer.concat(err).toString('utf8'),
+          truncated,
+          durationMs: Date.now() - started,
+        });
+      });
+    });
+  } finally {
+    rmSync(runTmp, { recursive: true, force: true });
+  }
+}
+
+export interface SandboxProbe {
+  readonly available: boolean;
+  readonly reason: string;
+}
+
+/**
+ * 实测沙箱是否真的生效：在临时“假主目录”里放哨兵文件，沙箱内读取必须失败、Worktree 写入必须成功。
+ * 只有通过才可上报 capabilities.sandbox = true（RFC §6.4 能力声明联动）。
+ */
+export async function probeSandbox(): Promise<SandboxProbe> {
+  const root = mkdtempSync(path.join(realpathSync(tmpdir()), 'minko-probe-'));
+  try {
+    const home = path.join(root, 'home');
+    const wt = path.join(root, 'wt');
+    mkdirSync(path.join(home, '.minko'), { recursive: true });
+    mkdirSync(wt);
+    const marker = `probe-${process.pid}-${Date.now()}`;
+    writeFileSync(path.join(home, '.minko', 'sentinel'), marker);
+
+    const r = await runSandboxedShell(`cat "$HOME/.minko/sentinel"; echo ok > probe-write.txt`, {
+      policy: { worktree: wt, homeDir: home, network: 'none' },
+      env: { PATH: '/usr/bin:/bin', HOME: home },
+      timeoutMs: 10_000,
+    });
+    if (r.stdout.includes(marker)) return { available: false, reason: '沙箱未拦住受保护目录读取' };
+    if (!existsSync(path.join(wt, 'probe-write.txt'))) return { available: false, reason: '沙箱内无法写入 Worktree' };
+    return { available: true, reason: 'sandbox-exec 实测生效' };
+  } catch (e) {
+    return { available: false, reason: e instanceof Error ? e.message : String(e) };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}

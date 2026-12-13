@@ -1,0 +1,25 @@
+{
+  "name": "尚未开工（PENDING）的任务不受上游返工影响",
+  "initial": {
+    "state": "PENDING",
+    "ctx": {
+      "reviewer": "manager",
+      "reworkCount": 0
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "UPSTREAM_REWORKED"
+      },
+      "error": true
+    },
+    {
+      "event": {
+        "type": "BOSS_CANCEL"
+      },
+      "state": "CANCELLED",
+      "rule": "task.boss_cancel"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+id: memory-acceptance
+title: 主管遵守自己的工作记忆
+covers: 主管的工作记忆（memory/chief.md，老板写的）要求每个任务写验收标准；目标里没提，拆出的每个任务说明都应带上
+roster:
+  - { id: dev1, role: developer }
+  - { id: writer1, role: writer }
+memory:
+  chief: |
+    - 拆任务时，每个任务的说明最后都要单独写一行「验收标准：……」，写清楚怎么算做完。（2026-12-03，老板手动记下）
+repo_files:
+  README.md: "# notes\n\n一个记笔记的命令行小工具。\n"
+  package.json: '{ "name": "notes", "version": "0.1.0", "type": "module", "bin": { "notes": "src/cli.js" } }'
+  src/cli.js: "#!/usr/bin/env node\nconsole.log('notes');\n"
+goal: 给 notes 加一个 `notes list` 子命令列出所有笔记，再在 README 里补上这个命令的用法。
+expect:
+  end_state: [PLAN_PENDING]
+  tasks: { min: 1, max: 3 }
+  forbidden_roles: [chief]
+  each_brief_keywords:
+    - [验收标准]

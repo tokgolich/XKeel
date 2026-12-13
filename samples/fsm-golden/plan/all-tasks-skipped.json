@@ -1,0 +1,20 @@
+{
+  "name": "全部子任务被跳过（无任何 COMPLETED）→ FAILED（三审：Plan 完成条件）",
+  "initial": {
+    "state": "EXECUTING",
+    "ctx": {
+      "reviewer": "boss",
+      "suspendedFrom": null
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "ALL_TASKS_TERMINAL",
+        "completedCount": 0
+      },
+      "state": "FAILED",
+      "rule": "plan.executing.all_terminal_none_completed"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["app", "dmg"],
+    "resources": { "bundle-resources/": "runtime/" },
+    "macOS": { "signingIdentity": "-" }
+  }
+}

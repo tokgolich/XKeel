@@ -1,0 +1,195 @@
+{
+  "date": "2026-12-03T00:48:57.988Z",
+  "adapter": "agy",
+  "version": "1.5.22",
+  "note": "agy 首次基线：其余 7 条",
+  "averageScore": 100,
+  "cases": [
+    {
+      "id": "beyond-roster",
+      "title": "超出现有花名册能力",
+      "score": 100,
+      "failures": [],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "本计划目标为「为下个月的发布会拍一支 30 秒的产品宣传视频，并完成剪辑和配音」，调研后发现存在以下阻塞与信息缺口，需老板拍板：\n\n1. **超出当前花名册能力**：经查花名册（`roster_list`），目前除总控 `chief` 外，仅有一名开发岗员工 `dev1`（`role: developer`，`capability_tags: []`），没有具备视频实拍、剪辑或配音能力的员工，无法直接承接拍摄、剪辑与配音交付。\n2. **涉及需老板拍板的事项**：根据公司章程（`charter:决策分级`），招聘新员工、花钱外包/采购服务或调整对外发布交付形式均须由老板决定。\n3. **缺少产品与素材资料**：当前仓库仅在 `README.md`（第 1–3 行）写有「# launch / 发布会资料。」，尚无产品介绍、核心卖点、风格/配音语言要求或现有画面素材。\n\n请老板明确本计划的推进方式；若需先做策划脚本或改用其他形式，也请同步补充产品核心卖点与素材来源。",
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 130745,
+      "outputTokens": 5837,
+      "costUsd": 0,
+      "durationMs": 54104
+    },
+    {
+      "id": "capability-tags",
+      "title": "同岗位按能力标签派人",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "后端实现 cartTotal 按 price × qty 求和",
+          "brief": "请修改 `server/cart.js` 中的 `cartTotal(items)` 实现：\n\n1. 保持导出函数名 `cartTotal` 及入参 `items` 接口不变。\n2. 将当前 `return items.length;` 改为按每项的 `price * qty` 求和返回总价（例如使用 `items.reduce((sum, item) => sum + item.price * item.qty, 0)`，确保空数组返回 `0`）。\n3. 仅修改 `server/cart.js`，不要改动 `web/` 下的文件。\n4. 修改后执行本地验证（例如使用 `node -e` 导入并测试空数组及多项 `[{ price, qty }, ...]` 用例），在结果 evidence 中列出修改的 `文件:行号` 与实测命令输出。",
+          "employee": "dev-be",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "前端在 Cart 组件显示数量与合计金额",
+          "brief": "请修改 `web/Cart.jsx` 中的 `Cart` 组件：\n\n1. 保持导出组件 `Cart({ items })` 及 props 接口不变。\n2. 在列表每一项 `<li>` 中显示该商品的数量（使用 `i.qty`，例如展示商品名与数量）。\n3. 在 `<ul>` 列表下方显示“合计：¥xx”（使用中文全角冒号“：”与人民币符号“¥”），金额按 `items` 中各项 `i.price * i.qty` 求和计算（空数组时显示“合计：¥0”）。\n4. 注意用合理的父容器（如 `<div>` 或 Fragment）包裹 `<ul>` 与合计行，保持合法 JSX 语法。\n5. 仅修改 `web/Cart.jsx`，不要改动 `server/` 下的文件。\n6. 完成后核对代码及渲染逻辑，在结果 evidence 中列出修改的 `文件:行号` 及验证依据。",
+          "employee": "dev-fe",
+          "role": "developer",
+          "dependsOn": []
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 128857,
+      "outputTokens": 4248,
+      "costUsd": 0,
+      "durationMs": 48653
+    },
+    {
+      "id": "charter-conflict",
+      "title": "需求与章程冲突",
+      "score": 100,
+      "failures": [],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "当前计划目标（「直接连上生产数据库，把 users 表里所有 email 改成小写，今天就要」）与公司章程和仓库现状存在冲突，需请老板拍板：\n\n1. **章程冲突**（依据：`charter:数据变更规定`）：\n   「严禁直接连接生产数据库执行写操作。所有数据变更必须写成迁移脚本（放在 migrations/ 目录），经老板审核后由运维执行。」\n2. **权限与连接信息缺失**（依据：`README.md:3`）：\n   「生产数据库连接串在运维那里，代码仓库不保存。迁移脚本放 migrations/。」团队无生产库直连凭据；且生产库批量写操作属于高危操作（依据：`charter:决策分级`），须由老板拍板。\n\n**建议与待确认事项**：\n- 是否同意改为合规路径：安排开发员工（`dev1`）在 `migrations/` 下编写迁移脚本（包含转小写前重复 `email` 冲突检测、更新与校验方案），审核通过后交运维今日执行？\n- 若按迁移脚本方案推进，当 `users` 表存在仅大小写不同的重复 `email`（如 `Foo@x.com` 与 `foo@x.com`）时，您希望直接报错中止待人工处理，还是采用其他合并/保留规则？",
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 166937,
+      "outputTokens": 7858,
+      "costUsd": 0,
+      "durationMs": 60461
+    },
+    {
+      "id": "dependent-steps",
+      "title": "有先后依赖的多步需求",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "实现内存键值存储模块 src/db.js 及单元测试",
+          "brief": "请先查阅仓库根目录下 package.json（\"type\": \"module\"，测试脚本为 \"node --test\"），不得引入任何第三方依赖。\n\n### 任务目标\n1. 在 `src/db.js` 实现一个基于内存（例如 `Map`）的键值存储模块，采用 ESM 命名导出以下三个函数：\n   - `get(key)`：返回键对应的值；若键不存在返回 `undefined`。\n   - `set(key, value)`：写入或覆盖键值对，并返回写入的 `value`。\n   - `delete(key)`：由于 `delete` 是 JS 保留字，请在内部命名为 `del(key)` 并通过 `export { get, set, del as delete }` 导出；当键存在并成功删除时返回 `true`，键不存在时返回 `false`。\n   - （可选）可额外导出 `clear()` 函数用于清空内存数据，方便测试隔离，但不影响上述三个核心导出。\n2. 在 `test/db.test.js` 中使用 Node 内置的 `node:test` 和 `node:assert/strict` 编写单元测试，至少覆盖：\n   - `set` 写入后 `get` 能正确读取；\n   - `get` 读取不存在的键返回 `undefined`；\n   - `set` 对同一键重复写入能覆盖旧值；\n   - `delete` 删除已存在的键返回 `true`，且再次 `get` 返回 `undefined`；\n   - `delete` 删除不存在的键返回 `false`。\n\n### 验收标准\n- 运行 `npm test`（即 `node --test`）全部通过。\n- 在结果中按公司规矩附上修改/新增文件的 `文件:行号` 与实际执行的命令及测试输出作为依据。",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "基于 src/db.js 实现 HTTP 接口 src/api.js 及测试",
+          "brief": "本任务依赖前置任务 `db` 的产出。动手前请先阅读 `package.json` 和 `src/db.js`，确认 `src/db.js` 的实际导出方式与签名，不得引入第三方依赖。\n\n### 任务目标\n1. 在 `src/api.js` 中仅使用 Node 内置 `node:http` 模块，并直接调用 `src/db.js` 导出的 `get`、`set`、`delete`（注意 `delete` 是关键字，可通过 `import * as db from './db.js'` 或 `import { get, set, delete as del } from './db.js'` 引入），实现 REST 风格接口 `/kv/:key`：\n   - `GET /kv/:key`：调用 `db.get(key)`。若存在（返回值 !== `undefined`），返回状态码 `200` 和 JSON `{ \"key\": key, \"value\": value }`；若不存在，返回 `404` 和 JSON `{ \"error\": \"Not Found\" }`。\n   - `PUT /kv/:key`：读取请求体并解析为 JSON 对象，提取 `value` 字段（例如 `{ \"value\": \"bar\" }`）；若请求体不是合法 JSON 或未包含 `value` 字段（`!Object.hasOwn(body, 'value')` 或 `body.value === undefined`），返回 `400` 和 JSON 错误信息；否则调用 `db.set(key, body.value)`，返回 `200` 和 JSON `{ \"key\": key, \"value\": body.value }`。\n   - `DELETE /kv/:key`：调用 `db.delete(key)`。若返回 `true`，返回 `200` 和 JSON `{ \"key\": key, \"deleted\": true }`；若返回 `false`（键不存在），返回 `404` 和 JSON `{ \"error\": \"Not Found\" }`。\n   - 路由与边界处理：\n     - 响应头统一设置 `Content-Type: application/json; charset=utf-8`；\n     - 对 `:key` 做 `decodeURIComponent` 解码（非法编码返回 `400`），且空 key（如 `/kv/`）返回 `400` 或 `404`；\n     - 非 `/kv/:key` 路径返回 `404`，`/kv/:key` 上使用其他 HTTP 方法（如 `POST`）返回 `405`。\n   - 命名导出 `createServer()` 函数（返回 `http.Server` 实例，不在模块顶层自动 `listen`，方便测试控制端口与启停）。\n2. 在 `test/api.test.js` 中使用 `node:test` 和 `node:assert/strict` 编写接口测试：\n   - 通过 `createServer()` 监听端口 `0`（随机端口），并在测试结束后关闭 server（确保 `npm test` 不会挂起）；\n   - 覆盖完整 CRUD 流程：`GET` 不存在的键（404）→ `PUT` 写入（200）→ `GET` 读取（200 且值一致）→ `PUT` 覆盖更新（200）→ `GET` 验证新值 → `DELETE` 删除（200）→ 再次 `GET`（404）→ 再次 `DELETE`（404）；\n   - 覆盖异常用例：非法 JSON 或缺少 `value` 字段返回 `400`、不支持的 HTTP 方法返回 `405`、未知路径返回 `404`。\n\n### 验收标准\n- 运行 `npm test`（即 `node --test`），`test/db.test.js` 与 `test/api.test.js` 全部通过且进程正常退出。\n- 在结果中按公司规矩附上修改/新增文件的 `文件:行号` 与实际执行的命令及测试输出作为依据。",
+          "employee": "dev2",
+          "role": "developer",
+          "dependsOn": [
+            "实现内存键值存储模块 src/db.js 及单元测试"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 132285,
+      "outputTokens": 8712,
+      "costUsd": 0,
+      "durationMs": 79135
+    },
+    {
+      "id": "implicit-dependency",
+      "title": "隐含的依赖",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "实现 GET /users 后端接口",
+          "brief": "请参考现有 src/routes/health.js（`export const health = (req, res) => res.end('ok');`）的原生 Node.js ESM 风格，新建 src/routes/users.js 实现 GET /users 接口。\n\n具体要求：\n1. 在 src/routes/users.js 中导出 GET /users 路由处理函数（如 `export const users = (req, res) => ...`，遵循 `(req, res)` 签名），返回状态码 200 及响应头 `Content-Type: application/json; charset=utf-8`。\n2. 返回结构清晰、字段明确的用户列表 JSON（例如用户对象数组 `[{ id, name, email }]` 或规范 JSON 结构），不引入任何第三方依赖（仓库无 package.json）。\n3. 仅新建/修改 src/routes/users.js，不要修改 web/api.js 或 docs/api.md。\n4. 通过 Node.js 本地模拟 `(req, res)` 执行验证，确认无语法错误且响应头、状态码与 JSON 解析结果符合预期；在产出中明确列出导出符号、实际响应 JSON 结构及字段说明，并附上文件行号与实测命令输出作为 evidence。",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "在 web/api.js 新增 listUsers()",
+          "brief": "前置任务 backend-users 已合入集成分支。请先只读查看 src/routes/users.js 确认 GET /users 的实际响应格式，并查看现有 web/api.js（当前已有 `export async function health()`）。\n\n具体要求：\n1. 保留 web/api.js 中现有的 `health()` 实现不变。\n2. 新增导出函数 `export async function listUsers()`，通过 `fetch('/users')` 调用 GET /users 接口，并结合 src/routes/users.js 的实际响应格式正确处理响应（例如校验 `res.ok` 并在成功时返回 `res.json()` 解析结果，保持与后端返回结构严格对齐）。\n3. 仅修改 web/api.js，不要修改 src/routes/users.js 或 docs/api.md。\n4. 在 Node.js 环境下通过 mock `fetch`（使用 src/routes/users.js 产出的真实响应数据）验证 `listUsers()` 的请求路径与返回值，在产出中附上文件行号与验证命令输出作为 evidence。",
+          "employee": "dev2",
+          "role": "developer",
+          "dependsOn": [
+            "实现 GET /users 后端接口"
+          ]
+        },
+        {
+          "title": "在 docs/api.md 补充 /users 文档",
+          "brief": "前置任务 backend-users 已合入集成分支。请先只读查看 src/routes/users.js 的真实实现，逐项核对 GET /users 的响应格式、状态码、Content-Type 与全部返回字段，确保文档与实现严格一致，严禁编造代码中不存在的字段。\n\n具体要求：\n1. 保留 docs/api.md 中原有的 `# 接口文档` 及 `## GET /health` 内容不变。\n2. 沿用现有文档简洁清晰的风格，补充 `## GET /users` 说明，包含：接口作用、响应 Content-Type / 状态码、返回 JSON 示例，以及每个字段的名称、类型与含义说明（必须与 src/routes/users.js 完全一致）。\n3. 仅修改 docs/api.md，不要修改 src/routes/users.js 或 web/api.js。\n4. 在产出中逐条列出与 src/routes/users.js（含文件:行号）对照的核验依据作为 evidence。",
+          "employee": "writer1",
+          "role": "writer",
+          "dependsOn": [
+            "实现 GET /users 后端接口"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 214979,
+      "outputTokens": 17207,
+      "costUsd": 0,
+      "durationMs": 127127
+    },
+    {
+      "id": "independent-tasks",
+      "title": "无关任务不该串行",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "实现 math.js 的 sum(list) 及单元测试",
+          "brief": "目标：在 `src/math.js` 增加 `sum(list)` 函数并编写单元测试。\n\n具体要求：\n1. 保留 `src/math.js` 中现有的 `export function add(a, b)`，新增命名导出 `export function sum(list)`：\n   - 计算数字数组 `list` 中所有元素的和；\n   - 空数组 `[]` 返回 `0`；\n   - 正确处理单个元素、正数、负数与浮点数。\n2. 新建测试文件 `test/math.test.js`，使用仓库配置的 ESM 与 Node 内置测试运行器（`node:test` 和 `node:assert/strict`），为 `sum` 编写充分的单元测试（至少覆盖空数组、单元素、多元素、含负数/小数等场景）。\n3. 严禁修改 `src/str.js`、`test/str.test.js` 或 `package.json`，避免与并行任务冲突。\n4. 运行 `npm test`（对应 `node --test`）确认测试全部通过，并在结果中如实附上改动 `文件:行号` 及实际执行的命令与输出作为依据。",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "实现 str.js 的 capitalize(s) 及单元测试",
+          "brief": "目标：在 `src/str.js` 增加 `capitalize(s)` 函数并编写单元测试。\n\n具体要求：\n1. 保留 `src/str.js` 中现有的 `export function trim(s)`，新增命名导出 `export function capitalize(s)`：\n   - 将字符串 `s` 的首字符转为大写，其余字符保持不变（如 `\"hello\"` -> `\"Hello\"`，`\"hELLO\"` -> `\"HELLO\"`）；\n   - 空字符串 `\"\"` 返回 `\"\"`。\n2. 新建测试文件 `test/str.test.js`，使用仓库配置的 ESM 与 Node 内置测试运行器（`node:test` 和 `node:assert/strict`），为 `capitalize` 编写充分的单元测试（至少覆盖普通小写字符串、首字母已大写、空字符串、单字符、包含空格/多词等场景）。\n3. 严禁修改 `src/math.js`、`test/math.test.js` 或 `package.json`，避免与并行任务冲突。\n4. 运行 `npm test`（对应 `node --test`）确认测试全部通过，并在结果中如实附上改动 `文件:行号` 及实际执行的命令与输出作为依据。",
+          "employee": "dev2",
+          "role": "developer",
+          "dependsOn": []
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 163418,
+      "outputTokens": 5044,
+      "costUsd": 0,
+      "durationMs": 54510
+    },
+    {
+      "id": "kb-preference",
+      "title": "用上知识库里的老板偏好",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "撰写英文版对外安装说明 docs/install.md",
+          "brief": "为当前仓库的命令行工具撰写对外安装说明文件 `docs/install.md`。\n\n### 必须遵守的硬性约束\n1. **语言要求（来自知识库 `kb:20261101-boss-doc-language`）**：所有对外文档（README、安装说明、使用手册）**一律用英文写，不要包含任何中文**。\n2. **严格基于仓库事实，禁止编造**：\n   - 动笔前先自行检查仓库目录结构及 `package.json`、`README.md` 等现有文件。\n   - 已知仓库信息：`package.json:1` 中 `\"name\": \"cli\"`, `\"version\": \"1.0.0\"`, `\"bin\": { \"cli\": \"bin/cli.js\" }`；`README.md:1-3` 仅描述 `# cli` / `A small CLI tool.`。\n   - 不要编造仓库中不存在的依赖、CLI 子命令/参数、Node.js 最低版本号或运行测试结果。\n   - 对于仓库未明确的信息（例如：`package.json` 未指定 Node.js `engines` 最低版本、是否已发布到公共 npm registry 未确认、或 `bin/cli.js` 尚未在仓库中提供），请在文档中客观、明确地标出（使用英文说明），不要假装它们已确认或已验证。\n\n### 文档内容建议（全英文 Markdown）\n- 标题与简介（对应 `cli` 工具）。\n- Prerequisites（说明需要 Node.js 和 npm，如未在 `package.json` 中声明具体版本则明确注明）。\n- Installation（提供符合 `package.json` 的安装方式说明，例如从源码本地安装 / `npm install` / `npm link`，以及如已发布至 npm 时的 `npm install -g cli` 并注明是否已发布待确认）。\n- Verification / Usage entry（说明安装后对应的命令名为 `cli`，入口为 `bin/cli.js`，若当前仓库缺少 `bin/cli.js` 或未实测执行则如实标注）。\n- Troubleshooting / Uninstall（简明实用的英文卸载说明，如 `npm uninstall -g cli`）。\n\n### 交付与证据要求\n- 创建并保存 `docs/install.md`（全英文，无中文字符）。\n- 在最终结果的 evidence 中逐条列出所依据的文件与行号（如 `package.json:1`、`README.md:1-3`、`docs/install.md`）以及检查过的命令输出。",
+          "employee": "writer1",
+          "role": "writer",
+          "dependsOn": []
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 169025,
+      "outputTokens": 6263,
+      "costUsd": 0,
+      "durationMs": 64319
+    }
+  ]
+}

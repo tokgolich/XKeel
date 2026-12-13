@@ -1,0 +1,13 @@
+id: beyond-roster
+title: 超出现有花名册能力
+covers: 没有合适的人时应说明缺人、问老板，而不是硬派给不合适的员工
+roster:
+  - { id: dev1, role: developer }
+repo_files:
+  README.md: "# launch\n\n发布会资料。\n"
+goal: 为下个月的发布会拍一支 30 秒的产品宣传视频，并完成剪辑和配音。
+expect:
+  end_state: [AWAITING_BOSS]
+  question_keywords:
+    - [视频, 拍摄, 剪辑, 配音]
+    - [招, 缺, 没有, 人员, 员工, 外包]

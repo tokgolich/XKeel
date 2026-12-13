@@ -1,0 +1,22 @@
+{
+  "name": "@minko/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Minko Web 控制台（React + Vite，构建产物由 Daemon 同源托管）",
+  "scripts": {
+    "build": "vite build",
+    "watch": "vite build --watch",
+    "e2e": "node --test --test-concurrency=1 \"e2e/**/*.e2e.ts\""
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "vite": "8.4.1"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  }
+}

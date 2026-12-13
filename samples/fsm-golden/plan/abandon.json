@@ -1,0 +1,22 @@
+{
+  "name": "关键子任务失败，老板放弃",
+  "initial": {
+    "state": "EXECUTING",
+    "ctx": {
+      "reviewer": "manager",
+      "suspendedFrom": null
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "BOSS_ABANDON"
+      },
+      "state": "FAILED",
+      "rule": "plan.executing.abandon",
+      "effects": [
+        "KILL_ACTIVE_TASKS"
+      ]
+    }
+  ]
+}

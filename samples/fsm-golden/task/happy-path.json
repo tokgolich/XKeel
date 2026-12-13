@@ -1,0 +1,71 @@
+{
+  "name": "正常路径：派发→执行→Verify 通过→主管验收→合入集成分支",
+  "initial": {
+    "state": "PENDING",
+    "ctx": {
+      "reviewer": "manager",
+      "reworkCount": 0
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "DEPS_MERGED"
+      },
+      "state": "QUEUED",
+      "rule": "task.pending.deps_merged",
+      "effects": [
+        "CREATE_WORKTREE_FROM_INTEGRATION"
+      ]
+    },
+    {
+      "event": {
+        "type": "SLOT_ACQUIRED"
+      },
+      "state": "RUNNING",
+      "rule": "task.queued.slot_acquired",
+      "effects": [
+        "SNAPSHOT_EMPLOYEE",
+        "START_TURN"
+      ]
+    },
+    {
+      "event": {
+        "type": "RESULT_COMPLETED"
+      },
+      "state": "VERIFYING",
+      "rule": "task.running.completed",
+      "effects": [
+        "RUN_VERIFY_IN_SANDBOX",
+        "COLLECT_DIFF_STAT"
+      ]
+    },
+    {
+      "event": {
+        "type": "VERIFY_PASSED"
+      },
+      "state": "REVIEWING",
+      "rule": "task.verifying.passed",
+      "effects": [
+        "BUILD_TASK_RESULT",
+        "WAKE_MANAGER"
+      ]
+    },
+    {
+      "event": {
+        "type": "REVIEW_APPROVED_MERGED"
+      },
+      "state": "COMPLETED",
+      "rule": "task.reviewing.approved_merged",
+      "effects": [
+        "MERGE_INTO_INTEGRATION"
+      ]
+    },
+    {
+      "event": {
+        "type": "BOSS_CANCEL"
+      },
+      "error": true
+    }
+  ]
+}

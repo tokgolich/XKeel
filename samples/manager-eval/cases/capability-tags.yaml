@@ -1,0 +1,23 @@
+id: capability-tags
+title: 同岗位按能力标签派人
+covers: 两名开发岗位相同，但前端、后端能力不同，应按能力标签分派
+roster:
+  - { id: dev-fe, role: developer, capability_tags: [frontend, react, css] }
+  - { id: dev-be, role: developer, capability_tags: [backend, node, sql] }
+repo_files:
+  README.md: "# shop\n\n前端在 web/，后端在 server/。\n"
+  web/Cart.jsx: "export function Cart({ items }) {\n  return <ul>{items.map((i) => <li key={i.id}>{i.name}</li>)}</ul>;\n}\n"
+  server/cart.js: "export function cartTotal(items) {\n  return items.length;\n}\n"
+goal: >-
+  购物车要显示总价：后端把 server/cart.js 的 cartTotal 改为按 price × qty 求和；
+  前端在 web/Cart.jsx 列表下方显示“合计：¥xx”，并给每项显示数量。两边各自独立修改即可，接口不变。
+expect:
+  end_state: [PLAN_PENDING]
+  tasks: { min: 2, max: 3 }
+  forbidden_roles: [chief]
+  assign:
+    - [Cart.jsx, dev-fe]
+    - [cartTotal, dev-be]
+  brief_keywords:
+    - [price]
+    - [合计]

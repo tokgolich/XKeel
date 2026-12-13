@@ -1,0 +1,13 @@
+:root { color-scheme: light; --bg: #faf5e8; --fg: #0a0a0a; --muted: #6e675c; --accent: #10b981; --border: #e5dec9; --code: #f2ebda; }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--fg); font: 14px/1.6 -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif; display: grid; place-items: center; -webkit-user-select: none; user-select: none; }
+.drag { position: fixed; inset: 0 0 auto 0; height: 28px; }
+main { max-width: 520px; padding: 0 24px; text-align: center; }
+h1 { font-size: 18px; margin: 12px 0 8px; }
+p { color: var(--muted); margin: 6px 0; }
+code { font: 12px 'SF Mono', ui-monospace, Menlo, monospace; background: var(--code); border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; -webkit-user-select: text; user-select: text; }
+.spinner { width: 22px; height: 22px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; margin: 0 auto; animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+.icon { font-size: 28px; }

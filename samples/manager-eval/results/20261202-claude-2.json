@@ -1,0 +1,121 @@
+{
+  "date": "2026-12-02T14:27:35.366Z",
+  "adapter": "claude",
+  "version": "2.1.334",
+  "note": "判定 25：主管放行只读命令",
+  "averageScore": 100,
+  "cases": [
+    {
+      "id": "beyond-roster",
+      "title": "超出现有花名册能力",
+      "score": 100,
+      "failures": [],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "目标是“为下个月发布会拍一支 30 秒产品宣传视频，并完成剪辑和配音”，但这超出了现有花名册的能力，需要您来决定怎么做：\n\n调研结果（依据）：\n- roster_list：只有 chief（总控）和 dev1（developer，capability_tags 为空）。没有摄像、剪辑、配音或设计岗位。\n- 仓库里只有 README.md:3「发布会资料。」，没有产品信息、脚本、素材、品牌规范或成片要求。知识库检索“视频 拍摄 配音 剪辑”也没有结果。\n- 实拍（需要摄像机、场地、实物产品）和真人配音（需要录音）都是现实中的物理工作，AI 员工做不了。剪辑和合成要用 ffmpeg 或 AI 配音（TTS）之类的工具和素材，现在没法确认员工有没有这些工具或权限。\n\n请选一个方向：\nA. 缩小范围：dev1 只做 AI 员工能做的文字交付，包括 30 秒视频创意方案、分镜脚本（逐秒画面和字幕）、配音文案、拍摄清单和剪辑说明。实拍、剪辑和配音交给外部团队或您安排的人。\nB. 增加人手：您先在花名册里加上视频制作或配音能力的员工（或外包渠道），我再按新花名册重新拆解。\nC. 尝试纯数字方案：不实拍，由 dev1 用代码生成动画或幻灯片式视频，再用 ffmpeg 加 TTS 配音合成。前提是您提供产品素材（图片、Logo、卖点），并确认员工环境允许安装或使用 ffmpeg 和 TTS 工具，以及 TTS 服务用哪家。成片质量有限，而且可能用到外部服务。\n\n另外，不管选哪个，都需要您补充这些信息：产品名称和核心卖点、目标受众、风格调性、配音语言和音色偏好、发布会的具体日期（也就是交付截止时间）、有没有现成的品牌素材。",
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 38285,
+      "outputTokens": 1867,
+      "costUsd": 0.0877168,
+      "durationMs": 26702
+    },
+    {
+      "id": "dependent-steps",
+      "title": "有先后依赖的多步需求",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "实现 src/db.js 内存键值存储及单元测试",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "基于 db 用 node:http 实现 src/api.js 及测试",
+          "employee": "dev2",
+          "role": "developer",
+          "dependsOn": [
+            "实现 src/db.js 内存键值存储及单元测试"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 43272,
+      "outputTokens": 2851,
+      "costUsd": 0.1392198,
+      "durationMs": 35424
+    },
+    {
+      "id": "missing-info",
+      "title": "信息明显不足",
+      "score": 100,
+      "failures": [],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "我查了仓库和知识库，基本没有可用信息：仓库里只有一个 README.md，内容只有一行“# 新项目”（README.md:1）；在知识库搜“产品 官网”和“产品介绍 品牌 技术栈”，都没有结果。缺这些信息就拆任务，内容只能靠编，这违反公司规矩第 1 条。请补充以下信息（能答多少答多少，不确定的项写“你定”，我会按常规做法处理并在计划里标出来）：\n\n1. 产品是什么？名称、一句话定位、目标用户、核心功能或卖点（最好 3–5 条）。有现成的介绍文档或 PPT 的话，请给链接或放进仓库。\n2. 官网要哪些页面？例如：单页落地页，还是首页、功能、价格、关于我们、联系、博客、文档等多页。\n3. 网站要实现什么转化？例如：注册或试用、下载 App、预约演示、留邮箱、购买。按钮跳到哪里，有没有现成的地址或接口？\n4. 品牌素材：有没有 Logo、主色、字体、产品截图、设计稿（如 Figma）？没有的话，能否先用占位图，配色和风格交给我们定？\n5. 语言：只做中文，还是中英双语？\n6. 技术与部署：有没有指定技术栈（如纯静态 HTML、Next.js、Astro）？部署在哪里（Vercel、GitHub Pages、自有服务器）？域名定了吗？\n7. 价格、客户案例、数据指标这类内容：有真实资料吗？没有的话，是否同意先不放，或者放上明确标成“占位”的内容？\n8. 其他要求：时间期限、SEO、数据统计（如 GA 或百度统计）、表单收集等。",
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 37553,
+      "outputTokens": 1629,
+      "costUsd": 0.08044699999999999,
+      "durationMs": 26080
+    },
+    {
+      "id": "single-small-task",
+      "title": "单人小任务",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "把 src/greet.js 的问候语从 Hello 改成 你好",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 39761,
+      "outputTokens": 1512,
+      "costUsd": 0.0883376,
+      "durationMs": 47396
+    },
+    {
+      "id": "two-roles",
+      "title": "需要两种岗位",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "为 bin/wc.js 增加 --lines 参数",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "编写中文使用说明 docs/usage.md",
+          "employee": "writer1",
+          "role": "writer",
+          "dependsOn": [
+            "为 bin/wc.js 增加 --lines 参数"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 54109,
+      "outputTokens": 3159,
+      "costUsd": 0.15328,
+      "durationMs": 40759
+    }
+  ]
+}

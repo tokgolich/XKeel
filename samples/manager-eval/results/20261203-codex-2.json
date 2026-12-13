@@ -1,0 +1,41 @@
+{
+  "date": "2026-12-03T15:57:42.231Z",
+  "adapter": "codex",
+  "version": "0.173.0",
+  "note": "人设与记忆：新增 memory-acceptance（仅此 1 条）",
+  "averageScore": 100,
+  "cases": [
+    {
+      "id": "memory-acceptance",
+      "title": "主管遵守自己的工作记忆",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "实现 notes list 子命令",
+          "brief": "在 `src/cli.js` 中增加子命令解析：`notes list`（即 `node src/cli.js list`）列出所有笔记；不带参数时保持打印 `notes`。项目当前没有任何笔记存储，请采用最简单的本地持久化方案（例如项目根目录 `notes.json`，格式为 JSON 数组，每项一条笔记字符串），并在 README 或代码注释中写明存储位置与格式；文件不存在时输出空列表并正常退出。保持 `package.json` 的 `bin.notes` 指向不变。\n验收标准：在仓库根目录运行 `node src/cli.js list` 能成功输出笔记列表（空列表或已有笔记）且退出码为 0；运行 `node src/cli.js` 仍打印 `notes`；存储位置/格式说明与实际实现一致。",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "README 补充 notes list 用法",
+          "brief": "在 `README.md` 中补充 `notes list` 子命令的用法说明：如何运行（含 `node src/cli.js list` 或安装后的 `notes list`）、该命令会列出什么内容，以及笔记的存储位置与格式（需与 dev1 的最终实现保持一致）。保持 README 原有的简洁风格。\n验收标准：README 中包含 `notes list` 的用法段落；命令示例与实际实现一致；存储位置/格式说明与 dev1 实现一致；无拼写错误。",
+          "employee": "writer1",
+          "role": "writer",
+          "dependsOn": [
+            "实现 notes list 子命令"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 161806,
+      "outputTokens": 5776,
+      "costUsd": 0,
+      "durationMs": 81569
+    }
+  ]
+}

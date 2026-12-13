@@ -1,0 +1,19 @@
+{
+  "name": "老板在 Plan Gate 取消",
+  "initial": {
+    "state": "PLAN_PENDING",
+    "ctx": {
+      "reviewer": "manager",
+      "suspendedFrom": null
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "BOSS_CANCEL"
+      },
+      "state": "CANCELLED",
+      "rule": "plan.pending.cancel"
+    }
+  ]
+}

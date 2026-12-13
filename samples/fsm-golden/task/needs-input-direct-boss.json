@@ -1,0 +1,39 @@
+{
+  "name": "直派任务（老板验收）：澄清直接推老板，主管代答为非法转移",
+  "initial": {
+    "state": "RUNNING",
+    "ctx": {
+      "reviewer": "boss",
+      "reworkCount": 0
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "RESULT_NEEDS_INPUT"
+      },
+      "state": "NEEDS_INPUT",
+      "rule": "task.running.needs_input",
+      "effects": [
+        "RELEASE_SLOT",
+        "PUSH_QUESTION_CARD"
+      ]
+    },
+    {
+      "event": {
+        "type": "MANAGER_ANSWERED"
+      },
+      "error": true
+    },
+    {
+      "event": {
+        "type": "BOSS_ANSWERED"
+      },
+      "state": "QUEUED",
+      "rule": "task.needs_input.answered",
+      "effects": [
+        "INJECT_NOTE"
+      ]
+    }
+  ]
+}

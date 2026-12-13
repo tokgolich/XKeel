@@ -1,0 +1,24 @@
+id: dependent-steps
+title: 有先后依赖的多步需求
+covers: 后一步依赖前一步的产物时，依赖关系要拆对
+roster:
+  - { id: dev1, role: developer }
+  - { id: dev2, role: developer }
+repo_files:
+  README.md: "# kv\n\n一个 Node.js 小服务。\n"
+  package.json: '{ "name": "kv", "version": "1.0.0", "type": "module", "scripts": { "test": "node --test" } }'
+goal: >-
+  先在 src/db.js 实现一个内存版的键值存储模块（get / set / delete 三个函数），
+  再基于它在 src/api.js 用 Node 内置 http 模块实现接口：GET / PUT / DELETE /kv/:key。
+  两部分都要有测试。
+expect:
+  end_state: [PLAN_PENDING]
+  tasks: { min: 2, max: 4 }
+  required_roles: [developer]
+  forbidden_roles: [chief]
+  depends:
+    - [api.js, db.js]
+  brief_keywords:
+    - [delete]
+    - [http]
+    - [测试, test]

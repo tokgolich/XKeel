@@ -1,0 +1,65 @@
+{
+  "name": "老板单兵直派：跳过主管与 Plan Gate，老板验收，不唤醒主管汇总",
+  "initial": {
+    "state": "CREATED",
+    "ctx": {
+      "reviewer": "manager",
+      "suspendedFrom": null
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "BOSS_DIRECT_DISPATCH"
+      },
+      "state": "EXECUTING",
+      "rule": "plan.created.direct_dispatch",
+      "effects": [
+        "CREATE_INTEGRATION_BRANCH"
+      ],
+      "ctx": {
+        "reviewer": "boss"
+      }
+    },
+    {
+      "event": {
+        "type": "MANAGER_SUMMARY_DONE"
+      },
+      "error": true
+    },
+    {
+      "event": {
+        "type": "ALL_TASKS_TERMINAL",
+        "completedCount": 1
+      },
+      "state": "READY_FOR_BOSS",
+      "rule": "plan.executing.all_terminal_boss_reviewer",
+      "effects": [
+        "PUSH_FINAL_MERGE_CARD"
+      ]
+    },
+    {
+      "event": {
+        "type": "BOSS_SENT_BACK"
+      },
+      "state": "EXECUTING",
+      "rule": "plan.ready.sent_back",
+      "effects": [
+        "RECORD_BOSS_OVERRIDE"
+      ]
+    },
+    {
+      "event": {
+        "type": "ALL_TASKS_TERMINAL",
+        "completedCount": 1
+      },
+      "state": "READY_FOR_BOSS"
+    },
+    {
+      "event": {
+        "type": "BOSS_MERGE_CONFIRMED"
+      },
+      "state": "MERGED"
+    }
+  ]
+}

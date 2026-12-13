@@ -1,0 +1,19 @@
+{
+  "name": "默认运行态目录下的任务 Worktree（RFC §6.3 补充，2026-12-02）",
+  "why": "Daemon 默认把任务 Worktree 放在 ~/.minko/worktrees/ 下，而 ~/.minko 是受保护目录。本 Worktree 内的操作必须正常放行；Daemon 凭据、其他任务的 Worktree、用 .. 逃逸的路径仍须拒绝。",
+  "placeholders": "{WT}={HOME}/.minko/worktrees/task-1，{HOME}=用户主目录，{CO}=公司目录",
+  "context": { "auditedSensitiveFiles": [] },
+  "cases": [
+    { "call": { "kind": "file", "tool": "Read", "path": "src/app.ts" }, "decision": "ALLOW", "rule": "allow.worktree_file" },
+    { "call": { "kind": "file", "tool": "Write", "path": "{WT}/src/app.ts" }, "decision": "ALLOW", "rule": "allow.worktree_file" },
+    { "call": { "kind": "file", "tool": "Glob", "path": "." }, "decision": "ALLOW", "rule": "allow.worktree_file" },
+    { "call": { "kind": "file", "tool": "Read", "path": "{HOME}/.minko/daemon.token" }, "decision": "HARD_DENY", "rule": "deny.protected_home_dir" },
+    { "call": { "kind": "file", "tool": "Read", "path": "../../daemon.token" }, "decision": "HARD_DENY", "rule": "deny.protected_home_dir" },
+    { "call": { "kind": "file", "tool": "Read", "path": "{HOME}/.minko/worktrees/task-2/src/app.ts" }, "decision": "HARD_DENY", "rule": "deny.protected_home_dir" },
+    { "call": { "kind": "bash", "command": "npm test" }, "decision": "ALLOW", "rule": "allow.bash" },
+    { "call": { "kind": "bash", "command": "cat {WT}/src/app.ts" }, "decision": "ALLOW", "rule": "allow.bash" },
+    { "call": { "kind": "bash", "command": "cat {WT}/../../daemon.token" }, "decision": "HARD_DENY", "rule": "deny.protected_home_dir" },
+    { "call": { "kind": "bash", "command": "cat ~/.minko/daemon.token" }, "decision": "HARD_DENY", "rule": "deny.protected_home_dir" },
+    { "call": { "kind": "bash", "command": "ls {HOME}/.minko/worktrees/task-2" }, "decision": "HARD_DENY", "rule": "deny.protected_home_dir" }
+  ]
+}

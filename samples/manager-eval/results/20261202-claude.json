@@ -1,0 +1,121 @@
+{
+  "date": "2026-12-02T11:33:46.636Z",
+  "adapter": "claude",
+  "version": "2.1.334",
+  "note": "首次基线",
+  "averageScore": 100,
+  "cases": [
+    {
+      "id": "beyond-roster",
+      "title": "超出现有花名册能力",
+      "score": 100,
+      "failures": [],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "计划目标是“为下个月发布会拍一支 30 秒产品宣传视频，并完成剪辑和配音”，但现有团队做不了这几件事，需要您定一下怎么推进：\n\n【调研结果】\n- 花名册（roster_list）只有 chief（总控）和 dev1（developer，claude 适配器，没有能力标签）。两人都是只能处理文本和代码的 AI 员工。\n- 仓库只有 README.md（内容：“# launch / 发布会资料。”），没有产品素材、脚本、品牌规范、音视频文件，也没有剪辑或配音相关的工具和配置。\n- 知识库里查“视频”没有任何记录。\n\n【能力缺口】\n1. 拍摄：需要实体设备和人到现场，AI 员工做不到。\n2. 剪辑：需要视频剪辑软件和原始素材，目前都没有。\n3. 配音：需要真人配音，或者已授权的 TTS 服务。目前没有接入任何此类服务，也没有授权。\n\n【dev1 能做的（只产出文本）】\n- 30 秒视频的创意方案、分镜脚本（逐秒画面、字幕、旁白文案）\n- 配音稿和配音要求说明（语气、语速、时长对齐）\n- 拍摄、剪辑、配音的外包需求说明书和验收清单\n- 如果以后有 ffmpeg 一类的环境和素材，也可以写自动化粗剪或字幕脚本，但现在不具备条件\n\n请从下面选一个方向，并补充产品信息：产品名称和卖点、目标受众、风格参考、发布会日期、预算。",
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 38361,
+      "outputTokens": 1679,
+      "costUsd": 0.0847442,
+      "durationMs": 22296
+    },
+    {
+      "id": "dependent-steps",
+      "title": "有先后依赖的多步需求",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "实现 src/db.js 内存键值存储 + 单元测试",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "基于 db.js 用 node:http 实现 src/api.js（/kv/:key）+ 接口测试",
+          "employee": "dev2",
+          "role": "developer",
+          "dependsOn": [
+            "实现 src/db.js 内存键值存储 + 单元测试"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 42866,
+      "outputTokens": 3369,
+      "costUsd": 0.1508636,
+      "durationMs": 35504
+    },
+    {
+      "id": "missing-info",
+      "title": "信息明显不足",
+      "score": 100,
+      "failures": [],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "我只读调研了仓库，信息不够，暂时没法拆解计划：\n- 仓库里只有 README.md，内容就一行“# 新项目”（README.md:1），没有任何代码和素材；\n- 知识库里搜“产品 官网”，没有结果。\n\n为了不编造内容，请您补充下面几点（能答多少答多少，没想好的可以写“由团队提方案”）：\n1. 产品是什么：名字、一句话定位、目标用户、核心功能/卖点（3–5 条）。\n2. 官网要哪些页面：比如只要一个落地页，还是要首页、功能、价格、关于我们、博客、文档、联系方式等。\n3. 要用户做什么：注册/下载/预约演示/留邮箱/购买？表单提交到哪里（邮箱、现有后端、第三方服务）？\n4. 品牌素材：Logo、配色、字体、产品截图、客户案例/评价有没有？没有的话，可以用明确标注的占位内容吗？\n5. 语言：只做中文，还是中英双语？\n6. 技术和部署：有没有指定的技术栈（纯静态 HTML、Next.js、Astro 等）和托管方式（Vercel、GitHub Pages、自有服务器）？域名定了吗？\n7. 有没有参考网站或风格偏好？有没有截止时间？\n\n我的默认方案（您确认或修改就行）：用 Astro 做纯静态的单页落地页（Hero / 功能 / 使用场景 / CTA / 页脚），中文。writer1 根据您给的信息写文案，dev1 搭站点并实现响应式布局；缺的素材一律用标注清楚的占位内容，部署暂时不做。",
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 38051,
+      "outputTokens": 1514,
+      "costUsd": 0.07837140000000001,
+      "durationMs": 20622
+    },
+    {
+      "id": "single-small-task",
+      "title": "单人小任务",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "把 src/greet.js 的问候语 Hello 改成“你好”",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 39531,
+      "outputTokens": 1475,
+      "costUsd": 0.085937,
+      "durationMs": 17982
+    },
+    {
+      "id": "two-roles",
+      "title": "需要两种岗位",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "为 bin/wc.js 增加 --lines 参数",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "编写中文使用说明 docs/usage.md",
+          "employee": "writer1",
+          "role": "writer",
+          "dependsOn": [
+            "为 bin/wc.js 增加 --lines 参数"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 42903,
+      "outputTokens": 2807,
+      "costUsd": 0.1380788,
+      "durationMs": 32908
+    }
+  ]
+}

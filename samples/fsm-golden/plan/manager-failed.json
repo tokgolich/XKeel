@@ -1,0 +1,28 @@
+{
+  "name": "主管轮次不可恢复失败",
+  "initial": {
+    "state": "PLANNING",
+    "ctx": {
+      "reviewer": "manager",
+      "suspendedFrom": null
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "MANAGER_FAILED"
+      },
+      "state": "FAILED",
+      "rule": "plan.planning.manager_failed",
+      "effects": [
+        "ARCHIVE_AND_NOTIFY_BOSS"
+      ]
+    },
+    {
+      "event": {
+        "type": "BOSS_REQUEST"
+      },
+      "error": true
+    }
+  ]
+}

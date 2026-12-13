@@ -1,0 +1,46 @@
+{
+  "name": "上游返工导致下游基线过期：重做或跳过",
+  "initial": {
+    "state": "RUNNING",
+    "ctx": {
+      "reviewer": "manager",
+      "reworkCount": 0
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "UPSTREAM_REWORKED"
+      },
+      "state": "STALE",
+      "rule": "task.upstream_reworked",
+      "effects": [
+        "KILL_PROCESS_GROUP",
+        "WAKE_MANAGER"
+      ]
+    },
+    {
+      "event": {
+        "type": "STALE_REDO"
+      },
+      "state": "QUEUED",
+      "rule": "task.stale.redo",
+      "effects": [
+        "REBASE_ON_INTEGRATION"
+      ]
+    },
+    {
+      "event": {
+        "type": "UPSTREAM_REWORKED"
+      },
+      "state": "STALE"
+    },
+    {
+      "event": {
+        "type": "SKIP"
+      },
+      "state": "CANCELLED",
+      "rule": "task.skip"
+    }
+  ]
+}

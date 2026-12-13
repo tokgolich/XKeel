@@ -1,0 +1,22 @@
+{
+  "name": "执行中老板强制取消 Plan",
+  "initial": {
+    "state": "EXECUTING",
+    "ctx": {
+      "reviewer": "manager",
+      "suspendedFrom": null
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "BOSS_CANCEL"
+      },
+      "state": "CANCELLED",
+      "rule": "plan.executing.cancel",
+      "effects": [
+        "KILL_ACTIVE_TASKS"
+      ]
+    }
+  ]
+}

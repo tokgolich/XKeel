@@ -1,0 +1,50 @@
+{
+  "name": "老板打断插嘴（cancel + resume）与员工澄清续跑（主管统筹：先唤醒主管，老板仍可直接答复）",
+  "initial": {
+    "state": "RUNNING",
+    "ctx": {
+      "reviewer": "manager",
+      "reworkCount": 0
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "BOSS_INTERRUPT"
+      },
+      "state": "QUEUED",
+      "rule": "task.running.boss_interrupt",
+      "effects": [
+        "KILL_PROCESS_GROUP",
+        "RECORD_BOSS_OVERRIDE"
+      ]
+    },
+    {
+      "event": {
+        "type": "SLOT_ACQUIRED"
+      },
+      "state": "RUNNING"
+    },
+    {
+      "event": {
+        "type": "RESULT_NEEDS_INPUT"
+      },
+      "state": "NEEDS_INPUT",
+      "rule": "task.running.needs_input",
+      "effects": [
+        "RELEASE_SLOT",
+        "WAKE_MANAGER"
+      ]
+    },
+    {
+      "event": {
+        "type": "BOSS_ANSWERED"
+      },
+      "state": "QUEUED",
+      "rule": "task.needs_input.answered",
+      "effects": [
+        "INJECT_NOTE"
+      ]
+    }
+  ]
+}

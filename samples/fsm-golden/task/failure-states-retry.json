@@ -1,0 +1,136 @@
+{
+  "name": "失败类“待裁决态”都有出口：BLOCKED / RATE_LIMITED / TIMED_OUT / FAILED / INTERRUPTED",
+  "initial": {
+    "state": "RUNNING",
+    "ctx": {
+      "reviewer": "manager",
+      "reworkCount": 0
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "RESULT_BLOCKED"
+      },
+      "state": "BLOCKED",
+      "rule": "task.running.blocked",
+      "effects": [
+        "RELEASE_SLOT",
+        "WAKE_MANAGER"
+      ]
+    },
+    {
+      "event": {
+        "type": "RETRY"
+      },
+      "state": "QUEUED",
+      "rule": "task.blocked.retry"
+    },
+    {
+      "event": {
+        "type": "SLOT_ACQUIRED"
+      },
+      "state": "RUNNING"
+    },
+    {
+      "event": {
+        "type": "RATE_LIMIT_HIT"
+      },
+      "state": "RATE_LIMITED",
+      "rule": "task.running.rate_limited",
+      "effects": [
+        "NOTIFY_BOSS"
+      ]
+    },
+    {
+      "event": {
+        "type": "RETRY"
+      },
+      "state": "QUEUED",
+      "rule": "task.rate_limited.retry",
+      "effects": [
+        "SNAPSHOT_EMPLOYEE"
+      ],
+      "ctx": {
+        "reworkCount": 0
+      }
+    },
+    {
+      "event": {
+        "type": "SLOT_ACQUIRED"
+      },
+      "state": "RUNNING"
+    },
+    {
+      "event": {
+        "type": "WALL_CLOCK_TIMEOUT"
+      },
+      "state": "TIMED_OUT",
+      "rule": "task.running.timeout",
+      "effects": [
+        "KILL_PROCESS_GROUP",
+        "WAKE_MANAGER"
+      ]
+    },
+    {
+      "event": {
+        "type": "RETRY"
+      },
+      "state": "QUEUED",
+      "rule": "task.failed_like.retry",
+      "ctx": {
+        "reworkCount": 1
+      }
+    },
+    {
+      "event": {
+        "type": "SLOT_ACQUIRED"
+      },
+      "state": "RUNNING"
+    },
+    {
+      "event": {
+        "type": "PROCESS_FAILED"
+      },
+      "state": "FAILED",
+      "rule": "task.running.process_failed",
+      "effects": [
+        "INCREMENT_ADAPTER_FAILURES"
+      ]
+    },
+    {
+      "event": {
+        "type": "RETRY"
+      },
+      "state": "QUEUED",
+      "ctx": {
+        "reworkCount": 2
+      }
+    },
+    {
+      "event": {
+        "type": "SLOT_ACQUIRED"
+      },
+      "state": "RUNNING"
+    },
+    {
+      "event": {
+        "type": "ORPHAN_DETECTED"
+      },
+      "state": "INTERRUPTED",
+      "rule": "task.orphan_detected",
+      "effects": [
+        "NOTIFY_BOSS"
+      ]
+    },
+    {
+      "event": {
+        "type": "RETRY"
+      },
+      "state": "QUEUED",
+      "ctx": {
+        "reworkCount": 3
+      }
+    }
+  ]
+}

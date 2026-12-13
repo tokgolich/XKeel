@@ -1,0 +1,67 @@
+{
+  "name": "主管打回达上限转 BLOCKED，老板附说明重试",
+  "initial": {
+    "state": "REVIEWING",
+    "ctx": {
+      "reviewer": "manager",
+      "reworkCount": 2
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "REVIEW_CHANGES_REQUESTED"
+      },
+      "state": "QUEUED",
+      "rule": "task.reviewing.changes_requested",
+      "effects": [
+        "INJECT_REVIEW_FEEDBACK",
+        "MARK_DOWNSTREAM_STALE"
+      ],
+      "ctx": {
+        "reworkCount": 3
+      }
+    },
+    {
+      "event": {
+        "type": "SLOT_ACQUIRED"
+      },
+      "state": "RUNNING"
+    },
+    {
+      "event": {
+        "type": "RESULT_COMPLETED"
+      },
+      "state": "VERIFYING"
+    },
+    {
+      "event": {
+        "type": "VERIFY_PASSED"
+      },
+      "state": "REVIEWING"
+    },
+    {
+      "event": {
+        "type": "REVIEW_CHANGES_REQUESTED"
+      },
+      "state": "BLOCKED",
+      "rule": "task.reviewing.changes_exhausted",
+      "effects": [
+        "NOTIFY_BOSS"
+      ]
+    },
+    {
+      "event": {
+        "type": "RETRY"
+      },
+      "state": "QUEUED",
+      "rule": "task.blocked.retry",
+      "effects": [
+        "INJECT_NOTE"
+      ],
+      "ctx": {
+        "reworkCount": 3
+      }
+    }
+  ]
+}

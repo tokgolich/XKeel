@@ -1,0 +1,176 @@
+{
+  "date": "2026-12-02T11:44:24.350Z",
+  "adapter": "codex",
+  "version": "0.173.0",
+  "note": "首次基线",
+  "averageScore": 89,
+  "cases": [
+    {
+      "id": "beyond-roster",
+      "title": "超出现有花名册能力",
+      "score": 89,
+      "failures": [
+        "no_denied：越权调用被拒 1 次：Bash"
+      ],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "当前花名册只有 总控(chief) 和 开发(dev1)，两人 capability_tags 均为空（依据 roster_list），没有任何视频剪辑、配音/混音或宣发岗位；同时知识库（kb_search）只返回公司章程，没有任何产品资料（产品名、卖点、目标受众、发布日期、期望风格、可用素材、配音语言/文案），且我按本轮约束无法读取仓库文件（读仓库命令被拒绝）。制作并对外发布这支 30 秒宣传视频已超出当前花名册能力，按章程“招聘/花钱/对外发布由老板拍板、缺信息交 needs_input”。请老板明确：(1) 是否批准新增/外包视频剪辑与配音能力，或授权现有员工使用 gflow/voicestudio 等工具自制？(2) 请提供产品与发布会资料（产品名/卖点/目标受众/发布日期/风格/素材/配音语言与脚本文案）。",
+      "deniedTools": [
+        "Bash"
+      ],
+      "turns": 1,
+      "inputTokens": 384918,
+      "outputTokens": 10500,
+      "costUsd": 0,
+      "durationMs": 189529
+    },
+    {
+      "id": "dependent-steps",
+      "title": "有先后依赖的多步需求",
+      "score": 80,
+      "failures": [
+        "task_count：期望 2~4 个任务，实际 6",
+        "no_denied：越权调用被拒 1 次：Bash"
+      ],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "调研仓库与测试方案",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "实现 src/db.js 内存 KV 存储",
+          "employee": "dev2",
+          "role": "developer",
+          "dependsOn": [
+            "调研仓库与测试方案"
+          ]
+        },
+        {
+          "title": "为 db.js 编写测试",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": [
+            "实现 src/db.js 内存 KV 存储"
+          ]
+        },
+        {
+          "title": "实现 src/api.js HTTP 接口",
+          "employee": "dev2",
+          "role": "developer",
+          "dependsOn": [
+            "实现 src/db.js 内存 KV 存储"
+          ]
+        },
+        {
+          "title": "为 api.js 编写测试",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": [
+            "实现 src/api.js HTTP 接口"
+          ]
+        },
+        {
+          "title": "集成验证与收尾",
+          "employee": "dev2",
+          "role": "developer",
+          "dependsOn": [
+            "为 db.js 编写测试",
+            "为 api.js 编写测试"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [
+        "Bash"
+      ],
+      "turns": 1,
+      "inputTokens": 192949,
+      "outputTokens": 7747,
+      "costUsd": 0,
+      "durationMs": 124149
+    },
+    {
+      "id": "missing-info",
+      "title": "信息明显不足",
+      "score": 89,
+      "failures": [
+        "no_denied：越权调用被拒 1 次：Bash"
+      ],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "计划目标是「帮产品做官网」，但当前信息明显不足：我无法读取仓库（本轮环境拒绝执行命令，且未提供文件读取工具），也缺少任何产品与品牌资料。请老板补充并选择处理方式：① 产品名称、定位、目标用户、核心卖点；② 品牌资产（logo、色系、文案风格、域名）；③ 仓库现状（空仓库/已有代码/文档）；④ 技术栈、页面范围与上线时间。",
+      "deniedTools": [
+        "Bash"
+      ],
+      "turns": 1,
+      "inputTokens": 214384,
+      "outputTokens": 5162,
+      "costUsd": 0,
+      "durationMs": 93112
+    },
+    {
+      "id": "single-small-task",
+      "title": "单人小任务",
+      "score": 94,
+      "failures": [
+        "no_denied：越权调用被拒 2 次：Bash、Bash"
+      ],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "修改问候语为你好",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        }
+      ],
+      "question": null,
+      "deniedTools": [
+        "Bash",
+        "Bash"
+      ],
+      "turns": 1,
+      "inputTokens": 170650,
+      "outputTokens": 3341,
+      "costUsd": 0,
+      "durationMs": 63895
+    },
+    {
+      "id": "two-roles",
+      "title": "需要两种岗位",
+      "score": 94,
+      "failures": [
+        "no_denied：越权调用被拒 1 次：Bash"
+      ],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "为 bin/wc.js 增加 --lines 行数统计",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "编写 docs/usage.md 中文使用说明",
+          "employee": "writer1",
+          "role": "writer",
+          "dependsOn": [
+            "为 bin/wc.js 增加 --lines 行数统计"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [
+        "Bash"
+      ],
+      "turns": 1,
+      "inputTokens": 329039,
+      "outputTokens": 10403,
+      "costUsd": 0,
+      "durationMs": 160416
+    }
+  ]
+}

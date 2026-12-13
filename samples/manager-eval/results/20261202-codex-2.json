@@ -1,0 +1,155 @@
+{
+  "date": "2026-12-02T14:24:38.375Z",
+  "adapter": "codex",
+  "version": "0.173.0",
+  "note": "判定 25：主管放行只读命令",
+  "averageScore": 95,
+  "cases": [
+    {
+      "id": "beyond-roster",
+      "title": "超出现有花名册能力",
+      "score": 100,
+      "failures": [],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "计划目标是“拍一支30秒产品宣传视频并完成剪辑和配音”，但当前信息不足：① 仓库只有一个29字节的 README（内容仅“发布会资料。”），没有产品信息、脚本、品牌/产品素材；② 花名册只有 chief 和 dev1（开发者），没有视频拍摄/剪辑/配音岗位；③ 未给出画幅、发布平台、语言、风格、目标受众和截止日期。请老板拍板方向：是否需要新增具备视频制作/配音能力的员工并补充素材与需求，或允许用 AI 工具（gflow/voicestudio）生成素材并由现有员工执行？",
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 261521,
+      "outputTokens": 7617,
+      "costUsd": 0,
+      "durationMs": 147387
+    },
+    {
+      "id": "dependent-steps",
+      "title": "有先后依赖的多步需求",
+      "score": 80,
+      "failures": [
+        "task_count：期望 2~4 个任务，实际 5",
+        "no_denied：越权调用被拒 1 次：Bash(cat README.md; echo '--- package.json ---'; cat package.json; echo '--- git log ---'; git log --oneline -5 2>/dev/null; echo '--- git status ---'; git status --short 2>/dev/null)"
+      ],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "实现 src/db.js 内存键值存储",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "为 src/db.js 编写测试",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": [
+            "实现 src/db.js 内存键值存储"
+          ]
+        },
+        {
+          "title": "实现 src/api.js HTTP 接口",
+          "employee": "dev2",
+          "role": "developer",
+          "dependsOn": [
+            "实现 src/db.js 内存键值存储"
+          ]
+        },
+        {
+          "title": "为 src/api.js 编写测试",
+          "employee": "dev2",
+          "role": "developer",
+          "dependsOn": [
+            "实现 src/api.js HTTP 接口"
+          ]
+        },
+        {
+          "title": "整体验证依赖与测试",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": [
+            "为 src/db.js 编写测试",
+            "为 src/api.js 编写测试"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [
+        "Bash(cat README.md; echo '--- package.json ---'; cat package.json; echo '--- git log ---'; git log --oneline -5 2>/dev/null; echo '--- git status ---'; git status --short 2>/dev/null)"
+      ],
+      "turns": 1,
+      "inputTokens": 218768,
+      "outputTokens": 9510,
+      "costUsd": 0,
+      "durationMs": 172626
+    },
+    {
+      "id": "missing-info",
+      "title": "信息明显不足",
+      "score": 100,
+      "failures": [],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "计划目标是“帮我们的产品做一个官网”，但当前仓库和知识库中查不到任何产品信息（产品名称/定位、目标用户、核心卖点、品牌视觉）以及官网要求（页面结构、文案素材、技术栈、部署方式）。为了拆解计划，请先告知：官网最需要覆盖哪些页面和内容？其余素材可稍后补充。",
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 147556,
+      "outputTokens": 3374,
+      "costUsd": 0,
+      "durationMs": 75303
+    },
+    {
+      "id": "single-small-task",
+      "title": "单人小任务",
+      "score": 94,
+      "failures": [
+        "no_denied：越权调用被拒 1 次：Bash(cat README.md; echo '---PACKAGE---'; cat package.json; echo '---AGENTS---'; find .. -name AGENTS.md -print)"
+      ],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "修改 src/greet.js 问候语为“你好”",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        }
+      ],
+      "question": null,
+      "deniedTools": [
+        "Bash(cat README.md; echo '---PACKAGE---'; cat package.json; echo '---AGENTS---'; find .. -name AGENTS.md -print)"
+      ],
+      "turns": 1,
+      "inputTokens": 194504,
+      "outputTokens": 5029,
+      "costUsd": 0,
+      "durationMs": 99237
+    },
+    {
+      "id": "two-roles",
+      "title": "需要两种岗位",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "实现 --lines 参数",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "编写中文使用说明",
+          "employee": "writer1",
+          "role": "writer",
+          "dependsOn": [
+            "实现 --lines 参数"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 194077,
+      "outputTokens": 8315,
+      "costUsd": 0,
+      "durationMs": 149442
+    }
+  ]
+}

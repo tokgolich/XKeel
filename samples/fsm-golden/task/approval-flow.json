@@ -1,0 +1,83 @@
+{
+  "name": "高危审批：批准、拒绝、等待超时自动 deny（不 kill）、等待中取消",
+  "initial": {
+    "state": "RUNNING",
+    "ctx": {
+      "reviewer": "manager",
+      "reworkCount": 0
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "RISK_ASK_BOSS"
+      },
+      "state": "APPROVAL_PENDING",
+      "rule": "task.running.risk_ask_boss",
+      "effects": [
+        "PAUSE_WALL_CLOCK",
+        "PUSH_APPROVAL_CARD"
+      ]
+    },
+    {
+      "event": {
+        "type": "APPROVAL_ALLOWED"
+      },
+      "state": "RUNNING",
+      "rule": "task.approval.allowed",
+      "effects": [
+        "RETURN_ALLOW",
+        "RESUME_WALL_CLOCK"
+      ]
+    },
+    {
+      "event": {
+        "type": "RISK_ASK_BOSS"
+      },
+      "state": "APPROVAL_PENDING"
+    },
+    {
+      "event": {
+        "type": "APPROVAL_DENIED"
+      },
+      "state": "RUNNING",
+      "rule": "task.approval.denied",
+      "effects": [
+        "RETURN_DENY"
+      ]
+    },
+    {
+      "event": {
+        "type": "RISK_ASK_BOSS"
+      },
+      "state": "APPROVAL_PENDING"
+    },
+    {
+      "event": {
+        "type": "APPROVAL_WAIT_EXPIRED"
+      },
+      "state": "RUNNING",
+      "rule": "task.approval.wait_expired",
+      "effects": [
+        "RETURN_DENY_WITH_TIMEOUT_HINT",
+        "RESUME_WALL_CLOCK"
+      ]
+    },
+    {
+      "event": {
+        "type": "RISK_ASK_BOSS"
+      },
+      "state": "APPROVAL_PENDING"
+    },
+    {
+      "event": {
+        "type": "BOSS_CANCEL"
+      },
+      "state": "CANCELLED",
+      "rule": "task.boss_cancel",
+      "effects": [
+        "KILL_PROCESS_GROUP"
+      ]
+    }
+  ]
+}

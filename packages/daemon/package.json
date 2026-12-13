@@ -1,0 +1,20 @@
+{
+  "name": "@minko/daemon",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Minko Local Daemon：HTTP API + SSE 事件流 + node:sqlite 运行态（仅监听 127.0.0.1）",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "minko-daemon": "./src/main.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@minko/core": "0.1.0",
+    "hono": "4.13.23",
+    "js-yaml": "5.5.0",
+    "zod": "4.6.7"
+  }
+}

@@ -1,0 +1,173 @@
+{
+  "name": "主管统筹：重规划、两次请示老板、唤醒超限、汇总、打回、最终合并",
+  "initial": {
+    "state": "CREATED",
+    "ctx": {
+      "reviewer": "manager",
+      "suspendedFrom": null
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "BOSS_REQUEST"
+      },
+      "state": "PLANNING",
+      "rule": "plan.created.boss_request",
+      "effects": [
+        "ACQUIRE_PLAN_LOCK_AND_WAKE_MANAGER"
+      ]
+    },
+    {
+      "event": {
+        "type": "PLAN_PROPOSED"
+      },
+      "state": "PLAN_PENDING",
+      "rule": "plan.planning.proposed",
+      "effects": [
+        "PUSH_PLAN_GATE_CARD"
+      ]
+    },
+    {
+      "event": {
+        "type": "REPLAN_REQUESTED"
+      },
+      "state": "PLANNING",
+      "rule": "plan.pending.replan",
+      "effects": [
+        "RECORD_BOSS_OVERRIDE"
+      ]
+    },
+    {
+      "event": {
+        "type": "ASK_BOSS"
+      },
+      "state": "AWAITING_BOSS",
+      "rule": "plan.planning.ask_boss",
+      "ctx": {
+        "suspendedFrom": "PLANNING"
+      }
+    },
+    {
+      "event": {
+        "type": "BOSS_ANSWERED"
+      },
+      "state": "PLANNING",
+      "rule": "plan.awaiting.answered",
+      "ctx": {
+        "suspendedFrom": null
+      }
+    },
+    {
+      "event": {
+        "type": "PLAN_PROPOSED"
+      },
+      "state": "PLAN_PENDING"
+    },
+    {
+      "event": {
+        "type": "PLAN_APPROVED"
+      },
+      "state": "EXECUTING",
+      "rule": "plan.pending.approved",
+      "effects": [
+        "CREATE_INTEGRATION_BRANCH",
+        "ENQUEUE_READY_TASKS"
+      ]
+    },
+    {
+      "event": {
+        "type": "ASK_BOSS"
+      },
+      "state": "AWAITING_BOSS",
+      "rule": "plan.executing.ask_boss",
+      "effects": [
+        "PAUSE_AUTO_DISPATCH"
+      ],
+      "ctx": {
+        "suspendedFrom": "EXECUTING"
+      }
+    },
+    {
+      "event": {
+        "type": "BOSS_ANSWERED"
+      },
+      "state": "EXECUTING",
+      "rule": "plan.awaiting.answered"
+    },
+    {
+      "event": {
+        "type": "WAKE_LIMIT_REACHED"
+      },
+      "state": "AWAITING_BOSS",
+      "rule": "plan.executing.wake_limit"
+    },
+    {
+      "event": {
+        "type": "BOSS_ANSWERED"
+      },
+      "state": "EXECUTING"
+    },
+    {
+      "event": {
+        "type": "ALL_TASKS_TERMINAL",
+        "completedCount": 2
+      },
+      "state": "EXECUTING",
+      "rule": "plan.executing.all_terminal_need_summary",
+      "effects": [
+        "WAKE_MANAGER_FOR_SUMMARY"
+      ]
+    },
+    {
+      "event": {
+        "type": "MANAGER_SUMMARY_DONE"
+      },
+      "state": "READY_FOR_BOSS",
+      "rule": "plan.executing.summary_done",
+      "effects": [
+        "PUSH_FINAL_MERGE_CARD"
+      ]
+    },
+    {
+      "event": {
+        "type": "BOSS_SENT_BACK"
+      },
+      "state": "EXECUTING",
+      "rule": "plan.ready.sent_back",
+      "effects": [
+        "RECORD_BOSS_OVERRIDE",
+        "ACQUIRE_PLAN_LOCK_AND_WAKE_MANAGER"
+      ]
+    },
+    {
+      "event": {
+        "type": "ALL_TASKS_TERMINAL",
+        "completedCount": 2
+      },
+      "state": "EXECUTING"
+    },
+    {
+      "event": {
+        "type": "MANAGER_SUMMARY_DONE"
+      },
+      "state": "READY_FOR_BOSS"
+    },
+    {
+      "event": {
+        "type": "BOSS_MERGE_CONFIRMED"
+      },
+      "state": "MERGED",
+      "rule": "plan.ready.merge_confirmed",
+      "effects": [
+        "MERGE_INTEGRATION_INTO_TARGET"
+      ]
+    },
+    {
+      "event": {
+        "type": "BOSS_CANCEL"
+      },
+      "error": true
+    }
+  ]
+}

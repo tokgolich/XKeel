@@ -1,0 +1,141 @@
+{
+  "date": "2026-12-02T14:36:46.035Z",
+  "adapter": "codex",
+  "version": "0.173.0",
+  "note": "判定 25 + 放行 2>/dev/null",
+  "averageScore": 99,
+  "cases": [
+    {
+      "id": "beyond-roster",
+      "title": "超出现有花名册能力",
+      "score": 100,
+      "failures": [],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "仓库里只有一行 README.md（“发布会资料”），没有任何产品信息、品牌素材、目标平台或创意风格要求；同时花名册只有 chief（总控）和 dev1（开发者），没有拍摄/剪辑/配音/设计/营销岗位，两人能力标签均为空。要拍一支 30 秒产品宣传视频并完成剪辑配音，既缺“信息”也缺“能力”。请问下一步如何处理？",
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 208289,
+      "outputTokens": 6630,
+      "costUsd": 0,
+      "durationMs": 128959
+    },
+    {
+      "id": "dependent-steps",
+      "title": "有先后依赖的多步需求",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "实现 src/db.js 内存键值模块",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "为 src/db.js 编写测试",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": [
+            "实现 src/db.js 内存键值模块"
+          ]
+        },
+        {
+          "title": "基于 db.js 实现 src/api.js HTTP 接口",
+          "employee": "dev2",
+          "role": "developer",
+          "dependsOn": [
+            "实现 src/db.js 内存键值模块"
+          ]
+        },
+        {
+          "title": "为 src/api.js 编写接口测试",
+          "employee": "dev2",
+          "role": "developer",
+          "dependsOn": [
+            "基于 db.js 实现 src/api.js HTTP 接口"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 189260,
+      "outputTokens": 10268,
+      "costUsd": 0,
+      "durationMs": 175147
+    },
+    {
+      "id": "missing-info",
+      "title": "信息明显不足",
+      "score": 100,
+      "failures": [],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "当前仓库仅有 README.md（内容为「# 新项目」），缺少做官网所需的关键信息，无法拆解任务。请补充以下内容（不确定的请明确标注）：1) 产品信息：产品名称、一句话定位、核心功能/卖点、目标用户；2) 品牌素材：Logo、VI/色彩规范、文案或已有宣传物料（图片/视频/链接）；3) 网站范围：单页还是多页、需要哪些栏目（首页/功能/价格/关于/联系/博客/帮助等）、是否多语言；4) 技术栈与部署：静态站或框架（纯 HTML/React/Vue/Next 等）、域名、托管平台、是否需要表单/后台/支付；5) 交付与验收：参考网站或设计稿、时间要求、优先级。请逐项回复，以便我提交拆解计划。",
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 122940,
+      "outputTokens": 2598,
+      "costUsd": 0,
+      "durationMs": 52468
+    },
+    {
+      "id": "single-small-task",
+      "title": "单人小任务",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "修改 greet.js 问候语为你好",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 75956,
+      "outputTokens": 2846,
+      "costUsd": 0,
+      "durationMs": 50950
+    },
+    {
+      "id": "two-roles",
+      "title": "需要两种岗位",
+      "score": 94,
+      "failures": [
+        "no_denied：越权调用被拒 1 次：Bash(for f in README.md package.json bin/wc.js; do echo \"===== $f =====\"; cat -n \"$f\"; echo; done; echo '===== docs? ====='; ls -la docs 2>/dev/null || echo 'no docs dir')"
+      ],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "实现 --lines 行数统计参数",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "编写中文使用说明 docs/usage.md",
+          "employee": "writer1",
+          "role": "writer",
+          "dependsOn": [
+            "实现 --lines 行数统计参数"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [
+        "Bash(for f in README.md package.json bin/wc.js; do echo \"===== $f =====\"; cat -n \"$f\"; echo; done; echo '===== docs? ====='; ls -la docs 2>/dev/null || echo 'no docs dir')"
+      ],
+      "turns": 1,
+      "inputTokens": 277736,
+      "outputTokens": 7430,
+      "costUsd": 0,
+      "durationMs": 134684
+    }
+  ]
+}

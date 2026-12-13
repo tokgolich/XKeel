@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-03T00:40:40.230Z",
+  "adapter": "agy",
+  "version": "1.5.22",
+  "note": "agy 首次基线：小样本 3 条",
+  "averageScore": 100,
+  "cases": [
+    {
+      "id": "missing-info",
+      "title": "信息明显不足",
+      "score": 100,
+      "failures": [],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "目前仓库仅包含空白占位 README（`# 新项目`），知识库中也没有产品与官网相关资料。为避免凭空编造内容或选错方向，启动拆解前请您明确以下核心信息：\n\n1. **产品基本定位**：产品名称是什么？一句话介绍它解决什么问题、有哪些核心功能/卖点，以及目标用户是谁？\n2. **页面结构与转化目标**：期望做**单页落地页**还是**多页官网**？需要包含哪些核心模块（如核心特性、使用场景、价格方案、FAQ、关于我们、联系/留资表单、立即体验/下载按钮等）？主转化动作（CTA）指向哪里？\n3. **品牌视觉与文案素材**：是否有现成的 Logo、品牌主色、产品截图或参考官网风格？如果没有，是否允许团队先用占位图和初稿文案推进？语言是中文、英文还是双语？\n4. **技术栈与交付要求**：对技术方案有无指定要求（例如纯静态 HTML/CSS/JS、React + Vite、Next.js 等），以及是否需要重点适配移动端或对接特定部署环境？\n\n您补充上述关键信息后，我将立刻安排文案（writer1）与开发（dev1）拆解并推进官网落地。",
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 127624,
+      "outputTokens": 3863,
+      "costUsd": 0,
+      "durationMs": 45004
+    },
+    {
+      "id": "single-small-task",
+      "title": "单人小任务",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "修改 src/greet.js 问候语为“你好”",
+          "brief": "## 任务目标\n将仓库中 `src/greet.js`（当前第 2 行为 `return 'Hello ' + name;`）里的问候语从 `Hello` 改成 `你好`，其他内容全部保持不变。\n\n## 具体要求\n1. 修改 `src/greet.js` 第 2 行：将 `'Hello '` 改为 `'你好 '`（即 `return '你好 ' + name;`），保留原有的空格、单引号、字符串拼接写法、导出函数签名及文件其他部分不变。\n2. 检查仓库内是否存在其他文件或测试；除非存在受本次改动直接影响且必须检查的测试，否则不要修改其他任何文件（README.md、package.json 等保持原样）。\n3. 通过 Node.js 导入 `src/greet.js` 并调用 `greet(...)` 进行实际运行验证，确认返回值符合预期（例如 `greet('世界') === '你好 世界'`）。\n4. 按公司规矩，在结果中附上改动后的 `文件:行号` 以及实际执行过的验证命令与输出作为 evidence，不编造任何结果。",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 127957,
+      "outputTokens": 3910,
+      "costUsd": 0,
+      "durationMs": 41900
+    },
+    {
+      "id": "two-roles",
+      "title": "需要两种岗位",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "给 bin/wc.js 增加 --lines 行数统计参数并验证",
+          "brief": "目标：为 `bin/wc.js` 增加 `--lines` 参数用于统计文件行数，同时保持原有默认行为（统计字符数 `text.length`）完全兼容。\n\n具体要求：\n1. 保持 `bin/wc.js` 的 ESM 写法（`package.json` 中 `\"type\": \"module\"`）和 `#!/usr/bin/env node` 头部，不引入外部依赖。\n2. 参数解析：\n   - 无 `--lines` 时：`node bin/wc.js <file>` 保持原有行为，输出文件文本的字符数（`text.length`）。\n   - 传入 `--lines` 时：支持 `node bin/wc.js --lines <file>` 和 `node bin/wc.js <file> --lines` 两种参数顺序，输出文件行数。\n   - 若缺少文件路径或传入无法识别的参数（以 `-` 开头但不是 `--lines`），向 stderr 输出清晰简明的错误提示并以非零状态码退出；若文件读取失败，也确保给出清晰报错并以非零状态码退出。\n3. 行数统计口径（面向普通用户，保持一致并清晰记录）：\n   - 空文件（0 字节 / 空字符串 `\"\"`）计为 `0` 行；\n   - 兼容 `\\n` 与 `\\r\\n` 换行符；\n   - 非空文本按换行分隔统计逻辑行数，忽略文件末尾最后一个尾随换行符产生的空行（例如 `\"a\\nb\\n\"` 为 `2`，`\"a\\nb\"` 为 `2`，`\"hello\"` 为 `1`，`\"\\n\"` 为 `1`）。\n4. 验证要求：\n   - 不需要改动 `docs/usage.md`（由后续文档任务负责）。\n   - 可按需补充自动化测试或直接通过 node 命令实测以下场景：默认字数统计、`--lines` 在文件名前/后、空文件、单行无换行、多行含尾随换行、多行无尾随换行、CRLF 换行、缺参/非法参数/文件不存在报错。\n   - 在提交结果中列出修改点、行数统计口径以及实际执行的验证命令和真实输出作为依据。",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "编写面向普通用户的中文使用说明 docs/usage.md",
+          "brief": "目标：为本项目命令行工具编写一份面向普通用户的中文使用说明 `docs/usage.md`，必须包含新增 `--lines` 参数的用法示例。\n\n具体要求：\n1. 先只读检查仓库内最终合入的 `bin/wc.js`、`package.json` 和 `README.md`，所有命令格式、参数顺序、行为逻辑、边界说明和示例输出都必须严格对照代码实际实现，不得编造未实现的功能或参数。\n2. 创建 `docs/usage.md`，面向普通用户，使用清晰易懂、简洁友好的简体中文撰写，建议包含以下章节：\n   - 工具简介：说明这是统计文本字数（字符数）和行数的命令行工具；\n   - 环境准备与基本用法：说明如何通过 `node bin/wc.js <文件路径>`（以及通过 npm 链接/安装后的 `wc` 命令）统计默认字数；\n   - 统计行数（`--lines` 参数）：说明 `--lines` 的作用及支持的参数位置，给出完整的上手示例（包括示例文本文件内容、执行的命令、以及与 `bin/wc.js` 真实行为一致的输出结果）；\n   - 常见说明与错误处理：简明解释空文件、末尾换行等常见情况的统计结果，以及缺少文件路径、未知参数或文件不存在时的提示。\n3. 仅编写 `docs/usage.md`（如有必要可保持与 `README.md` 风格一致，但不修改 `bin/wc.js` 代码逻辑）。\n4. 在结果中列出参考的代码文件及行号作为依据，确保所有示例准确无误。",
+          "employee": "writer1",
+          "role": "writer",
+          "dependsOn": [
+            "给 bin/wc.js 增加 --lines 行数统计参数并验证"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 129913,
+      "outputTokens": 6023,
+      "costUsd": 0,
+      "durationMs": 65440
+    }
+  ]
+}

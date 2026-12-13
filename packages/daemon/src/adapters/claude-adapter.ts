@@ -1,0 +1,448 @@
+/**
+ * ClaudeAdapter（RFC §7.3-2）：`claude -p --output-format stream-json`。
+ *
+ * - 主管模式：内置工具只给 Read / Glob / Grep，`dontAsk` + `--permission-prompts none`，
+ *   只挂载 minko MCP（`--strict-mcp-config`），物理只读；
+ * - 员工模式：PreToolUse Hook 拦截每一次工具调用（含只读），转交 Daemon 的 RiskPolicyEngine 判定，
+ *   需要老板拍板时 Hook 挂起等待；Hook 本身异常则拒绝（fail closed）；
+ *   `dontAsk` + `--permission-prompts none` 兜底：没经过 Hook 放行、又需要授权的调用一律拒绝。
+ * - 只加载 `--settings` 注入的配置（`--setting-sources ""`），用户 / 项目里的 settings 与 Hook 不生效。
+ * - 增量信息一律放在 user message（规避 `--system-prompt-snapshot`），续接用 `--resume`。
+ */
+import { randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import type {
+  AdapterCapabilities,
+  AdapterModelEffortOption,
+  AdapterModelOption,
+  AgentEvent,
+  AgentRuntimeAdapter,
+  ApprovalDecision,
+  ProbeResult,
+  TurnHandle,
+  TurnSpec,
+} from '@minko/core';
+
+import { wrapInSandbox } from './agent-sandbox.ts';
+import { HookBridge, type HookVerdict } from './hook-bridge.ts';
+import { agentEnv, EventQueue, makeTurnDir, onLines, runQuick, spawnAgent, type AgentProcess } from './process.ts';
+import type { RawLog } from '../runtime/raw-log.ts';
+import { extractTaskResult, parseTaskResult, TASK_RESULT_JSON_SCHEMA } from './task-result.ts';
+
+export const CLAUDE_CAPABILITIES: AdapterCapabilities = {
+  streamEvents: true,
+  resume: true,
+  structuredOutput: true,
+  midTurnInput: false,
+  approvalCallback: true,
+  mcp: true,
+  sandbox: false,
+};
+
+/**
+ * Hook 脚本与当前模块同目录、同扩展名（Phase 3c §6.2）：源码运行是 adapters/claude-hook.ts；
+ * 打包后本模块并入 daemon/main.mjs，对应 daemon/claude-hook.mjs。
+ */
+export function hookScriptFor(moduleUrl: string): string {
+  const file = fileURLToPath(moduleUrl);
+  return path.join(path.dirname(file), `claude-hook${path.extname(file) || '.ts'}`);
+}
+export const CLAUDE_HOOK_SCRIPT = hookScriptFor(import.meta.url);
+
+/** 员工可用的内置工具；未列出的（如子 Agent、Notebook）一律不开放 */
+export const CLAUDE_EMPLOYEE_TOOLS = ['Bash', 'Read', 'Edit', 'Write', 'MultiEdit', 'Glob', 'Grep', 'TodoWrite', 'WebFetch', 'WebSearch'];
+/** 经 Hook 转交 Daemon 判定的工具（TodoWrite 只改 Agent 自己的待办清单，不拦） */
+const EMPLOYEE_HOOK_MATCHER = 'Bash|Read|Edit|Write|MultiEdit|Glob|Grep|WebFetch|WebSearch|NotebookEdit|Task|mcp__.*';
+const MANAGER_TOOLS = ['Read', 'Glob', 'Grep'];
+
+export interface ClaudeAdapterOptions {
+  readonly bin?: string;
+  /** Hook 等待审批的上限（秒），须大于 Daemon 的审批等待上限，确保先由 Daemon 主动答复 */
+  readonly hookTimeoutSec: number;
+  readonly bridge?: HookBridge;
+  /** 用 OS 沙箱包裹 claude 进程（null 表示不包裹）；protectDirs 为额外禁读目录（Daemon 运行态目录等） */
+  readonly osSandbox?: { readonly protectDirs: readonly string[] } | null;
+  /** 原始事件日志（第 7 批）：每轮一个脱敏后的 JSONL 文件；不传则不记录 */
+  readonly rawLog?: RawLog | null;
+  /** PreToolUse Hook 脚本；默认 CLAUDE_HOOK_SCRIPT（测试可替换） */
+  readonly hookScript?: string;
+}
+
+interface ClaudeTurn {
+  readonly proc: AgentProcess;
+  readonly queue: EventQueue<AgentEvent>;
+  readonly approvals: Map<string, (d: ApprovalDecision) => void>;
+  cancelled: boolean;
+}
+
+export class ClaudeAdapter implements AgentRuntimeAdapter {
+  readonly adapterType = 'claude';
+  private readonly bin: string;
+  private readonly hookTimeoutSec: number;
+  private readonly bridge: HookBridge;
+  private readonly ownsBridge: boolean;
+  private readonly osSandbox: { readonly protectDirs: readonly string[] } | null;
+  private readonly rawLog: RawLog | null;
+  private readonly hookScript: string;
+  private readonly turns = new Map<string, ClaudeTurn>();
+
+  constructor(opts: ClaudeAdapterOptions) {
+    this.bin = opts.bin ?? 'claude';
+    this.hookTimeoutSec = opts.hookTimeoutSec;
+    this.bridge = opts.bridge ?? new HookBridge();
+    this.ownsBridge = !opts.bridge;
+    this.osSandbox = opts.osSandbox ?? null;
+    this.rawLog = opts.rawLog ?? null;
+    this.hookScript = opts.hookScript ?? CLAUDE_HOOK_SCRIPT;
+  }
+
+  /** Hook 是审批拦截的一环：脚本缺失（安装包不完整）时整个适配器不可用，绝不在没有 Hook 的情况下运行 claude */
+  unusableReason(): string | null {
+    return existsSync(this.hookScript) ? null : `审批 Hook 脚本缺失（${path.basename(this.hookScript)}），安装包可能不完整，请重新安装 Minko`;
+  }
+
+  private get capabilities(): AdapterCapabilities {
+    return { ...CLAUDE_CAPABILITIES, sandbox: this.osSandbox !== null };
+  }
+
+  private cachedApiProvider: string | null = null;
+
+  private formatClaudeLabel(id: string): string {
+    const m = /^claude-(opus|sonnet|haiku|fable)-(\d+)[-.](\d+)(.*)$/i.exec(id);
+    if (m) {
+      const fam = m[1]![0]!.toUpperCase() + m[1]!.slice(1).toLowerCase();
+      return `Claude ${fam} ${m[2]}.${m[3]}${m[4] ? m[4].replace(/-/g, ' ') : ''}`;
+    }
+    if (id === 'opus') return 'Opus（官方最新别名）';
+    if (id === 'sonnet') return 'Sonnet（官方最新别名）';
+    if (id === 'haiku') return 'Haiku（官方最新别名）';
+    return id;
+  }
+
+  private effortsForClaudeModel(id: string): readonly AdapterModelEffortOption[] {
+    if (/haiku/i.test(id)) {
+      return [
+        { id: 'low', label: 'Low' },
+        { id: 'medium', label: 'Medium' },
+        { id: 'high', label: 'High' },
+      ];
+    }
+    return [
+      { id: 'low', label: 'Low' },
+      { id: 'medium', label: 'Medium' },
+      { id: 'high', label: 'High' },
+      { id: 'xhigh', label: 'Extra High' },
+      { id: 'max', label: 'Max' },
+    ];
+  }
+
+  /**
+   * 读取本机 Claude Code 的非敏感模型配置（绝不触碰凭据字段）：
+   * - 直连 Anthropic 官方（firstParty 且未设 ANTHROPIC_BASE_URL）时，严格过滤掉历史第三方路由前缀模型（如 vendor/model）；
+   * - 仅在用户实际启用自定义 ANTHROPIC_BASE_URL 网关时，才纳入自定义渠道模型。
+   */
+  private discoverLocalModels(apiProvider: string | null): AdapterModelOption[] {
+    const dir = path.join(homedir(), '.claude');
+    let settings: {
+      model?: unknown;
+      availableModels?: unknown;
+      effortLevel?: unknown;
+      env?: Record<string, unknown>;
+    } = {};
+    try {
+      const settingsPath = path.join(dir, 'settings.json');
+      if (existsSync(settingsPath)) {
+        settings = JSON.parse(readFileSync(settingsPath, 'utf8')) as typeof settings;
+      }
+    } catch {
+      // 忽略损坏的本地配置文件
+    }
+
+    const env = settings.env ?? {};
+    const hasCustomBaseUrl = Boolean(
+      (typeof env.ANTHROPIC_BASE_URL === 'string' && env.ANTHROPIC_BASE_URL.trim()) ||
+      (process.env.ANTHROPIC_BASE_URL && process.env.ANTHROPIC_BASE_URL.trim()),
+    );
+    const directOfficial = !hasCustomBaseUrl && apiProvider !== 'thirdParty';
+    const rawEffort = typeof settings.effortLevel === 'string' ? settings.effortLevel.trim().toLowerCase() : '';
+    const defaultEffort = ['low', 'medium', 'high', 'xhigh', 'max'].includes(rawEffort) ? rawEffort : 'medium';
+
+    const out: AdapterModelOption[] = [];
+    const seen = new Set<string>();
+    const add = (id: string, isDefault = false) => {
+      const clean = id.trim();
+      if (!clean || seen.has(clean)) return;
+      // 直连官方时剔除第三方路由前缀（如 xuedingtoken/...、derouter-ai/...）
+      if (directOfficial && clean.includes('/')) return;
+      seen.add(clean);
+      const efforts = this.effortsForClaudeModel(clean);
+      const effDefault = efforts.some((e) => e.id === defaultEffort) ? defaultEffort : 'medium';
+      out.push({
+        id: clean,
+        label: this.formatClaudeLabel(clean),
+        ...(isDefault ? { isDefault: true } : {}),
+        efforts,
+        defaultEffort: effDefault,
+        effortTitle: '推理强度（--effort）',
+      });
+    };
+
+    if (typeof settings.model === 'string' && settings.model.trim()) add(settings.model, true);
+    if (Array.isArray(settings.availableModels)) {
+      for (const item of settings.availableModels) {
+        if (typeof item === 'string') add(item);
+      }
+    }
+    for (const k of ['ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL']) {
+      const v = env[k];
+      if (typeof v === 'string') add(v);
+    }
+    if (!directOfficial && typeof env.CLAUDE_CODE_MODEL_CAPABILITIES === 'string') {
+      for (const entry of env.CLAUDE_CODE_MODEL_CAPABILITIES.split(';')) {
+        const id = entry.split('=')[0]?.trim();
+        if (id) add(id);
+      }
+    }
+    try {
+      const statsPath = path.join(dir, 'stats-cache.json');
+      if (existsSync(statsPath)) {
+        const st = JSON.parse(readFileSync(statsPath, 'utf8')) as { modelUsage?: Record<string, unknown> };
+        for (const id of Object.keys(st.modelUsage ?? {})) {
+          if (directOfficial && !/^claude-(opus|sonnet|haiku)-/i.test(id)) continue;
+          add(id);
+        }
+      }
+    } catch {
+      // 忽略统计缓存异常
+    }
+    // Claude Code 原生内置短别名
+    add('opus');
+    add('sonnet');
+    add('haiku');
+    return out;
+  }
+
+  async listModels(refresh = false): Promise<readonly AdapterModelOption[]> {
+    if (refresh || this.cachedApiProvider === null) {
+      const auth = await runQuick(this.bin, ['auth', 'status']).catch(() => ({ ok: false, stdout: '' }));
+      try {
+        const parsed = JSON.parse(auth.stdout) as { apiProvider?: unknown };
+        this.cachedApiProvider = typeof parsed.apiProvider === 'string' ? parsed.apiProvider : null;
+      } catch {
+        // 保留现状
+      }
+    }
+    return this.discoverLocalModels(this.cachedApiProvider);
+  }
+
+  async probe(): Promise<ProbeResult> {
+    const version = await runQuick(this.bin, ['--version']).catch(() => ({ ok: false, stdout: '' }));
+    if (!version.ok) return { installed: false, version: null, loggedIn: false, capabilities: this.capabilities };
+    // 只取 loggedIn 与 apiProvider（直连官方判定），其余账号信息一律丢弃，不进日志
+    const auth = await runQuick(this.bin, ['auth', 'status']).catch(() => ({ ok: false, stdout: '' }));
+    let loggedIn = false;
+    let apiProvider: string | null = null;
+    try {
+      const parsed = JSON.parse(auth.stdout) as { loggedIn?: unknown; apiProvider?: unknown };
+      loggedIn = parsed.loggedIn === true;
+      apiProvider = typeof parsed.apiProvider === 'string' ? parsed.apiProvider : null;
+    } catch {
+      loggedIn = false;
+    }
+    this.cachedApiProvider = apiProvider;
+    const models = loggedIn ? this.discoverLocalModels(apiProvider) : [];
+    return { installed: true, version: version.stdout.trim().split(/\s+/)[0] ?? null, loggedIn, capabilities: this.capabilities, models };
+  }
+
+  async startTurn(spec: TurnSpec): Promise<TurnHandle> {
+    const unusable = this.unusableReason();
+    if (unusable) throw new Error(unusable);
+    const queue = new EventQueue<AgentEvent>();
+    const approvals = new Map<string, (d: ApprovalDecision) => void>();
+    const tmp = makeTurnDir('claude');
+
+    const hook = await this.bridge.register((call) => {
+      const t = this.turns.get(spec.turnId);
+      if (!t || t.cancelled) return Promise.resolve<HookVerdict>({ allow: false, reason: '轮次已结束' });
+      const approvalId = randomUUID();
+      return new Promise<HookVerdict>((resolve) => {
+        approvals.set(approvalId, (d) => resolve(d.behavior === 'allow' ? { allow: true } : { allow: false, reason: d.message }));
+        queue.push({ type: 'approval_required', request: { approvalId, toolName: call.toolName, input: call.input } });
+      });
+    });
+
+    const secret = (name: string, content: string): string => {
+      const file = path.join(tmp.dir, name);
+      writeFileSync(file, content, { mode: 0o600 });
+      chmodSync(file, 0o600);
+      return file;
+    };
+    const tokenFile = secret('hook.token', hook.token);
+    const hookCommand = [process.execPath, this.hookScript, hook.url, tokenFile].map((a) => JSON.stringify(a)).join(' ');
+    const settingsFile = secret(
+      'settings.json',
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: spec.mode === 'manager' ? MANAGER_TOOLS.join('|') : EMPLOYEE_HOOK_MATCHER,
+              hooks: [{ type: 'command', command: hookCommand, timeout: this.hookTimeoutSec }],
+            },
+          ],
+        },
+      }),
+    );
+
+    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--setting-sources', '', '--settings', settingsFile];
+    if (spec.model) args.push('--model', spec.model);
+    if (spec.effort) args.push('--effort', spec.effort);
+    if (spec.sessionId) args.push('--resume', spec.sessionId);
+    args.push('--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--strict-mcp-config');
+    if (spec.mode === 'manager') {
+      const servers: Record<string, unknown> = {};
+      for (const s of spec.mcpServers ?? []) servers[s.name] = { type: 'http', url: s.url, headers: { Authorization: `Bearer ${s.bearer}` } };
+      const mcpFile = secret('mcp.json', JSON.stringify({ mcpServers: servers }));
+      args.push('--tools', MANAGER_TOOLS.join(','), '--mcp-config', mcpFile);
+      args.push('--allowedTools', ...MANAGER_TOOLS, ...(spec.mcpServers ?? []).map((s) => `mcp__${s.name}__*`));
+    } else {
+      args.push('--tools', CLAUDE_EMPLOYEE_TOOLS.join(','), '--json-schema', TASK_RESULT_JSON_SCHEMA);
+    }
+    // `--allowedTools` 是可变长参数，prompt 前必须加 `--`
+    args.push('--', spec.prompt);
+
+    const sbx = this.osSandbox
+      ? wrapInSandbox(this.bin, args, { tool: 'claude', cwd: spec.cwd, readOnly: spec.mode === 'manager', protectDirs: this.osSandbox.protectDirs })
+      : null;
+    // Claude 的 prompt 走命令行参数、MCP 凭据在 0600 配置文件里：原始日志只记 stdout / stderr
+    const raw = this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null;
+    // CLAUDE_CODE_TMPDIR：Claude 的 Bash 工具把 cwd 跟踪文件写到 `$CLAUDE_CODE_TMPDIR/claude-<id>-cwd`（缺省 /tmp），
+    // 指向本轮临时目录后沙箱里不再报 operation not permitted（2026-12-03 实测，见 Web 控制台设计 §7）
+    // CLAUDE_CODE_DISABLE_AUTO_MEMORY：员工 / 主管的上下文由 Minko 管，不让 Claude 往 ~/.claude/projects/*/memory 写记忆（2026-12-03）
+    const proc = sbx
+      ? spawnAgent(sbx.bin, sbx.args, {
+          cwd: spec.cwd,
+          env: agentEnv({ ...spec.env, TMPDIR: sbx.tmpDir, CLAUDE_CODE_TMPDIR: sbx.tmpDir, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }),
+          raw,
+        })
+      : spawnAgent(this.bin, args, { cwd: spec.cwd, env: agentEnv({ ...spec.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }), raw });
+    proc.child.stdin.end();
+    const turn: ClaudeTurn = { proc, queue, approvals, cancelled: false };
+    this.turns.set(spec.turnId, turn);
+
+    let finished = false;
+    let lastText = '';
+    onLines(proc.child.stdout, (line) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      for (const ev of translate(msg, (t) => (lastText = t), () => lastText)) {
+        if (ev.type === 'completed' || ev.type === 'failed') finished = true;
+        queue.push(ev);
+      }
+    });
+
+    void proc.exited.then(({ code, signal }) => {
+      if (!finished) {
+        queue.push({
+          type: 'failed',
+          error: turn.cancelled ? '轮次已取消' : `claude 进程退出（code=${code ?? 'null'}，signal=${signal ?? 'null'}）：${proc.stderrTail().slice(-500)}`,
+        });
+      }
+      for (const resolve of approvals.values()) resolve({ behavior: 'deny', message: '轮次已结束' });
+      approvals.clear();
+      queue.close();
+      hook.unregister();
+      tmp.dispose();
+      sbx?.dispose();
+      this.turns.delete(spec.turnId);
+    });
+
+    return { turnId: spec.turnId, events: queue };
+  }
+
+  async respondApproval(approvalId: string, decision: ApprovalDecision): Promise<void> {
+    for (const t of this.turns.values()) {
+      const resolve = t.approvals.get(approvalId);
+      if (resolve) {
+        t.approvals.delete(approvalId);
+        resolve(decision);
+        return;
+      }
+    }
+  }
+
+  async cancel(turnId: string): Promise<void> {
+    const t = this.turns.get(turnId);
+    if (!t) return;
+    t.cancelled = true;
+    for (const resolve of t.approvals.values()) resolve({ behavior: 'deny', message: '轮次已取消' });
+    t.approvals.clear();
+    await t.proc.kill();
+  }
+
+  async close(): Promise<void> {
+    await Promise.all([...this.turns.keys()].map((id) => this.cancel(id)));
+    if (this.ownsBridge) await this.bridge.close();
+  }
+}
+
+/** stream-json 一行 → 0~N 个统一事件 */
+export function translate(msg: Record<string, unknown>, setText: (t: string) => void, getText: () => string): AgentEvent[] {
+  const out: AgentEvent[] = [];
+  switch (msg.type) {
+    case 'system':
+      if (msg.subtype === 'init' && typeof msg.session_id === 'string') out.push({ type: 'session_started', sessionId: msg.session_id });
+      break;
+    case 'assistant': {
+      const content = ((msg.message as { content?: unknown } | undefined)?.content ?? []) as Array<Record<string, unknown>>;
+      for (const c of Array.isArray(content) ? content : []) {
+        if (c.type === 'text' && typeof c.text === 'string') {
+          setText(c.text);
+          out.push({ type: 'text_delta', text: c.text });
+        } else if (c.type === 'thinking' && typeof c.thinking === 'string') {
+          out.push({ type: 'thinking', text: c.thinking });
+        } else if (c.type === 'tool_use' && typeof c.name === 'string') {
+          out.push({ type: 'tool_call', toolName: c.name, input: c.input ?? {} });
+        }
+      }
+      break;
+    }
+    case 'rate_limit_event': {
+      // 正常请求也会带上额度信息，只有被拒绝时才算限流
+      const info = (msg.rate_limit_info ?? {}) as { status?: unknown; resetsAt?: unknown };
+      if (info.status === 'rejected') {
+        const resetsAt = typeof info.resetsAt === 'number' ? info.resetsAt * 1000 : null;
+        out.push({ type: 'rate_limited', retryAfterMs: resetsAt ? Math.max(0, resetsAt - Date.now()) : null });
+      }
+      break;
+    }
+    case 'result': {
+      const usage = (msg.usage ?? {}) as Record<string, unknown>;
+      const num = (v: unknown): number => (typeof v === 'number' ? v : 0);
+      const cost = typeof msg.total_cost_usd === 'number' ? { costUsd: msg.total_cost_usd } : {};
+      out.push({
+        type: 'usage',
+        inputTokens: num(usage.input_tokens) + num(usage.cache_read_input_tokens) + num(usage.cache_creation_input_tokens),
+        outputTokens: num(usage.output_tokens),
+        ...cost,
+      });
+      const finalText = typeof msg.result === 'string' ? msg.result : getText();
+      if (msg.is_error === true || msg.subtype !== 'success') {
+        out.push({ type: 'failed', error: `claude 轮次失败（${String(msg.subtype)}）：${finalText.slice(0, 500)}` });
+      } else {
+        out.push({ type: 'completed', result: parseTaskResult(msg.structured_output) ?? extractTaskResult(finalText), finalText });
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  return out;
+}
