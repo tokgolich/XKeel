@@ -32,7 +32,7 @@ import {
   type FileToolName,
   type RiskContext,
   type ToolCall,
-} from '@minko/core';
+} from '@minkgo/core';
 
 import { evidenceSuspicions } from '../company/evidence.ts';
 import { loadKnowledge, searchKnowledge, type KnowledgeHit } from '../company/knowledge.ts';
@@ -272,7 +272,7 @@ export class Orchestrator {
   /** 后台任务：异常必须落事件留痕，不得静默 */
   private spawn(label: string, fn: () => Promise<void>): void {
     const p = fn().catch((err: unknown) => {
-      console.error(`[minko] 后台任务失败（${label}）：`, err);
+      console.error(`[minkgo] 后台任务失败（${label}）：`, err);
       try {
         this.store.appendEvent({ entityType: 'system', entityId: 'orchestrator', type: 'orchestrator.error', payload: { label, error: String(err) } });
       } catch {
@@ -1107,7 +1107,7 @@ export class Orchestrator {
       for (const t of this.store.listTasks(plan.id)) {
         if (t.state !== 'QUEUED' || !t.worktreePath || this.preparing.has(t.id)) continue;
         const emp = t.employeeId ? this.config.snapshot.employees.get(t.employeeId) : undefined;
-        // 外部 IDE / 桌面端 MCP 员工保持 QUEUED，等待其在 IDE 里通过 minko_claim_task 主动认领
+        // 外部 IDE / 桌面端 MCP 员工保持 QUEUED，等待其在 IDE 里通过 minkgo_claim_task 主动认领
         if (emp && !emp.archived && isExternalMcpAdapter(emp.adapter)) continue;
         const adapterType = emp?.adapter;
         const why = !emp ? '未指派员工或员工不在花名册中' : emp.archived ? '员工已归档' : !this.adapters.has(emp.adapter) ? `适配器 ${emp.adapter} 未接入` : this.offlineAdapters.has(emp.adapter) ? `适配器 ${emp.adapter} 已熔断` : null;
@@ -1235,7 +1235,7 @@ export class Orchestrator {
           worktree: this.task(task.id).worktreePath as string,
           homeDir: this.homeDir,
           timeoutMs: this.limits.setupTimeoutMs,
-          extraDeniedReadDirs: [path.join(this.config.companyDir, '.minko')],
+          extraDeniedReadDirs: [path.join(this.config.companyDir, '.minkgo')],
         });
         summary = { ok: r.exitCode === 0 && !r.timedOut, exitCode: r.exitCode, timedOut: r.timedOut, output: tail(r.stdout + r.stderr) };
       } catch (e) {
@@ -1386,7 +1386,7 @@ export class Orchestrator {
       const row = this.store.getApproval(approval.dbId);
       if (row?.status === 'pending') this.store.decideApproval(approval.dbId, 'cancelled');
     }
-    await turn.adapter.cancel(turn.turnId).catch((e: unknown) => console.error('[minko] 取消轮次失败：', e));
+    await turn.adapter.cancel(turn.turnId).catch((e: unknown) => console.error('[minkgo] 取消轮次失败：', e));
   }
 
   /** 返回 true 表示本轮已结束 */
@@ -1414,7 +1414,7 @@ export class Orchestrator {
           return false;
         }
         if (verdict.decision === 'HARD_DENY') {
-          await turn.adapter.respondApproval(ev.request.approvalId, { behavior: 'deny', message: `Minko 安全策略拒绝：${verdict.reason}` });
+          await turn.adapter.respondApproval(ev.request.approvalId, { behavior: 'deny', message: `MinkGo 安全策略拒绝：${verdict.reason}` });
           return false;
         }
         const dbId = `${taskId}:${ev.request.approvalId}`;
@@ -1481,9 +1481,9 @@ export class Orchestrator {
     const wt = this.task(taskId).worktreePath;
     if (!wt || !(await hasUncommittedChanges(wt))) return;
     await runGit(['add', '-A'], { cwd: wt });
-    await runGit(['commit', '-q', '-m', 'minko: 提交员工未提交的改动'], {
+    await runGit(['commit', '-q', '-m', 'minkgo: 提交员工未提交的改动'], {
       cwd: wt,
-      extraEnv: { GIT_AUTHOR_NAME: 'Minko Daemon', GIT_AUTHOR_EMAIL: 'daemon@minko.invalid', GIT_COMMITTER_NAME: 'Minko Daemon', GIT_COMMITTER_EMAIL: 'daemon@minko.invalid' },
+      extraEnv: { GIT_AUTHOR_NAME: 'MinkGo Daemon', GIT_AUTHOR_EMAIL: 'daemon@minkgo.invalid', GIT_COMMITTER_NAME: 'MinkGo Daemon', GIT_COMMITTER_EMAIL: 'daemon@minkgo.invalid' },
     });
     this.store.appendEvent({ entityType: 'task', entityId: taskId, type: 'task.auto_commit', payload: {} });
   }
@@ -1502,7 +1502,7 @@ export class Orchestrator {
             worktree: task.worktreePath as string,
             homeDir: this.homeDir,
             timeoutMs: this.limits.verifyTimeoutMs,
-            extraDeniedReadDirs: [path.join(this.config.companyDir, '.minko')],
+            extraDeniedReadDirs: [path.join(this.config.companyDir, '.minkgo')],
           });
           outcome = {
             passed: r.exitCode === 0 && !r.timedOut,
@@ -1693,7 +1693,7 @@ export class Orchestrator {
           ...(plan.managerSessionId ? { sessionId: plan.managerSessionId } : {}),
           ...(manager.model ? { model: manager.model } : {}),
           ...(manager.effort ? { effort: manager.effort } : {}),
-          mcpServers: [{ name: 'minko', url: this.mcpUrl(), bearer: token }],
+          mcpServers: [{ name: 'minkgo', url: this.mcpUrl(), bearer: token }],
           mode: 'manager',
           wallClockMs: this.limits.turnTimeoutMs,
         });
@@ -1711,7 +1711,7 @@ export class Orchestrator {
               worktreeRoot: project.repo,
               homeDir: this.homeDir,
               companyDir: this.config.companyDir,
-            }, ['minko']);
+            }, ['minkgo']);
             if (!v.allow) {
               await this.lock(() => void this.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'plan.manager_tool_denied', payload: { turnId, toolName: ev.request.toolName, reason: v.reason, ...deniedCommand(ev.request.input) } }));
             }
@@ -1755,7 +1755,7 @@ export class Orchestrator {
     if (turn.detached) return;
     turn.meter.mark('cancelled');
     this.finishManagerTurn(turn);
-    await turn.adapter.cancel(turn.turnId).catch((e: unknown) => console.error('[minko] 取消主管轮次失败：', e));
+    await turn.adapter.cancel(turn.turnId).catch((e: unknown) => console.error('[minkgo] 取消主管轮次失败：', e));
   }
 
   private async afterManagerTurn(turn: ManagerTurn, outcome: { ok: true } | { ok: false; error: string }): Promise<void> {
@@ -1879,7 +1879,7 @@ export function deniedCommand(input: unknown): { command?: string } {
   return typeof c === 'string' ? { command: c.slice(0, 200) } : {};
 }
 
-/** 主管轮次的工具审批：只放行本轮挂载的 minko MCP 工具、风控判定为 ALLOW 的只读文件工具与仓库内只读命令 */
+/** 主管轮次的工具审批：只放行本轮挂载的 minkgo MCP 工具、风控判定为 ALLOW 的只读文件工具与仓库内只读命令 */
 export function managerToolVerdict(
   risk: RiskPolicyEngine,
   toolName: string,
@@ -1887,13 +1887,13 @@ export function managerToolVerdict(
   ctx: RiskContext,
   mcpServerNames: readonly string[],
 ): { allow: boolean; reason: string } {
-  if (mcpServerNames.some((n) => toolName.startsWith(`mcp__${n}__`))) return { allow: true, reason: 'minko MCP 原语' };
+  if (mcpServerNames.some((n) => toolName.startsWith(`mcp__${n}__`))) return { allow: true, reason: 'minkgo MCP 原语' };
   const call = toToolCall(toolName, input);
   // 没有独立读文件工具的引擎（Codex / agy）用 shell 读仓库：只放行严格白名单里的仓库内只读命令（判定 25）
   if (call.kind === 'bash') return readOnlyShellVerdict(risk, call.command, ctx);
   if (call.kind !== 'file' || !MANAGER_READ_TOOLS.has(call.tool)) return { allow: false, reason: `主管轮次只读，不允许使用 ${toolName}` };
   const v = risk.evaluate(call, ctx);
-  return v.decision === 'ALLOW' ? { allow: true, reason: v.reason } : { allow: false, reason: `Minko 安全策略拒绝：${v.reason}` };
+  return v.decision === 'ALLOW' ? { allow: true, reason: v.reason } : { allow: false, reason: `MinkGo 安全策略拒绝：${v.reason}` };
 }
 
 /** 落库前裁剪 Agent 事件（不记录大段文本，不记录任何凭据类字段） */

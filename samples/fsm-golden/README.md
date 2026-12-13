@@ -9,7 +9,7 @@
 | `plan/*.json` | Plan FSM 事件序列用例 | 逐步断言目标状态、命中规则 id、副作用和上下文；**转移表的每条规则至少要被一个用例覆盖**，否则测试失败 |
 | `task/*.json` | Task FSM 事件序列用例 | 同上 |
 | `security/risk-policy.json` | `RiskPolicyEngine` 三档判定用例（`{WT}` / `{HOME}` / `{CO}` 在测试时替换为临时目录） | 逐条断言档位和规则 id |
-| `security/risk-policy-default-datadir.json` | Worktree 位于默认运行态目录 `~/.minko/worktrees/` 下时的判定（本 Worktree 放行，凭据 / 其他任务 / `..` 逃逸拒绝） | 同上，`{WT}` 替换为 `{HOME}/.minko/worktrees/task-1` |
+| `security/risk-policy-default-datadir.json` | Worktree 位于默认运行态目录 `~/.minkgo/worktrees/` 下时的判定（本 Worktree 放行，凭据 / 其他任务 / `..` 逃逸拒绝） | 同上，`{WT}` 替换为 `{HOME}/.minkgo/worktrees/task-1` |
 | `security/bypass-cases.json` | 意图层识别不了的绕过手法 | `risk-policy.test.ts` 断言意图层**确实**识别不了（如实记录局限）；`sandbox.test.ts` 先跑无沙箱对照组证明会泄露，再断言 OS 沙箱内读取失败且哨兵标记不泄露。非 macOS 平台以 `skip(已知风险)` 标记，**严禁假装通过** |
 
 **用例格式（plan / task）**：

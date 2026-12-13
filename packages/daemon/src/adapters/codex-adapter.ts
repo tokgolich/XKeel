@@ -7,7 +7,7 @@
  * - `approvalPolicy: "untrusted"`：每条命令、每次文件修改都发服务端请求，转成统一的 `approval_required` 交 Daemon 风控。
  *   Codex 自己解析出的纯读取动作（commandActions 全为 read / listFiles / search）拆成 Read / Glob / Grep 分别判定，
  *   其余命令按 Bash 判定；一次请求拆成多个审批时，全部放行才 accept。从不回答 acceptForSession。
- * - 沙箱：macOS 不允许嵌套 sandbox-exec（Spike S1）。启用 Minko 外层沙箱时内层用 `danger-full-access`，由外层兜底；
+ * - 沙箱：macOS 不允许嵌套 sandbox-exec（Spike S1）。启用 MinkGo 外层沙箱时内层用 `danger-full-access`，由外层兜底；
  *   未启用时用 Codex 原生沙箱（主管 read-only，员工 workspace-write）。
  * - 不加载老板自己的 MCP / 插件 / 应用 / 浏览器与电脑控制（Spike S5）。
  * - `outputSchema` 在部分上游渠道下不生效（Spike S2'），员工 TaskResult 从最终文本提取，与 agy 一致。
@@ -26,7 +26,7 @@ import type {
   ProbeResult,
   TurnHandle,
   TurnSpec,
-} from '@minko/core';
+} from '@minkgo/core';
 
 import { wrapInSandbox } from './agent-sandbox.ts';
 import { agentEnv, EventQueue, onLines, runQuick, spawnAgent, type AgentProcess } from './process.ts';
@@ -46,7 +46,7 @@ export const CODEX_CAPABILITIES: AdapterCapabilities = {
 const MAX_CONTINUATIONS = 3;
 const CANCEL_GRACE_MS = 1500;
 
-/** 关闭的 Codex 功能：插件 / 应用会带入老板自己的 MCP 与浏览器、电脑控制，Minko 轮次不需要 */
+/** 关闭的 Codex 功能：插件 / 应用会带入老板自己的 MCP 与浏览器、电脑控制，MinkGo 轮次不需要 */
 const DISABLED_FEATURES = [
   'plugins',
   'apps',
@@ -63,7 +63,7 @@ const DISABLED_FEATURES = [
 ];
 
 function continuationPrompt(reasons: readonly string[]): string {
-  return `以下操作已被 Minko 安全策略拒绝：\n${reasons.map((r) => `- ${r}`).join('\n')}\n不要重试或换方式绕过这些操作。请用允许的方式继续完成原来的任务。`;
+  return `以下操作已被 MinkGo 安全策略拒绝：\n${reasons.map((r) => `- ${r}`).join('\n')}\n不要重试或换方式绕过这些操作。请用允许的方式继续完成原来的任务。`;
 }
 
 const RESULT_FOLLOW_UP =
@@ -83,7 +83,7 @@ export function configuredMcpServers(codexHome: string): string[] {
   return [...names];
 }
 
-/** app-server 启动参数：禁用老板自己的 MCP 服务器与相关功能，子命令看不到 MINKO_* 环境变量 */
+/** app-server 启动参数：禁用老板自己的 MCP 服务器与相关功能，子命令看不到 MINKGO_* 环境变量 */
 export function codexServerArgs(mcpToDisable: readonly string[]): string[] {
   return [
     'app-server',
@@ -92,7 +92,7 @@ export function codexServerArgs(mcpToDisable: readonly string[]): string[] {
     '-c',
     'notify=[]',
     '-c',
-    'shell_environment_policy.exclude=["MINKO_*"]',
+    'shell_environment_policy.exclude=["MINKGO_*"]',
   ];
 }
 
@@ -317,7 +317,7 @@ export class CodexAdapter implements AgentRuntimeAdapter {
     const proc = spawnAgent(this.bin, codexServerArgs(configuredMcpServers(this.codexHome)), { cwd: homedir(), env: this.env({}) });
     try {
       const rpc = rpcClient(proc, this.debugRaw);
-      await rpc.call('initialize', { clientInfo: { name: 'minko', version: '0.1.0' }, capabilities: { experimentalApi: true } }, 30_000);
+      await rpc.call('initialize', { clientInfo: { name: 'minkgo', version: '0.1.0' }, capabilities: { experimentalApi: true } }, 30_000);
       rpc.notify('initialized', {});
       const models = await rpc.call('model/list', {}, 30_000);
       const parsed = this.parseCodexModels(models.data);
@@ -467,7 +467,7 @@ export class CodexAdapter implements AgentRuntimeAdapter {
         return reply({ permissions: {} });
       }
       if (method === 'execCommandApproval' || method === 'applyPatchApproval') return reply({ decision: 'denied' });
-      rpc.send({ id, error: { code: -32601, message: `Minko 不支持 ${method}` } });
+      rpc.send({ id, error: { code: -32601, message: `MinkGo 不支持 ${method}` } });
     });
 
     void proc.exited.then(({ code, signal }) => {
@@ -486,7 +486,7 @@ export class CodexAdapter implements AgentRuntimeAdapter {
 
     const run = async (): Promise<void> => {
       const t = this.rpcTimeoutMs;
-      await rpc.call('initialize', { clientInfo: { name: 'minko', version: '0.1.0' }, capabilities: { experimentalApi: true } }, t);
+      await rpc.call('initialize', { clientInfo: { name: 'minkgo', version: '0.1.0' }, capabilities: { experimentalApi: true } }, t);
       rpc.notify('initialized', {});
       const mcpServers = Object.fromEntries(
         (spec.mcpServers ?? []).map((s) => [s.name, { url: s.url, http_headers: { Authorization: `Bearer ${s.bearer}` }, default_tools_approval_mode: 'approve' }]),

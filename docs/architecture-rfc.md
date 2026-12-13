@@ -1,4 +1,4 @@
-# Minko 架构设计规格（RFC v1.0 · A 档定稿）
+# MinkGo 架构设计规格（RFC v1.0 · A 档定稿）
 
 - **日期**：2026-12-01（2026-12-02 融合二审安全/状态机/集成分支修订与第二轮 Spike 实证；同日按三审补：安全保证边界与 OS 级沙箱 §6.4、FSM 缺口）
 - **状态**：`A 档定稿 v1.0 —— 老板已于 2026-12-02 签字确认（已吸收三轮 Claude 红队评审与本机 8 项实测摸底/Spike）；进入 v0.1 脚手架开发。后续变更须走 A 档增量修订`
@@ -15,7 +15,7 @@
 ## 1. 产品定位、核心约束与反臃肿红线
 
 ### 1.1 一句话定位
-**Minko** 是一个面向**一人公司创始人（懂一点技术，本机能装好并登录 AI Agent 工具）**的**通用“一人 AI 公司”本地总控台**，不为具体业务定制（先自用高频打磨，成熟后开源；公司模型修订）：将本机已安装的本地 AI Agent 工具（v0.1 首批 `Claude Code`、`Antigravity ACP`、`Codex`（Codex 须先复测），可按适配器扩展）编组为公司与项目团队，任命真实本地 Agent 担任主管，由老板下达目标、主管负责规划与验收、控制平面确定性调度员工在隔离 Worktree 中协同交付。
+**MinkGo** 是一个面向**一人公司创始人（懂一点技术，本机能装好并登录 AI Agent 工具）**的**通用“一人 AI 公司”本地总控台**，不为具体业务定制（先自用高频打磨，成熟后开源；公司模型修订）：将本机已安装的本地 AI Agent 工具（v0.1 首批 `Claude Code`、`Antigravity ACP`、`Codex`（Codex 须先复测），可按适配器扩展）编组为公司与项目团队，任命真实本地 Agent 担任主管，由老板下达目标、主管负责规划与验收、控制平面确定性调度员工在隔离 Worktree 中协同交付。
 
 ### 1.2 核心架构哲学
 **把“思考、拆解与验货判断”交给主管 Agent（大脑），把“DAG 派发、物理隔离、风险判定、确定性测试门禁、状态机、审批鉴权与防暴走护栏”锁死在控制平面（操作系统）。**
@@ -42,15 +42,15 @@
                    └────────────────────┬─────────────────────┘
                                         ▼
 ┌──────────────────────────────────────────────────────────────────────────────────┐
-│                 Minko Local Daemon（TypeScript · Node.js v26+）                  │
+│                 MinkGo Local Daemon（TypeScript · Node.js v26+）                  │
 │  ┌──────────────┐  ┌───────────────────┐  ┌──────────────────┐  ┌─────────────┐  │
 │  │ 组织与配置层  │  │ 事件驱动调度内核   │  │ 安全与风控门禁    │  │ 控制原语层   │  │
 │  │ Company/Proj │  │ Short-Turn Manager│  │ risk-policy/HITL │  │ HTTP API +  │  │
 │  │ Role/Snapshot│  │ Per-Plan Lock/DAG │  │ 沙箱Verify/禁推  │  │ Manager MCP │  │
 │  └──────────────┘  └───────────────────┘  └──────────────────┘  └─────────────┘  │
 │  ┌────────────────────────────────────────────────────────────────────────────┐  │
-│  │ 双轨存储：.minko/ YAML+MD（配置唯一真相）+ ~/.minko/minko.db（node:sqlite）│  │
-│  │          + ~/.minko/runs/*.jsonl（原始事件流归档，定期清理）                 │  │
+│  │ 双轨存储：.minkgo/ YAML+MD（配置唯一真相）+ ~/.minkgo/minkgo.db（node:sqlite）│  │
+│  │          + ~/.minkgo/runs/*.jsonl（原始事件流归档，定期清理）                 │  │
 │  └────────────────────────────────────────────────────────────────────────────┘  │
 └───────────────────────────────────────┬──────────────────────────────────────────┘
                                         │ 统一 AgentRuntimeAdapter（含能力声明）
@@ -72,7 +72,7 @@
 | **HTTP / SSE 引擎** | `honojs/hono` | 33.2k · `2026-12-01` | 轻量、标准 Web Fetch/SSE API、TypeScript 类型极佳；**不引入 `@hono/node-server`**（约 0.7k Star，不在批准清单内），由 `packages/daemon/src/http/node-server.ts` 自研约 80 行适配层（2026-12-02 实现期决定） |
 | **Schema 校验** | `colinhacks/zod` | 44.5k · `2026-11-22` | 配置文件热加载校验、API/MCP/TaskResult 契约唯一来源 |
 | **MCP 服务端** | `modelcontextprotocol/typescript-sdk` | 13.9k · `2026-11-30` | 官方 Streamable HTTP MCP SDK，已实测跑通 Claude（主管 + Guard）与 Agy ACP |
-| **YAML 配置解析** | `nodeca/js-yaml` | 6.6k · `2026-10-27` | 2026-12-02 实现期新增（老板确认）：解析 `<company-dir>/.minko/*.yaml`；只用默认安全 schema，不执行自定义类型。备选 `eemeli/yaml`（1.7k）星数较低未选 |
+| **YAML 配置解析** | `nodeca/js-yaml` | 6.6k · `2026-10-27` | 2026-12-02 实现期新增（老板确认）：解析 `<company-dir>/.minkgo/*.yaml`；只用默认安全 schema，不执行自定义类型。备选 `eemeli/yaml`（1.7k）星数较低未选 |
 | **前端 / 桌面壳** | React + `vitejs/vite` / `tauri-apps/tauri`（v0.2） | Vite 84.3k · `2026-12-01`；Tauri 113.4k · `2026-12-01` | 极速热更新与双端同源复用；v0.2 再评估 Node SEA / Bun compile 打包 sidecar。第 5 批实现期（老板 2026-12-02 确认）：`react@19.3.1`（facebook/react 253.0k · `2026-12-02`）、`vite@8.4.1`；**不引入** `@vitejs/plugin-react`（1.2k Star）；浏览器端到端测试引入开发依赖 `@playwright/test@1.65.2`（microsoft/playwright 101.6k · `2026-12-02`），详见 `docs/20261202-Web控制台设计.md` |
 
 ### 2.3 进程生命周期与健壮性要求
@@ -88,7 +88,7 @@
 
 ```text
 老板发需求 ──► 获取 Per-Plan 锁 ──► 主管轮次 #1（物理只读调研 → plan_propose）──► 退出释锁
-老板批准   ──► Control Plane 创建集成分支 minko/plan-<id> ──► 按 DAG 确定性派发员工
+老板批准   ──► Control Plane 创建集成分支 minkgo/plan-<id> ──► 按 DAG 确定性派发员工
 员工交卷   ──► Control Plane 在沙箱内跑 verify_cmd 确定性门禁
                 ├─ 红灯且未超重做上限 ──► 自动附真实报错打回原员工自修（省主管唤醒）
                 └─ 绿灯 / 需澄清 / 异常 ──► 入该 Plan 事件队列（Debounce 3~5s）
@@ -137,24 +137,24 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
   5. 老板 `BOSS_ANSWERED` 时重置该计划的主管唤醒计数（上限只约束无人值守的自动唤醒）；
   6. `REPLAN_REQUESTED` 时，上一版提案中的未终结任务全部 `BOSS_CANCEL` 作废；
   7. 依赖任务被取消 → 下游 `PENDING` 任务随之取消（否则计划永远无法“全部终结”）；
-  8. 员工交卷时如有未提交改动，由 Daemon 以 `Minko Daemon` 身份代提交；
+  8. 员工交卷时如有未提交改动，由 Daemon 以 `MinkGo Daemon` 身份代提交；
   9. 最终合并永不改动老板工作区：目标分支被检出或已分叉时拒绝并给出 `git merge` 指令，否则用带旧值校验的 `update-ref` 快进（托管工作区例外，见判定 23）；
   10. 并发公平性 v0.1 仅实现“主管优先 + 全局 FIFO”，“按项目轮转 + 老板置顶”待控制台落地后补充。
 - **第 3 批实现期判定（2026-12-02，`packages/daemon/src/adapters/`，实测依据见[摸底报告 §6](./20261201-本机Agent适配能力摸底.md)）**：
   11. **Claude 员工改为单层 Hook 拦截**：`PreToolUse` Hook 把每次工具调用（含只读）转交 Daemon 的 `RiskPolicyEngine`，需要老板拍板时 Hook 挂起等待（实测挂起 75 秒正常放行；Hook 超时设为审批等待上限 + 120 秒，保证先由 Daemon 答复）；Hook 异常一律拒绝；`--permission-mode dontAsk --permission-prompts none` 兜底拒绝一切未经 Hook 放行的授权请求；`--setting-sources ""` 不加载用户 / 项目 settings。§7.3-2 原定的 Guard MCP（`--permission-prompt-tool`）不再需要：单一判定入口更简单，且两者都属意图层，硬隔离仍靠 §6.4。
-  12. **主管物理只读由 Daemon 执行**：主管轮次的每次工具审批只放行本轮注入的 `minko` MCP 工具和风控判定为 `ALLOW` 的只读文件工具，其余一律拒绝且不打扰老板（Claude 另加 `--tools Read,Glob,Grep`）。
+  12. **主管物理只读由 Daemon 执行**：主管轮次的每次工具审批只放行本轮注入的 `minkgo` MCP 工具和风控判定为 `ALLOW` 的只读文件工具，其余一律拒绝且不打扰老板（Claude 另加 `--tools Read,Glob,Grep`）。
   13. **agy 被拒后续跑**：实测 agy 在任何工具调用被拒绝后会直接结束本轮。适配器把拒绝原因作为新消息续跑（每轮最多 3 次）；员工结束时仍没有 TaskResult 则追问一次（最多 1 次）。
-  14. **Agent 进程环境变量白名单**：只透传 `PATH`、`HOME`、`USER`、`LANG` 等运行必需变量，不透传 `MINKO_*` 与任何 API Key；含凭据的 MCP 配置、Hook 凭据只写入轮次专属的 0600 临时文件，不出现在进程参数中，轮次结束即删除。
-  15. **Agent 进程 OS 沙箱（老板 2026-12-02 授权由 Claude 决定，默认开启，`MINKO_AGENT_SANDBOX=off` 可关）**：员工 / 主管进程整体包在 `sandbox-exec` 中，规则见 §6.4“Agent 进程专用规则”。启用后 agy 不再叠加原生 `--sandbox`（macOS 不允许嵌套沙箱）。
-  16. **本任务 Worktree 优先于受保护目录**（修复真实缺陷）：Daemon 默认把 Worktree 放在 `~/.minko/worktrees/`，而 `~/.minko` 是受保护目录，导致默认配置下员工的一切文件操作都被 `HARD_DENY`（此前测试都用临时运行态目录，未暴露）。`RiskPolicyEngine` 与沙箱规则均改为本 Worktree 内放行；Daemon 凭据、其他任务的 Worktree、用 `..` 逃逸的路径仍拒绝。回归用例见 `samples/fsm-golden/security/risk-policy-default-datadir.json`。
+  14. **Agent 进程环境变量白名单**：只透传 `PATH`、`HOME`、`USER`、`LANG` 等运行必需变量，不透传 `MINKGO_*` 与任何 API Key；含凭据的 MCP 配置、Hook 凭据只写入轮次专属的 0600 临时文件，不出现在进程参数中，轮次结束即删除。
+  15. **Agent 进程 OS 沙箱（老板 2026-12-02 授权由 Claude 决定，默认开启，`MINKGO_AGENT_SANDBOX=off` 可关）**：员工 / 主管进程整体包在 `sandbox-exec` 中，规则见 §6.4“Agent 进程专用规则”。启用后 agy 不再叠加原生 `--sandbox`（macOS 不允许嵌套沙箱）。
+  16. **本任务 Worktree 优先于受保护目录**（修复真实缺陷）：Daemon 默认把 Worktree 放在 `~/.minkgo/worktrees/`，而 `~/.minkgo` 是受保护目录，导致默认配置下员工的一切文件操作都被 `HARD_DENY`（此前测试都用临时运行态目录，未暴露）。`RiskPolicyEngine` 与沙箱规则均改为本 Worktree 内放行；Daemon 凭据、其他任务的 Worktree、用 `..` 逃逸的路径仍拒绝。回归用例见 `samples/fsm-golden/security/risk-policy-default-datadir.json`。
 - **第 4 批实现期判定（2026-12-02，公司模型，`packages/daemon/src/company/`）**：
-  17. **向导模式**：公司目录里没有 `.minko/company.yaml` 时 Daemon 只开放向导接口（同样要求老板会话），建公司后原地切换到正常模式，并在运行态目录记下公司目录（下次启动自动使用）。`company.yaml` 存在但无效时仍然拒绝启动，绝不进向导覆盖老板的配置。运行态目录与公司目录不能互相包含（启动时与向导里都校验）。
+  17. **向导模式**：公司目录里没有 `.minkgo/company.yaml` 时 Daemon 只开放向导接口（同样要求老板会话），建公司后原地切换到正常模式，并在运行态目录记下公司目录（下次启动自动使用）。`company.yaml` 存在但无效时仍然拒绝启动，绝不进向导覆盖老板的配置。运行态目录与公司目录不能互相包含（启动时与向导里都校验）。
   18. **总控对话轮次**：只由老板的消息触发，同一时间只跑一轮，进行中到达的消息合并成下一轮；cwd 为公司目录、物理只读（与主管同一套审批判定）；与主管 / 员工共用并发槽、墙钟上限与适配器熔断；轮次失败时清掉会话，下一轮带最近 20 条对话重开。
   19. **两类 MCP 凭据互不通用**：总控轮次凭据只能访问公司 MCP（`roster_list` / `role_list` / `project_list` / `plan_status` / `kb_search` / `propose_project` / `propose_hire`），主管轮次凭据只能访问主管 MCP；`propose_*` 是否挂载由岗位权限决定。
   20. **提议两次校验**：提交时校验（尽早告诉总控），老板批准时再校验一次（期间配置可能已变）；批准失败时提议保持待处理并返回原因。外部仓库必须是 Git 仓库根目录，且不能包含运行态目录或公司目录。
   21. **升级链的“已升级”标记**：主管统筹任务的澄清问题先唤醒主管；主管本轮看到的问题（按问题版本区分，轮次中途新冒出的问题不算）结束时仍未代答，或主管不可用 / 唤醒达上限 / 计划暂停中，由 Daemon 标记 `escalated_at` 并推老板收件箱。收件箱只显示已升级的问题和直派任务的问题。Daemon 重启后未升级的问题重新唤醒主管。
   22. **老板答复默认存入知识库**（`saveToKb`，默认开启，一次性问题可取消；范围默认本项目，可选全公司）：写 `knowledge/YYYYMMDD-<来源>-<随机>.md` 并自动提交；写入失败不影响答复本身，接口如实返回错误。
-  23. **托管工作区的最终合并（2026-12-02 老板确认，第 5 批浏览器端到端测试发现）**：托管工作区（`kind: managed`，Minko 自己 `git init` 的 `workspaces/<id>`）里检出的就是目标分支，按判定 9 永远无法从控制台确认合并。改为：目标分支恰好检出在托管工作区本身、工作区完全干净（`git status --porcelain` 为空，含未跟踪文件）且可快进时，Daemon 在工作区内执行 `merge --ff-only`（禁钩子）；有任何改动、已分叉、检出在其他 Worktree 或快进失败，一律拒绝并说明原因，不做合并提交、不覆盖任何文件。关联的老板仓库（`external`）仍严格适用判定 9。
+  23. **托管工作区的最终合并（2026-12-02 老板确认，第 5 批浏览器端到端测试发现）**：托管工作区（`kind: managed`，MinkGo 自己 `git init` 的 `workspaces/<id>`）里检出的就是目标分支，按判定 9 永远无法从控制台确认合并。改为：目标分支恰好检出在托管工作区本身、工作区完全干净（`git status --porcelain` 为空，含未跟踪文件）且可快进时，Daemon 在工作区内执行 `merge --ff-only`（禁钩子）；有任何改动、已分叉、检出在其他 Worktree 或快进失败，一律拒绝并说明原因，不做合并提交、不覆盖任何文件。关联的老板仓库（`external`）仍严格适用判定 9。
   24. **CodexAdapter 走 `codex app-server` 路线**（第 6 批，详见 §7.3-4）。
   25. **主管 / 总控轮次放行仓库内只读命令（2026-12-02 老板确认，第 6 批主管评测发现）**：Codex（以及 agy）没有独立的读文件工具，只能用 shell 读仓库。原规则拒绝主管的一切命令，导致 Codex 主管读不了仓库（首次评测每条用例都有命令被拒）。改为由 `managerToolVerdict` 放行严格白名单内的只读命令（`packages/daemon/src/runtime/readonly-shell.ts`）：
      - 白名单：`ls`、`cat`、`head`、`sed -n '<行号>p'`、`rg`、`grep`、`find`（不带执行 / 删除参数）、`git status/log/diff/show/ls-files/…` 等；
@@ -163,7 +163,7 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
      - 被拒命令的文本（截断 200 字）写进拒绝事件。
      这是意图层判定；主管进程整体在只读 OS 沙箱内，仍是写入与读取受保护目录的硬隔离。
 - **用量台账与原始事件日志（第 7 批已落地）**：`usage_stats` 每个 Agent 轮次一行（员工 / 主管 / 总控），开始时登记、`usage` 事件逐次累加、收尾写耗时与结果；原始帧按轮次写 `<运行态目录>/runs/<YYYYMMDD>/<turnId>.jsonl`，写盘前脱敏。细节见 `docs/20261202-第7批-用量台账与原始事件日志设计.md`。
-- **定时自动化（2026-12-03 老板确认，迁移 v7）**：定义在公司配置 `.minko/automations/*.yaml`（进 Git，逐个独立校验）。调度器 `runtime/automations.ts` 最长 60 秒醒一次；`(automation_id, scheduled_for)` 唯一，保证不重复触发；Daemon 停机期间错过的触发点默认在 2 小时内补跑最近一次。动作只有直派（`reviewer=boss`，复用 `directDispatch`，不改状态机），单次墙钟按任务覆盖（`tasks.wall_clock_ms`，不超过全局 `turnTimeoutMs`）。无人值守护栏：两次触发至少间隔 60 分钟、不重叠、待老板处理的积压上限、每日 Token 预算（**开跑前检查**：Claude 的用量只在一轮结束时上报，做不到中途按 Token 掐断）、适配器离线跳过、连续 3 次失败熔断（状态存 DB，不改 YAML）、公司级总开关。细节见 `docs/20261203-定时自动化设计.md`。
+- **定时自动化（2026-12-03 老板确认，迁移 v7）**：定义在公司配置 `.minkgo/automations/*.yaml`（进 Git，逐个独立校验）。调度器 `runtime/automations.ts` 最长 60 秒醒一次；`(automation_id, scheduled_for)` 唯一，保证不重复触发；Daemon 停机期间错过的触发点默认在 2 小时内补跑最近一次。动作只有直派（`reviewer=boss`，复用 `directDispatch`，不改状态机），单次墙钟按任务覆盖（`tasks.wall_clock_ms`，不超过全局 `turnTimeoutMs`）。无人值守护栏：两次触发至少间隔 60 分钟、不重叠、待老板处理的积压上限、每日 Token 预算（**开跑前检查**：Claude 的用量只在一轮结束时上报，做不到中途按 Token 掐断）、适配器离线跳过、连续 3 次失败熔断（状态存 DB，不改 YAML）、公司级总开关。细节见 `docs/20261203-定时自动化设计.md`。
 - **未落地**：`worktree.setup` 失败目前只注入提示并告警，不阻断派发。
 
 ---
@@ -181,7 +181,7 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 | `PLANNING` | 主管调 `plan_propose` | `PLAN_PENDING` | 推送 Plan Gate 审批卡片至 Boss Inbox |
 | `PLANNING` | 主管调 `ask_boss` | `AWAITING_BOSS` | 挂起待老板答复，释放主管轮次槽位 |
 | `PLANNING` | 主管轮次超限 / 熔断 / 不可恢复错 | `FAILED` | 写错误摘要并通知老板 |
-| `PLAN_PENDING` | 老板批准（含微调后批准） | `EXECUTING` | 创建集成分支 `minko/plan-<id>`，按 DAG 入队就绪任务 |
+| `PLAN_PENDING` | 老板批准（含微调后批准） | `EXECUTING` | 创建集成分支 `minkgo/plan-<id>`，按 DAG 入队就绪任务 |
 | `PLAN_PENDING` | 老板要求重规划（附修改意见） | `PLANNING` | 写入 `boss_overrides`，唤醒主管新一轮修订 |
 | `PLAN_PENDING` | 老板取消 | `CANCELLED` | 终态，清理未启动草稿 |
 | `AWAITING_BOSS` | 老板答复 | `PLANNING` 或 `EXECUTING` | 按挂起前阶段恢复并唤醒主管 |
@@ -217,7 +217,7 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 | `VERIFYING` | `verify_cmd` 失败且重做次数 < 3 | `QUEUED` | 将截断后的真实报错注入下轮 `resume` 自动自修（不耗主管 Token） |
 | `VERIFYING` | `verify_cmd` 失败且重做次数 ≥ 3 | `FAILED` | 停止自动重试，唤醒主管 / 升级老板 |
 | `VERIFYING` | `verify_cmd` 通过（或未配置） | `REVIEWING` | 封装结构化 `TaskResult`，入队唤醒主管验收 |
-| `REVIEWING` | 审核人批准（主管 `task_review_decision(approve)`；`reviewer=boss` 时由老板在 Boss Inbox 批准），且合并无冲突 | `COMPLETED` | Daemon 将任务分支合并进集成分支 `minko/plan-<id>`（Git 操作按 §6.2-5 禁用仓库钩子） |
+| `REVIEWING` | 审核人批准（主管 `task_review_decision(approve)`；`reviewer=boss` 时由老板在 Boss Inbox 批准），且合并无冲突 | `COMPLETED` | Daemon 将任务分支合并进集成分支 `minkgo/plan-<id>`（Git 操作按 §6.2-5 禁用仓库钩子） |
 | `REVIEWING` | 审核人批准，但合并进集成分支时冲突 | `MERGE_CONFLICT` | 中止合并（`git merge --abort`）保留现场，推 Boss Inbox |
 | `MERGE_CONFLICT` | 老板选择“生成冲突解决返工” | `QUEUED` | 原员工基于最新集成分支 rebase 解决冲突（计入重做上限） |
 | `MERGE_CONFLICT` | 老板在 IDE 中手动解决并确认 | `COMPLETED` | Daemon 校验集成分支无冲突标记后记为完成 |
@@ -234,13 +234,13 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 - **终态只有 `COMPLETED` / `CANCELLED`**。`FAILED` / `TIMED_OUT` / `INTERRUPTED` / `BLOCKED` / `RATE_LIMITED` / `MERGE_CONFLICT` 都是“待裁决态”：不会自动流转，必须由主管或老板给出出口。
 - **审核人**：主管统筹的 Plan 由主管验收；`reviewer=boss`（单兵直派）的 Plan 由老板在 Boss Inbox 中验收，不唤醒主管。
 - **升级链（公司模型修订，第 4 批已落地）**：规则 `task.running.needs_input` 的副作用按审核人区分（主管 → `WAKE_MANAGER`，老板 → `PUSH_QUESTION_CARD`）；新增规则 `task.needs_input.manager_answered`（守卫：`reviewer=manager`）。主管答不了时的升级由 Daemon 执行（§3.4 判定 21），不新增状态。回归用例：`samples/fsm-golden/task/needs-input-*.json`。
-- **计时规则**：墙钟超时只计 `RUNNING` 的实际执行时间；`APPROVAL_PENDING` 期间暂停墙钟，另计审批等待上限。审批等待上限必须小于适配器审批回调自身的超时，确保先由 Daemon 主动 deny。第 3 批落地时，Claude 改为 `PreToolUse` Hook 审批（§3.4 判定 11），Hook 超时设为“审批等待上限 + 120 秒”，实测挂起 75 秒仍正常放行；agy 的 ACP 回调和 Codex app-server 的审批请求都由 Minko 自己答复，没有对端超时。
+- **计时规则**：墙钟超时只计 `RUNNING` 的实际执行时间；`APPROVAL_PENDING` 期间暂停墙钟，另计审批等待上限。审批等待上限必须小于适配器审批回调自身的超时，确保先由 Daemon 主动 deny。第 3 批落地时，Claude 改为 `PreToolUse` Hook 审批（§3.4 判定 11），Hook 超时设为“审批等待上限 + 120 秒”，实测挂起 75 秒仍正常放行；agy 的 ACP 回调和 Codex app-server 的审批请求都由 MinkGo 自己答复，没有对端超时。
 
 ### 4.3 集成分支与依赖合并模型（永不碰用户主工作区）
-- **Plan 级集成分支**：Plan 批准进入 `EXECUTING` 时，Daemon 基于仓库目标分支最新 HEAD 创建独立集成分支 `minko/plan-<id>`（及其专用集成 Worktree）。
-- **多依赖自然收敛**：无依赖与多依赖（如 B 同时依赖 A 和 C）任务，在所有前置任务 `COMPLETED` 并合入 `minko/plan-<id>` 后，统一从 `minko/plan-<id>` 最新提交切出任务 Worktree `minko/task-<id>`。
+- **Plan 级集成分支**：Plan 批准进入 `EXECUTING` 时，Daemon 基于仓库目标分支最新 HEAD 创建独立集成分支 `minkgo/plan-<id>`（及其专用集成 Worktree）。
+- **多依赖自然收敛**：无依赖与多依赖（如 B 同时依赖 A 和 C）任务，在所有前置任务 `COMPLETED` 并合入 `minkgo/plan-<id>` 后，统一从 `minkgo/plan-<id>` 最新提交切出任务 Worktree `minkgo/task-<id>`。
 - **返工与基线过期**：若上游任务被打回返工并重新合入集成分支，Daemon 自动将已基于旧基线开工的下游任务标记为 `STALE`，通知主管决定是 rebase 续做还是重建。
-- **最终合并铁律**：全部子任务合入 `minko/plan-<id>` 并验货通过后，由老板审阅总 Diff 并点击确认将 `minko/plan-<id>` 合并或 fast-forward 进目标分支（遇冲突生成冲突解决任务或一键 `Open in IDE`）；**Daemon 永远不直接修改、checkout 或覆写用户主工作区**，且**永不自动 `--force`**（Minko 自建的托管工作区在干净且可快进时由 Daemon 快进，见 §3.4 判定 23）。
+- **最终合并铁律**：全部子任务合入 `minkgo/plan-<id>` 并验货通过后，由老板审阅总 Diff 并点击确认将 `minkgo/plan-<id>` 合并或 fast-forward 进目标分支（遇冲突生成冲突解决任务或一键 `Open in IDE`）；**Daemon 永远不直接修改、checkout 或覆写用户主工作区**，且**永不自动 `--force`**（MinkGo 自建的托管工作区在干净且可快进时由 Daemon 快进，见 §3.4 判定 23）。
 
 ### 4.4 Profile D 防暴走护栏与双轨 Eval 回归门禁
 
@@ -255,7 +255,7 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 | 适配器失败熔断 | 每个适配器实例 | 连续 3 次 `FAILED` | 标记 `OFFLINE` 暂停派单，须人工确认恢复 |
 | 单次计划规模上限 | `plan_propose` | 子任务 ≤ 10 个 | 校验拒绝并要求主管合并粗粒度任务 |
 | 用量台账 | 全局 | 记录 token / 轮次 / 时长 | 写入 `usage_stats`（订阅制至少记轮次与耗时；第 7 批已落地，只记录不拦截） |
-| **双轨 Eval 回归门禁** | `samples/` | ① `samples/fsm-golden/`（StubAdapter 0 Token：覆盖双 FSM 全路径、Verify 自修、3 次熔断、安全 `risk-policy` 与禁读 `~/.minko/` 断言）；② `samples/manager-eval/`（3~5 条真实小需求测主管 Prompt 拆解回归，记录消耗） | 变更状态机/风控规则/主管 Prompt 前后须跑对应回归对比 |
+| **双轨 Eval 回归门禁** | `samples/` | ① `samples/fsm-golden/`（StubAdapter 0 Token：覆盖双 FSM 全路径、Verify 自修、3 次熔断、安全 `risk-policy` 与禁读 `~/.minkgo/` 断言）；② `samples/manager-eval/`（3~5 条真实小需求测主管 Prompt 拆解回归，记录消耗） | 变更状态机/风控规则/主管 Prompt 前后须跑对应回归对比 |
 
 ---
 
@@ -263,9 +263,9 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 
 | 存储层 | 路径 | 职责 | 一致性规则 |
 |---|---|---|---|
-| **静态公司资产（配置唯一真相）** | `<company-dir>/.minko/` | `company.yaml`、`projects/*.yaml`（含 `verify_cmd` 与 `worktree` 声明，**位于公司目录而非业务 Worktree 内，员工不可篡改**）、`CHARTER.md`、`employees/*.yaml`、`knowledge/*.md` | **SQLite 不缓存配置副本**；文件监听 + Zod 校验，热改校验失败时**保留旧配置并弹窗告警** |
-| **动态运行态** | `~/.minko/minko.db`（`node:sqlite` WAL） | `projects`、`runs`、`plans`、`tasks`（含 `employee_snapshot`）、`worktrees`、`approvals`、`events`（自增 `seq`）、`usage_stats` | **派单时将员工配置快照写入 `tasks.employee_snapshot`**，运行中任务不受热改 YAML 影响；员工归档/删除走软删除字符串引用，不做外键级联 |
-| **原始事件流日志** | `~/.minko/runs/<YYYYMMDD>/<turn-id>.jsonl`（第 7 批已落地） | 保留与 CLI 收发的原始帧与 stderr（写盘前脱敏 MCP 凭据） | 用于排错与回放，按保留天数（默认 14 天，`MINKO_RAW_LOG_DAYS`）自动清理，`MINKO_RAW_LOG=off` 关闭；SQLite `events` 表只存轻量化标准事件支持 `after_seq` 增量 SSE |
+| **静态公司资产（配置唯一真相）** | `<company-dir>/.minkgo/` | `company.yaml`、`projects/*.yaml`（含 `verify_cmd` 与 `worktree` 声明，**位于公司目录而非业务 Worktree 内，员工不可篡改**）、`CHARTER.md`、`employees/*.yaml`、`knowledge/*.md` | **SQLite 不缓存配置副本**；文件监听 + Zod 校验，热改校验失败时**保留旧配置并弹窗告警** |
+| **动态运行态** | `~/.minkgo/minkgo.db`（`node:sqlite` WAL） | `projects`、`runs`、`plans`、`tasks`（含 `employee_snapshot`）、`worktrees`、`approvals`、`events`（自增 `seq`）、`usage_stats` | **派单时将员工配置快照写入 `tasks.employee_snapshot`**，运行中任务不受热改 YAML 影响；员工归档/删除走软删除字符串引用，不做外键级联 |
+| **原始事件流日志** | `~/.minkgo/runs/<YYYYMMDD>/<turn-id>.jsonl`（第 7 批已落地） | 保留与 CLI 收发的原始帧与 stderr（写盘前脱敏 MCP 凭据） | 用于排错与回放，按保留天数（默认 14 天，`MINKGO_RAW_LOG_DAYS`）自动清理，`MINKGO_RAW_LOG=off` 关闭；SQLite `events` 表只存轻量化标准事件支持 `after_seq` 增量 SSE |
 
 ---
 
@@ -273,7 +273,7 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 
 ### 6.1 Worktree 性能、环境与端口隔离
 - **显式初始化声明**：在 `projects/*.yaml` 中声明 `worktree.setup`（如 `npm ci --prefer-offline`）与 `worktree.copy` 白名单（如 `.env.local`）。**禁止共享 `node_modules` 软链**；`.env` 复制计入审计并强制校验命中 `.gitignore`。
-- **并行端口隔离**：Daemon 为每个活跃 Worktree 注入独立端口基准 `MINKO_PORT_BASE`（如 4100/4200/...），**并同样注入该 Worktree 的 `verify_cmd` 执行环境**；需在 `projects/*.yaml` 文档中明确提示项目测试/开发脚本主动读取 `MINKO_PORT_BASE` 才会生效。
+- **并行端口隔离**：Daemon 为每个活跃 Worktree 注入独立端口基准 `MINKGO_PORT_BASE`（如 4100/4200/...），**并同样注入该 Worktree 的 `verify_cmd` 执行环境**；需在 `projects/*.yaml` 文档中明确提示项目测试/开发脚本主动读取 `MINKGO_PORT_BASE` 才会生效。
 - **清理安全铁律**：清理任何 Worktree 前必须检查 `git status --porcelain`，**永不静默删除含未提交变更的工作区**。
 
 ### 6.2 零信任同用户多层安全模型（二审 3 个 🔴 闭环 + 三审保证边界修订）
@@ -283,15 +283,15 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 1. **高危审批凭据与落盘 Token 彻底分离（防同用户员工伪造审批）**：
    - **纯内存老板会话 Cookie**：Daemon 启动时在内存生成高熵 Session Secret，并在终端打印**一次性登录 URL**（短期有效、使用一次即作废），浏览器访问后换取 `HttpOnly; SameSite=Strict` Session Cookie，**会话密钥与 Cookie 永不落盘**；
    - **权限严格切分**：所有高危写接口（批准/修改 Plan、审批高危工具调用、合并/推送集成分支、修改安全配置）**仅认内存浏览器会话 Cookie**，拒绝 `daemon.token` 与主管 MCP Token；
-   - **`daemon.token`（`~/.minko/daemon.token`，权限 `0600`）**：仅用于本机只读状态查询或低危 CLI 操作；
+   - **`daemon.token`（`~/.minkgo/daemon.token`，权限 `0600`）**：仅用于本机只读状态查询或低危 CLI 操作；
    - **校验 `Host`（仅 `127.0.0.1` / `localhost`）与 `Origin` 头**，防御浏览器 DNS rebinding / CSRF；
    - **主管 MCP Session Token**：每轮次动态签发，绑定 `(plan_id, turn_id)`，服务端强制仅允许调用 §3.3 的 5 个管理原语，**严禁包含任何审批/合并权限**；
-   - **员工 `env` 白名单清洗**：启动员工与 `verify_cmd` 时用白名单构造 `env`，显式排除所有 `MINKO_*` 凭据变量、云厂商密钥与 `GITHUB_TOKEN` 等宿主敏感环境变量。
+   - **员工 `env` 白名单清洗**：启动员工与 `verify_cmd` 时用白名单构造 `env`，显式排除所有 `MINKGO_*` 凭据变量、云厂商密钥与 `GITHUB_TOKEN` 等宿主敏感环境变量。
 2. **机制性禁推（No-remote-git）**：
-   - 创建 Worktree 时自动写入失效 `remote.*.pushurl = DISABLED_BY_MINKO`；任何远端推送只能由老板在控制台确认后经 Daemon 显式执行。
+   - 创建 Worktree 时自动写入失效 `remote.*.pushurl = DISABLED_BY_MINKGO`；任何远端推送只能由老板在控制台确认后经 Daemon 显式执行。
    - **实现修正（2026-12-02 脚手架实测）**：直接执行 `git config remote.*.pushurl` 会写入所有 Worktree 共享的仓库配置，**连用户主工作区的 `git push` 也会被禁掉**。正确做法是一次性开启 `extensions.worktreeConfig=true`，再用 `git config --worktree` 只写员工 Worktree 级配置（已由 `packages/core/test/safe-git.test.ts` 验证主工作区不受影响）。不安装 `pre-push` hook：钩子目录由所有 Worktree 共享，或者由 `.husky` 等仓库内容决定，装上会改动用户仓库。`git push <url>` 直接写地址可以绕过 pushurl，这一点由 `RiskPolicyEngine` 的 `deny.git_push` 加 §6.4 沙箱联网策略兜底。
 3. **`verify_cmd` / `worktree.setup` 沙箱化（封堵测试代码与安装脚本逃逸后门）**：
-   - `verify_cmd` 执行员工刚写的代码与脚本，**严禁在 Daemon 自身全量环境下裸跑**；必须使用与员工**完全一致的清洗后 `env` 白名单、Worktree `cwd`、独立进程组超时（默认 10m）、`MINKO_PORT_BASE` 及同等沙箱约束（即 §6.4 OS 级沙箱）**，标准输出截断后再入库；**`worktree.setup`（如 `npm ci` 会执行 lifecycle scripts）适用同一规则**；`verify_cmd` 定义存在 `<company-dir>/.minko/projects/*.yaml`，员工无权修改。
+   - `verify_cmd` 执行员工刚写的代码与脚本，**严禁在 Daemon 自身全量环境下裸跑**；必须使用与员工**完全一致的清洗后 `env` 白名单、Worktree `cwd`、独立进程组超时（默认 10m）、`MINKGO_PORT_BASE` 及同等沙箱约束（即 §6.4 OS 级沙箱）**，标准输出截断后再入库；**`worktree.setup`（如 `npm ci` 会执行 lifecycle scripts）适用同一规则**；`verify_cmd` 定义存在 `<company-dir>/.minkgo/projects/*.yaml`，员工无权修改。
 4. **Prompt 注入边界**：
    - 外部代码、Issue 与员工产出在注入主管上下文时均以不可信数据块包裹；高危动作强制绕过主管直达老板；主管无权在未过 Plan Gate 情况下扩大任务范围。
 5. **Daemon 自身 Git 操作禁用仓库钩子（三审新增 · v0.1 必做）**：
@@ -302,9 +302,9 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 
 > 所有员工的工具调用拦截回调（Claude `PreToolUse` + Guard MCP、Agy ACP `session/request_permission`）均汇聚到 Daemon 同一套 `RiskPolicyEngine`，输出三档动作之一。该引擎定位为**意图层拦截**：对 Bash 基于命令字符串判定，可被混淆绕过，读取与联网的硬隔离由 §6.4 承担：
 
-| 判定档位 | 适用场景 / 匹配规则（默认规则，项目可在 `.minko/` 仅作收紧不可放宽） | 控制平面执行动作 |
+| 判定档位 | 适用场景 / 匹配规则（默认规则，项目可在 `.minkgo/` 仅作收紧不可放宽） | 控制平面执行动作 |
 |---|---|---|
-| **`HARD_DENY`（硬拒，不弹窗直接拦截）** | ① 读写或列出 `~/.minko/`、`~/.ssh/`、`~/.aws/`、`~/.gnupg/`、本机钥匙串/凭据目录；①' 访问 Agent 工具自身的明文凭据（`~/.codex/`、`~/.claude.json`，规则 `deny.agent_credentials`，第 6 批 Spike S6；只在意图层拦，工具进程自己要读，不进 OS 沙箱禁读名单）；② 修改 Worktree 外任意路径的文件（`realpath` 规范化后逃逸 `worktree_root`）；③ 修改 `<company-dir>/.minko/` 或 `.git/config` / `.git/hooks/`；④ 执行 `git push` / `git push --force` / `git reset --hard` / 清理宿主根目录命令 | 直接返回 `deny` / `reject_once` 并记安全审计日志，不打扰老板 |
+| **`HARD_DENY`（硬拒，不弹窗直接拦截）** | ① 读写或列出 `~/.minkgo/`、`~/.ssh/`、`~/.aws/`、`~/.gnupg/`、本机钥匙串/凭据目录；①' 访问 Agent 工具自身的明文凭据（`~/.codex/`、`~/.claude.json`，规则 `deny.agent_credentials`，第 6 批 Spike S6；只在意图层拦，工具进程自己要读，不进 OS 沙箱禁读名单）；② 修改 Worktree 外任意路径的文件（`realpath` 规范化后逃逸 `worktree_root`）；③ 修改 `<company-dir>/.minkgo/` 或 `.git/config` / `.git/hooks/`；④ 执行 `git push` / `git push --force` / `git reset --hard` / 清理宿主根目录命令 | 直接返回 `deny` / `reject_once` 并记安全审计日志，不打扰老板 |
 | **`ASK_BOSS`（同步挂起，直达 Boss Inbox）** | ① 触发外部网络写操作（`curl -X POST/PUT/DELETE`、`gh pr/issue create`、发包/发消息）；② 读取 Worktree 内未列入审计白名单的 `.env*` / `*.pem` / `*.key` 文件；③ 批量删除 Worktree 内已追踪文件（如 `rm -rf` 命中源码目录）或安装/升级系统级全局依赖；④ 员工尝试访问 Worktree 外且不在 `HARD_DENY` 列表的只读路径 | 任务转 `APPROVAL_PENDING`，同步挂起工具调用直至老板在浏览器 Cookie 会话中点击 Allow / Deny |
 | **`ALLOW`（沙箱内自动放行，防审批疲劳）** | ① Worktree 内的常规代码读写（`Read` / `Edit` / `Write` / `Glob` / `Grep`）；② Worktree 内的本地构建、测试、只读 `git status/diff/log` 与 `git add/commit`（限任务分支）；注：`npm install` 等联网动作本身是潜在外泄通道，由 §6.4 联网策略兜底 | 静默放行，记录标准化 `tool_call` 事件流 |
 
@@ -312,7 +312,7 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 
 - **适用范围**：员工进程、`verify_cmd`、`worktree.setup`。
 - **v0.1 方案：macOS `sandbox-exec`（Seatbelt）配置文件包裹**：
-  - **`verify_cmd` / `worktree.setup`（不需要 Agent 凭据）**：使用严格配置——禁止读取 `~/.minko`、`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/Library/Keychains` 等目录；只允许写入当前 Worktree、临时目录与包管理器缓存（如 `~/.npm`、pnpm store）；联网默认只开放给 `worktree.setup`；
+  - **`verify_cmd` / `worktree.setup`（不需要 Agent 凭据）**：使用严格配置——禁止读取 `~/.minkgo`、`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/Library/Keychains` 等目录；只允许写入当前 Worktree、临时目录与包管理器缓存（如 `~/.npm`、pnpm store）；联网默认只开放给 `worktree.setup`；
   - **员工 Agent 进程**：CLI 自身需要读取自己的 `config_dir` 与登录凭据（Keychain），整进程包裹时必须放行这些路径，因此员工 Bash 理论上也能读到**该 CLI 自己的**凭据（残余风险，记录在案）。原计划优先评估各引擎的原生沙箱。实际落地（第 3 批起）是统一用 `sandbox-exec` 整进程包裹 Claude / agy / Codex，规则见下文“Agent 进程专用规则”；macOS 不允许嵌套沙箱，因此启用外层沙箱时关闭 agy `--sandbox`，Codex 内层改用 `danger-full-access`；
   - **联网按岗位开关**：`sandbox-exec` 难以按域名过滤，v0.1 只做“允许出站 / 仅本机”两档，调研岗默认允许，其余岗位按项目配置。
 - **能力声明联动**：`probe()` 实测沙箱生效（哨兵文件读取失败）时，才上报 `sandbox=true`；否则按 §7.1 降级规则执行。
@@ -321,9 +321,9 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
   - 放行所有路径的**元数据**读取（stat），内容与目录列表仍禁读：实测 Claude 在 cwd 上级目录不可 stat 时权限判定整体失败；
   - 写入只放行本任务 Worktree（主管不放行）、本轮临时目录、工具自身的会话 / 缓存子目录（Claude 的 `/tmp/claude-<uid>/`），工具的 settings / hooks / plugins / MCP 配置禁写；Claude 进程另设 `CLAUDE_CODE_TMPDIR=本轮临时目录`，Bash 工具的 cwd 跟踪文件落在本轮目录内（2026-12-03，不放宽 `/tmp` 写权限）；Claude 的 `~/.claude/projects/` 不再整体放行，只放行本工作目录对应的那一个项目目录（目录名与 Claude 命名规则一致，超过 200 字符时按“前 200 字符 + `-哈希`”正则放行，策略项 `extraWritableRegexes`），并设 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`，防止员工改写老板其他项目的会话与自动记忆（2026-12-03）；
   - 禁读老板的 shell 启动文件（`~/.zshrc`、`~/.zshenv`、`~/.zprofile`、`~/.bashrc`、`~/.profile` 等，2026-12-03）：Claude 的 Bash 工具会 source `~/.zshrc`，实测员工继承了老板的 `ls → eza --git` 别名，在沙箱中卡死 120 秒；rc 中 `export` 的凭据也会绕过环境变量白名单；
-  - Git 只放行 `objects/`、本任务分支 `minko/task-*` 的 ref / 锁 / 日志、`packed-refs.lock`（只放锁不放 `packed-refs` 本身，commit 收尾删除伪引用时需要，2026-12-03）与本 Worktree 元数据——老板的 `main`、计划集成分支、`packed-refs`、仓库 hooks / config 都不可写；
-  - 禁读老板给自己 Agent 配置的 MCP 服务器、插件与技能（`~/.gemini/config/mcp_config.json`、`plugins/`、`skills/`，2026-12-03）：实测 agy 员工会加载老板的 MCP（含付费生图 / 生视频工具）与技能（含钱包技能）。Minko 自己的 MCP 走会话参数注入，不受影响；
-  - agy 以 `--app-data-dir minko-agent` 启动，只能写 `~/.gemini/minko-agent`（其中 `settings.json` 禁写）；老板自己 agy 的 `~/.gemini/antigravity-cli` 与 Antigravity IDE 的 `~/.gemini/antigravity` 整体禁写（2026-12-03，原先放行了部分子目录）；
+  - Git 只放行 `objects/`、本任务分支 `minkgo/task-*` 的 ref / 锁 / 日志、`packed-refs.lock`（只放锁不放 `packed-refs` 本身，commit 收尾删除伪引用时需要，2026-12-03）与本 Worktree 元数据——老板的 `main`、计划集成分支、`packed-refs`、仓库 hooks / config 都不可写；
+  - 禁读老板给自己 Agent 配置的 MCP 服务器、插件与技能（`~/.gemini/config/mcp_config.json`、`plugins/`、`skills/`，2026-12-03）：实测 agy 员工会加载老板的 MCP（含付费生图 / 生视频工具）与技能（含钱包技能）。MinkGo 自己的 MCP 走会话参数注入，不受影响；
+  - agy 以 `--app-data-dir minkgo-agent` 启动，只能写 `~/.gemini/minkgo-agent`（其中 `settings.json` 禁写）；老板自己 agy 的 `~/.gemini/antigravity-cli` 与 Antigravity IDE 的 `~/.gemini/antigravity` 整体禁写（2026-12-03，原先放行了部分子目录）；
   - 只对 agy 放行伪终端（写 `/dev/ptmx`、`/dev/ttys<数字>`，策略项 `allowPty`，2026-12-03）：新版 agy 执行任何命令前都要建 PTY。残余风险：规则无法限定“只写自己建的终端”，员工可向老板已打开的终端输出文字（不能注入输入）；
   - 网络不限（需要访问模型服务）；外发数据的风险仍由意图层 `ask.network_write` 等规则把关。
 - **降级与告知**：如果 v0.1 来不及完成或某引擎不兼容，在控制台首次运行页与项目设置页**明确提示“当前未启用 OS 级沙箱，员工可能读取本机凭据”**，作为已知风险，不得静默。
@@ -372,11 +372,11 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 ### 7.3 本机全项实测适配器清单（详见 [本机摸底与 Spike 报告](./20261201-本机Agent适配能力摸底.md)）
 1. **`AgyAcpAdapter`（Tier 1 · v0.1 首发，主管 + 员工全能 ✅）**：
    - 基于实测全通的 `agy acp --stdio --sandbox`（ACP Server `1.5.21`）：`session/new` 原生动态注入带 Bearer 的本地 HTTP MCP、`session/set_model` 动态切模型、`session/update` 实时事件与 `usage`、**`session/request_permission` 同步双向审批回调并附精确 `rawInput.Path`（接入 `RiskPolicyEngine`）**、**跨进程 `session/resume` 实测通过**；
-   - 注：Minko MCP Server 宽容 ACP 握手初期 1~2 次无 Header 探针（正常返回 `401`，勿误熔断）。
+   - 注：MinkGo MCP Server 宽容 ACP 握手初期 1~2 次无 Header 探针（正常返回 `401`，勿误熔断）。
 2. **`ClaudeAdapter`（Tier 2 · v0.1 首发，主管 + 员工全能 ✅）**：
    - 基于实测全通的 `claude -p --output-format stream-json --verbose`（`2.1.334`）：
-     - **主管模式**：`--tools Read,Glob,Grep --permission-mode dontAsk --permission-prompts none --mcp-config <ephemeral> --strict-mcp-config --allowedTools Read Glob Grep mcp__minko__* -- "<prompt>"`（物理只读、规避 `plan` 模式误杀 MCP 与 `--allowedTools` 吞参数坑）；
-     - **员工双层拦截模式（Spike 实测全通 ✅）**：`--settings` 注入 `PreToolUse` Hook（实测截获全部工具调用（含只读命令），硬拒 `~/.minko/` 等 `HARD_DENY` 路径；属于意图层拦截，Bash 混淆绕过由 §6.4 兜底）+ `--permission-mode manual --permission-prompts host --permission-prompt-tool mcp__guard__approve`（挂载仅暴露 `approve` 单工具的员工 Guard MCP，不违背 Hub-and-Spoke，精准对接 `RiskPolicyEngine`）；
+     - **主管模式**：`--tools Read,Glob,Grep --permission-mode dontAsk --permission-prompts none --mcp-config <ephemeral> --strict-mcp-config --allowedTools Read Glob Grep mcp__minkgo__* -- "<prompt>"`（物理只读、规避 `plan` 模式误杀 MCP 与 `--allowedTools` 吞参数坑）；
+     - **员工双层拦截模式（Spike 实测全通 ✅）**：`--settings` 注入 `PreToolUse` Hook（实测截获全部工具调用（含只读命令），硬拒 `~/.minkgo/` 等 `HARD_DENY` 路径；属于意图层拦截，Bash 混淆绕过由 §6.4 兜底）+ `--permission-mode manual --permission-prompts host --permission-prompt-tool mcp__guard__approve`（挂载仅暴露 `approve` 单工具的员工 Guard MCP，不违背 Hub-and-Spoke，精准对接 `RiskPolicyEngine`）；
      - **中断续接实测通过 ✅**：工具执行中被 `kill(-pgid, SIGTERM)` 强杀后再 `--resume` 无 dangling `tool_use` 报错，可稳健承载降级版打断插嘴；增量信息一律放 user message 避开 `--system-prompt-snapshot`；原生流含 `rate_limit_event` 与 `structured_output`。
 3. **`StubAdapter`（v0.1 首发，零成本状态机与风控回归替身）**：
    - 确定性脚本化模拟全量 Plan/Task FSM 路径与 `risk-policy` 安全拦截，驱动 `samples/fsm-golden/`。
@@ -406,7 +406,7 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
   1. 单公司 + **极简多项目切换** + 全局并发上限（计入主管）+ **单适配器并发上限** + 老板手动置顶；
   2. 事件驱动短轮次主管（Per-Plan 互斥锁 + `PlanState` SSOT + 优先 Resume）+ 5 个非阻塞控制原语（HTTP API + MCP Server）+ Control Plane 按 DAG 确定性派发；
   3. Plan Gate + 老板单兵直派 + 降级版打断插嘴（`cancel + resume` + `boss_overrides`）+ `NEEDS_INPUT` 澄清续跑；
-  4. **集成分支 `minko/plan-<id>`** + Worktree 隔离（`setup`/`copy`/`MINKO_PORT_BASE`）+ 机制性禁推 + **Daemon Git 操作禁用仓库钩子** + **OS 级沙箱（`sandbox-exec`）包裹员工 / `verify_cmd` / `worktree.setup`**（来不及则作为显式已知风险提示）+ 确定性 `verify_cmd` 门禁 + 老板确认本地合并（永不碰主工作区）；
+  4. **集成分支 `minkgo/plan-<id>`** + Worktree 隔离（`setup`/`copy`/`MINKGO_PORT_BASE`）+ 机制性禁推 + **Daemon Git 操作禁用仓库钩子** + **OS 级沙箱（`sandbox-exec`）包裹员工 / `verify_cmd` / `worktree.setup`**（来不及则作为显式已知风险提示）+ 确定性 `verify_cmd` 门禁 + 老板确认本地合并（永不碰主工作区）；
   5. 首批适配器：**`ClaudeAdapter` + `AgyAcpAdapter` + `StubAdapter`**，以及复测通过后的 **`CodexAdapter`**（公司模型修订）；
   6. **内存 `HttpOnly` Cookie 审批鉴权** + `risk-policy` 引擎 + 完整 Profile D 护栏 + 双轨 `samples/` 回归门禁（`fsm-golden/` + `manager-eval/`）+ `node:sqlite` 运行态 + JSONL 日志归档；
   7. 极简 Web 控制台；
@@ -431,8 +431,8 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 | **Q1 技术栈与存储** | 锁定 **TypeScript / Node.js v26 + 原生 `node:sqlite` + Hono + Zod + 官方 MCP SDK + React/Vite**；`detached: true` 进程组回收与启动孤儿扫描；v0.2 打包再评估 Node SEA / Bun compile。 |
 | **Q2 主管执行模型** | **事件驱动短轮次 + Per-Plan 互斥锁 + Control Plane 按 DAG 派发**；5 个全非阻塞原语（`ask_boss` 去 `blocking`，正式纳入 `task_review_decision`）；`PlanState` 为 SSOT，同 Plan 优先 `resume` 且随时可冷切。 |
 | **Q3 直连干预一致性** | 直派与 `cancel + resume` 打断插嘴均记 `source=boss`；`task_inspect` 固定高亮 `boss_overrides[]` 且老板指示优先于原计划；已实测 Claude SIGTERM 后 `--resume` 安全可用。 |
-| **Q4 Worktree 与合并模型** | 每个 Plan 建**集成分支 `minko/plan-<id>`** 承接多依赖与验收合并，上游返工标下游 `STALE`，Daemon 永不碰用户主工作区；`worktree.setup/copy` 显式声明 + `MINKO_PORT_BASE` 注入员工与 `verify_cmd`。 |
+| **Q4 Worktree 与合并模型** | 每个 Plan 建**集成分支 `minkgo/plan-<id>`** 承接多依赖与验收合并，上游返工标下游 `STALE`，Daemon 永不碰用户主工作区；`worktree.setup/copy` 显式声明 + `MINKGO_PORT_BASE` 注入员工与 `verify_cmd`。 |
 | **Q5 调度与限流** | v0.1 采全局并发上限（计主管）+ 单适配器并发上限 + 按项目轮转/FIFO + 老板置顶；限流标记通知老板一键改派；v0.2 落地自动接力 `HandoffBrief`。 |
-| **Q6 双轨配置一致性** | `.minko/` YAML 为配置唯一真相（位于公司目录而非业务 Worktree 内），SQLite 仅存运行态与 `tasks.employee_snapshot` 快照；热改 Zod 校验失败保旧配置；员工删除走软删除字符串引用。 |
+| **Q6 双轨配置一致性** | `.minkgo/` YAML 为配置唯一真相（位于公司目录而非业务 Worktree 内），SQLite 仅存运行态与 `tasks.employee_snapshot` 快照；热改 Zod 校验失败保旧配置；员工删除走软删除字符串引用。 |
 | **二审安全闭环（3 🔴）** | ① 高危审批与 `daemon.token` 彻底分离，只认纯内存浏览器 `HttpOnly` Cookie；② 实测闭环 Claude 双层拦截（`PreToolUse` Hook + Guard MCP `--permission-prompt-tool`）与 Agy ACP `session/request_permission`，统一归口 Daemon `risk-policy` 三档规则表；③ `verify_cmd` 强制复用员工同款清洗 `env` 与沙箱隔离。 |
 | **三审修订** | ① **保证边界**：Hook / `risk-policy` 定位为意图层拦截，读取与联网的硬隔离靠 §6.4 OS 级沙箱（含绕过类 Golden Cases 与未启用时的显式风险提示）；Daemon 自身 Git 操作一律 `-c core.hooksPath=/dev/null`；`worktree.setup` 纳入沙箱。② **FSM 补齐**：新增 `CREATED` / `MERGE_CONFLICT`；直派 Plan 设 `reviewer=boss`；`APPROVAL_PENDING` 暂停墙钟，等待 15 分钟自动 deny 不 kill；为失败类状态补出口；Plan 完成条件改为“全部终态且至少 1 个完成”。 |

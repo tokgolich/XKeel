@@ -33,7 +33,7 @@ const lines = (n: number, tag = 'L') => Array.from({ length: n }, (_, i) => `${t
 
 /** 集成分支：a.ts 20 行、old.md、gone.txt；任务分支：改 a.ts、改名、删除、二进制、怪路径、超大文件 */
 function fixture(): string {
-  const repo = mkdtempSync(path.join(tmpdir(), 'minko-diffreview-'));
+  const repo = mkdtempSync(path.join(tmpdir(), 'minkgo-diffreview-'));
   roots.push(repo);
   git(repo, 'init', '-q', '-b', 'main');
   writeFileSync(path.join(repo, 'a.ts'), lines(20));

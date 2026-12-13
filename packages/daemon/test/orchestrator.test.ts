@@ -10,7 +10,7 @@ import { after, describe, it } from 'node:test';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { StubAdapter, type StubScript, type StubStep, type TaskResult, type TurnSpec } from '@minko/core';
+import { StubAdapter, type StubScript, type StubStep, type TaskResult, type TurnSpec } from '@minkgo/core';
 
 import { startDaemon, type RunningDaemon } from '../src/index.ts';
 import type { OrchestratorLimits } from '../src/runtime/orchestrator.ts';
@@ -53,7 +53,7 @@ function writeFiles(files: Record<string, string>, commit = true, check?: (spec:
 /** 以主管身份调用 MCP 原语（真实 Streamable HTTP 客户端） */
 async function mcp(spec: TurnSpec, name: string, args: Record<string, unknown> = {}): Promise<{ isError: boolean; data: any; text: string }> {
   const server = spec.mcpServers?.[0];
-  assert.ok(server, '主管轮次必须挂载 minko MCP');
+  assert.ok(server, '主管轮次必须挂载 minkgo MCP');
   const client = new Client({ name: 'stub-manager', version: '0.0.0' });
   const transport = new StreamableHTTPClientTransport(new URL(server.url), {
     requestInit: { headers: { authorization: `Bearer ${server.bearer}` } },
@@ -97,7 +97,7 @@ async function boot(o: {
   reuse?: { root: string; fixture: CompanyFixture };
   rawLog?: (root: string) => RawLog;
 }): Promise<Booted> {
-  const root = o.reuse?.root ?? mkdtempSync(path.join(tmpdir(), 'minko-orch-'));
+  const root = o.reuse?.root ?? mkdtempSync(path.join(tmpdir(), 'minkgo-orch-'));
   if (!o.reuse) roots.push(root);
   const fixture =
     o.reuse?.fixture ??
@@ -255,10 +255,10 @@ describe('主管统筹全链路（Plan Gate → DAG 派发 → 沙箱 Verify →
     // 主工作区正检出 main：Daemon 不碰老板工作区，要求手动合并
     const blocked = await b.post(`/api/plans/${planId}/events`, { type: 'BOSS_MERGE_CONFIRMED' });
     assert.equal(blocked.status, 409);
-    assert.match(blocked.json.message, /git merge minko\/plan-/);
+    assert.match(blocked.json.message, /git merge minkgo\/plan-/);
     assert.equal((await b.plan(planId)).state, 'READY_FOR_BOSS');
 
-    git(b.fixture.repo, 'merge', '-q', '--no-edit', `minko/plan-${planId}`);
+    git(b.fixture.repo, 'merge', '-q', '--no-edit', `minkgo/plan-${planId}`);
     const merged = await b.post(`/api/plans/${planId}/events`, { type: 'BOSS_MERGE_CONFIRMED' });
     assert.equal(merged.status, 200, JSON.stringify(merged.json));
     assert.equal(merged.json.plan.state, 'MERGED');
@@ -517,7 +517,7 @@ describe('主管原语的边界与护栏', () => {
 
   it('计划挂起等老板期间暂停自动派发，老板答复后恢复', async () => {
     const ids: Record<string, string> = {};
-    const root = mkdtempSync(path.join(tmpdir(), 'minko-orch-'));
+    const root = mkdtempSync(path.join(tmpdir(), 'minkgo-orch-'));
     roots.push(root);
     // dev 所在适配器并发 1：a 占着槽位时 b 排队；c 由另一个适配器的员工完成，用来唤醒主管
     const fixture = makeCompany(root, {
@@ -704,7 +704,7 @@ describe('用量台账 usage_stats（第 7 批）', () => {
   });
 
   it('原始事件日志：启动时清理过期目录；轮次开始事件附上本轮日志路径', async () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'minko-orch-'));
+    const root = mkdtempSync(path.join(tmpdir(), 'minkgo-orch-'));
     roots.push(root);
     mkdirSync(path.join(root, 'data', 'runs', '20200101'), { recursive: true });
     const b = await boot({ reuse: { root, fixture: makeCompany(root) }, rawLog: (dataDir) => new RawLog({ dataDir }), dev: [{ steps: [done()] }] });

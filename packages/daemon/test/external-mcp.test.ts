@@ -12,13 +12,13 @@ import { after, before, describe, it } from 'node:test';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { StubAdapter } from '@minko/core';
+import { StubAdapter } from '@minkgo/core';
 
 import { createCompany, writeCompanyFiles } from '../src/config/company-repo.ts';
 import { startDaemon, type RunningDaemon } from '../src/index.ts';
 import { makeRepo } from './helpers.ts';
 
-const root = mkdtempSync(path.join(tmpdir(), 'minko-ext-mcp-'));
+const root = mkdtempSync(path.join(tmpdir(), 'minkgo-ext-mcp-'));
 const companyDir = path.join(root, 'company');
 let d: RunningDaemon;
 let base: string;
@@ -29,14 +29,14 @@ before(async () => {
   await createCompany({
     dir: companyDir,
     name: '桌面MCP测试公司',
-    mission: '验证 WorkBuddy / Cursor 反向接入 Minko',
+    mission: '验证 WorkBuddy / Cursor 反向接入 MinkGo',
     chief: { name: '凌云', adapter: 'stub-chief' },
   });
   await writeCompanyFiles(
     companyDir,
     {
-      '.minko/employees/dev.yaml': 'id: dev\nname: 程远\nrole: developer\nadapter: stub-dev\ncapability_tags: [typescript]\n',
-      '.minko/projects/demo.yaml': `id: demo\nname: 核心网关\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
+      '.minkgo/employees/dev.yaml': 'id: dev\nname: 程远\nrole: developer\nadapter: stub-dev\ncapability_tags: [typescript]\n',
+      '.minkgo/projects/demo.yaml': `id: demo\nname: 核心网关\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
     },
     'init ext mcp test',
   );
@@ -55,7 +55,7 @@ before(async () => {
   const loginRes = await fetch(d.loginUrl, { redirect: 'manual' });
   const setCookie = loginRes.headers.get('set-cookie') ?? '';
   bossCookie = setCookie.split(';')[0] ?? '';
-  assert.ok(bossCookie.startsWith('minko_sid='));
+  assert.ok(bossCookie.startsWith('minkgo_sid='));
 });
 
 after(async () => {
@@ -113,19 +113,19 @@ describe('外部桌面客户端 MCP（/mcp/client）', () => {
       const { tools } = await client.listTools();
       const names = tools.map((t) => t.name).sort();
       assert.deepEqual(names, [
-        'minko_claim_task',
-        'minko_company_overview',
-        'minko_inbox_list',
-        'minko_kb_search',
-        'minko_plan_status',
-        'minko_project_list',
-        'minko_propose_project',
-        'minko_roster_list',
-        'minko_submit_task',
+        'minkgo_claim_task',
+        'minkgo_company_overview',
+        'minkgo_inbox_list',
+        'minkgo_kb_search',
+        'minkgo_plan_status',
+        'minkgo_project_list',
+        'minkgo_propose_project',
+        'minkgo_roster_list',
+        'minkgo_submit_task',
       ]);
 
       // 查公司概览
-      const ov = await client.callTool({ name: 'minko_company_overview', arguments: {} });
+      const ov = await client.callTool({ name: 'minkgo_company_overview', arguments: {} });
       const ovText = (ov.content as Array<{ text: string }>)[0]?.text ?? '';
       const ovData = JSON.parse(ovText) as { company: { name: string }; employees: number; projects: number };
       assert.equal(ovData.company.name, '桌面MCP测试公司');
@@ -133,15 +133,15 @@ describe('外部桌面客户端 MCP（/mcp/client）', () => {
       assert.equal(ovData.projects, 1);
 
       // 查花名册与知识库
-      const roster = await client.callTool({ name: 'minko_roster_list', arguments: {} });
+      const roster = await client.callTool({ name: 'minkgo_roster_list', arguments: {} });
       assert.match((roster.content as Array<{ text: string }>)[0]?.text ?? '', /程远/);
 
-      const kb = await client.callTool({ name: 'minko_kb_search', arguments: { query: '老板' } });
+      const kb = await client.callTool({ name: 'minkgo_kb_search', arguments: { query: '老板' } });
       assert.ok(((kb.content as Array<{ text: string }>)[0]?.text ?? '').length > 2);
 
       // 提交立项提议 → 必须进入 pending 收件箱，不会直接生效
       const prop = await client.callTool({
-        name: 'minko_propose_project',
+        name: 'minkgo_propose_project',
         arguments: {
           project_id: 'workbuddy-demo',
           name: 'WorkBuddy 协同项目',
@@ -155,7 +155,7 @@ describe('外部桌面客户端 MCP（/mcp/client）', () => {
       assert.ok(propData.proposal_id);
 
       // 收件箱可见刚才的提议
-      const inbox = await client.callTool({ name: 'minko_inbox_list', arguments: {} });
+      const inbox = await client.callTool({ name: 'minkgo_inbox_list', arguments: {} });
       assert.match((inbox.content as Array<{ text: string }>)[0]?.text ?? '', /WorkBuddy 讨论完方案/);
     } finally {
       await client.close();

@@ -66,7 +66,7 @@ export function serve(handler: FetchHandler, options: { host: string; port: numb
       const tooLarge = err instanceof Error && err.message === 'payload_too_large';
       if (!res.headersSent) res.writeHead(tooLarge ? 413 : 500, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: tooLarge ? 'payload_too_large' : 'internal_error' }));
-      if (!tooLarge) console.error('[minko] HTTP 适配层异常：', err);
+      if (!tooLarge) console.error('[minkgo] HTTP 适配层异常：', err);
     }
   });
   return new Promise((resolve, reject) => {

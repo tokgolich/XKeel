@@ -11,7 +11,7 @@ import { after, describe, it } from 'node:test';
 import { startDaemon, type RunningDaemon } from '../src/index.ts';
 import { makeCompany } from './helpers.ts';
 
-const root = mkdtempSync(path.join(tmpdir(), 'minko-e2e-'));
+const root = mkdtempSync(path.join(tmpdir(), 'minkgo-e2e-'));
 // 运行态目录与公司目录必须互不包含（公司模型修订 §3）
 const dataDir = path.join(root, 'data');
 const { companyDir } = makeCompany(path.join(root, 'fixture'));

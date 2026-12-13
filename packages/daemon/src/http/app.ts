@@ -25,7 +25,7 @@ import { detectParallelPathConflicts } from '../runtime/path-conflict.ts';
 import { handleManagerMcp, MANAGER_MCP_TOOLS } from '../mcp/manager-mcp.ts';
 import { loadKnowledge } from '../company/knowledge.ts';
 import { permissionsOf } from '../config/company-config.ts';
-import { TASK_TERMINAL_STATES } from '@minko/core';
+import { TASK_TERMINAL_STATES } from '@minkgo/core';
 import { mountStatic } from './static.ts';
 import { evidenceSuspicions } from '../company/evidence.ts';
 import { CommandInvalidError, CommandRejectedError, type Orchestrator } from '../runtime/orchestrator.ts';
@@ -35,7 +35,7 @@ import { AnswersSchema, knowledgeOfAnswers, questionOfBossAsk, questionsOfResult
 import type { EventBus, StoredEvent } from '../events/bus.ts';
 import { SESSION_COOKIE, type AuthLevel, type Sessions } from '../auth/sessions.ts';
 import { BOSS_PLAN_EVENTS, BOSS_TASK_EVENTS, IllegalTransitionError, NotFoundError, type Workflow } from '../domain/workflow.ts';
-import { MINKO_VERSION } from '../version.ts';
+import { MINKGO_VERSION } from '../version.ts';
 
 export interface AppDeps {
   readonly store: Store;
@@ -232,12 +232,12 @@ export function securedApp(port: number, sessions: Sessions): { app: Hono<Env>; 
           : c.json({ error: 'invalid_request', message: err.message }, 400);
     }
     if (err instanceof SyntaxError) return c.json({ error: 'invalid_json' }, 400);
-    console.error('[minko] 未处理异常：', err);
+    console.error('[minkgo] 未处理异常：', err);
     return c.json({ error: 'internal_error' }, 500);
   });
 
   // —— 无需鉴权 ——
-  app.get('/api/health', (c) => c.json({ ok: true, service: 'minko-daemon', version: MINKO_VERSION }));
+  app.get('/api/health', (c) => c.json({ ok: true, service: 'minkgo-daemon', version: MINKGO_VERSION }));
 
   app.get('/auth/login', (c) => {
     const sid = sessions.consumeLoginNonce(c.req.query('nonce') ?? '');
@@ -379,7 +379,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
       events: deps.store.listEntityEvents('task', task.id),
     });
   });
-  // 公司配置只读视图（花名册 / 项目），配置的唯一真相仍是 .minko/*.yaml
+  // 公司配置只读视图（花名册 / 项目），配置的唯一真相仍是 .minkgo/*.yaml
   app.get('/api/company', need('read'), (c) => {
     const snap = deps.config.snapshot;
     return c.json({
@@ -430,7 +430,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
     return c.json({ categories: PERSONA_CATEGORIES, presets: PERSONA_PRESETS, roles });
   });
 
-  // 老板直接招募新员工（原子写入 .minko/employees/<id>.yaml + 可选人设 <id>.md 并提交公司 Git）
+  // 老板直接招募新员工（原子写入 .minkgo/employees/<id>.yaml + 可选人设 <id>.md 并提交公司 Git）
   const DirectHireBody = z
     .object({
       employee_id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, '员工 ID 只允许小写字母、数字与连字符'),
@@ -462,9 +462,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
       ...(model ? { model } : {}),
       capability_tags: body.capability_tags,
     });
-    const files: Record<string, string> = { [`.minko/employees/${body.employee_id}.yaml`]: yaml };
+    const files: Record<string, string> = { [`.minkgo/employees/${body.employee_id}.yaml`]: yaml };
     const personaText = body.persona?.trim() ?? '';
-    if (personaText) files[`.minko/employees/${body.employee_id}.md`] = `${personaText}\n`;
+    if (personaText) files[`.minkgo/employees/${body.employee_id}.md`] = `${personaText}\n`;
     await writeCompanyFiles(deps.config.companyDir, files, `老板招募「${body.name}」（${body.role}）`);
     deps.config.reload();
     deps.store.appendEvent({ entityType: 'system', entityId: body.employee_id, type: 'config.reloaded', payload: { action: 'direct_hire', employeeId: body.employee_id } });
@@ -518,7 +518,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
       ...(nextArchived ? { archived: true } : {}),
     });
     const actionLabel = body.archived ? '归档员工' : '更新员工配置';
-    await writeCompanyFiles(deps.config.companyDir, { [`.minko/employees/${emp.id}.yaml`]: yaml }, `老板${actionLabel}「${nextName}」(${nextAdapter})`);
+    await writeCompanyFiles(deps.config.companyDir, { [`.minkgo/employees/${emp.id}.yaml`]: yaml }, `老板${actionLabel}「${nextName}」(${nextAdapter})`);
     deps.config.reload();
     deps.store.appendEvent({ entityType: 'system', entityId: emp.id, type: 'config.reloaded', payload: { action: 'patch_employee', employeeId: emp.id, archived: Boolean(nextArchived) } });
     return c.json({
@@ -625,7 +625,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
         adapterOnline: isMcp ? true : deps.orchestrator.usableAdapter(emp.adapter) !== null,
       },
       role: role ? { duty: role.duty, deliverable: role.deliverable, permissions: role.permissions } : null,
-      // 真实挂载的 Minko MCP 工具（与各 MCP 的注册逻辑同源）；任务轮次不挂 Minko MCP
+      // 真实挂载的 MinkGo MCP 工具（与各 MCP 的注册逻辑同源）；任务轮次不挂 MinkGo MCP
       mcpTools: isMcp
         ? {
             chat: EXTERNAL_MCP_TOOLS.map((t) => t.name),
@@ -680,7 +680,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
       tools: EXTERNAL_MCP_TOOLS,
       configSnippet: {
         mcpServers: {
-          minko: {
+          minkgo: {
             type: 'http',
             url: endpoint,
             headers: {
@@ -702,7 +702,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const auth = c.req.header('authorization');
     const bearer = auth?.startsWith('Bearer ') ? auth.slice(7) : null;
     if (!deps.sessions.verifyExternalMcpToken(bearer)) {
-      return c.json({ error: 'unauthorized', message: '缺少或无效的 Minko External MCP Bearer Token' }, 401);
+      return c.json({ error: 'unauthorized', message: '缺少或无效的 MinkGo External MCP Bearer Token' }, 401);
     }
     return await handleExternalClientMcp(
       { store: deps.store, workflow: deps.workflow, config: deps.config, orchestrator: deps.orchestrator, chief: deps.chief },

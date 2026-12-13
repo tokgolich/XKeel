@@ -15,7 +15,7 @@ import {
   type PlanEvent,
   type TaskEffect,
   type TaskEvent,
-} from '@minko/core';
+} from '@minkgo/core';
 
 import type { PlanRow, Store, TaskRow } from '../db/store.ts';
 

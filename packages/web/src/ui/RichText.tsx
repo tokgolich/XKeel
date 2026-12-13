@@ -72,7 +72,7 @@ function ExternalLink(props: { href: string; children: ReactNode }) {
         const h = host();
         if (!h) return;
         e.preventDefault();
-        void h.openExternal(props.href).catch((err: unknown) => console.error('[minko] 桌面壳没能打开链接：', hostError(err)));
+        void h.openExternal(props.href).catch((err: unknown) => console.error('[minkgo] 桌面壳没能打开链接：', hostError(err)));
       }}
     >
       {props.children}

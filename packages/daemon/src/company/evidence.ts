@@ -7,7 +7,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
-import type { TaskResult } from '@minko/core';
+import type { TaskResult } from '@minkgo/core';
 
 import { pathsOverlap } from '../runtime/path-conflict.ts';
 

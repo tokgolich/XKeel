@@ -7,13 +7,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 
-import type { AdapterCapabilities } from '@minko/core';
+import type { AdapterCapabilities } from '@minkgo/core';
 
 import type { DetectedTool } from '../src/adapters/registry.ts';
 import { startDaemon, type RunningDaemon } from '../src/index.ts';
 import { git } from './helpers.ts';
 
-const root = mkdtempSync(path.join(tmpdir(), 'minko-setup-'));
+const root = mkdtempSync(path.join(tmpdir(), 'minkgo-setup-'));
 const dataDir = path.join(root, 'data');
 const companyDir = path.join(root, 'company');
 const running: RunningDaemon[] = [];
@@ -71,14 +71,14 @@ describe('向导模式', () => {
     assert.equal(plans.status, 409);
     assert.equal(((await plans.json()) as any).error, 'setup_required');
 
-    const body = { name: '一人公司', mission: '把 Minko 做好用', chief: { adapter: 'claude', name: '小总' } };
+    const body = { name: '一人公司', mission: '把 MinkGo 做好用', chief: { adapter: 'claude', name: '小总' } };
     assert.equal((await post('/api/setup', body, null)).status, 403, '写操作必须同源');
     assert.equal((await post('/api/setup', { ...body, chief: { adapter: 'agy' } })).status, 400, '未登录的工具不能当总控');
     assert.equal((await post('/api/setup', { ...body, chief: { adapter: 'nomcp' } })).status, 400, '不支持 MCP 的工具不能当总控');
     const bad = await post('/api/setup', { ...body, dir: root });
     assert.equal(bad.status, 400, '公司目录不能包含运行态目录');
     assert.match(((await bad.json()) as any).message, /不能互相包含/);
-    assert.equal(existsSync(path.join(root, '.minko')), false);
+    assert.equal(existsSync(path.join(root, '.minkgo')), false);
 
     const ok = await post('/api/setup', body);
     assert.equal(ok.status, 201, await ok.clone().text());
@@ -94,15 +94,15 @@ describe('向导模式', () => {
 
     await d.close();
     running.pop();
-    const prevEnv = process.env.MINKO_COMPANY_DIR;
-    delete process.env.MINKO_COMPANY_DIR;
+    const prevEnv = process.env.MINKGO_COMPANY_DIR;
+    delete process.env.MINKGO_COMPANY_DIR;
     try {
       const d2 = await startDaemon({ dataDir, port: 0, watchConfig: false, tools });
       running.push(d2);
       assert.equal(d2.mode, 'running');
       assert.equal(d2.companyDir, companyDir);
     } finally {
-      if (prevEnv !== undefined) process.env.MINKO_COMPANY_DIR = prevEnv;
+      if (prevEnv !== undefined) process.env.MINKGO_COMPANY_DIR = prevEnv;
     }
   });
 

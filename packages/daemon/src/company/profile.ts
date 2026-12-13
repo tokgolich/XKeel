@@ -1,7 +1,7 @@
 /**
  * 员工人设与工作记忆（docs/20261203-员工人设与记忆设计.md）。
  *
- * - 人设：`<公司目录>/.minko/employees/<id>.md`；工作记忆：`<公司目录>/memory/<id>.md`；都进公司 Git
+ * - 人设：`<公司目录>/.minkgo/employees/<id>.md`；工作记忆：`<公司目录>/memory/<id>.md`；都进公司 Git
  * - 只有老板能写（控制台编辑、「记住」按钮，或亲手改文件）；员工 / 主管 / 总控没有任何写入途径
  * - 每轮现读、不缓存；超过上限的部分不注入并注明；文件不存在时 Prompt 与原来逐字节相同
  * - 写入只提交这一个文件（不顺带提交老板在公司目录里的其他改动）
@@ -9,7 +9,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { runGit } from '@minko/core';
+import { runGit } from '@minkgo/core';
 
 import { DAEMON_IDENTITY } from '../runtime/git-ops.ts';
 
@@ -35,7 +35,7 @@ export class ProfileError extends Error {
 /** 相对公司目录的路径（id 已受正则约束，不存在路径穿越） */
 export function profileRel(kind: ProfileKind, employeeId: string): string {
   if (!EMPLOYEE_ID.test(employeeId)) throw new ProfileError('invalid', `员工 id「${employeeId}」无效`);
-  return kind === 'persona' ? `.minko/employees/${employeeId}.md` : `memory/${employeeId}.md`;
+  return kind === 'persona' ? `.minkgo/employees/${employeeId}.md` : `memory/${employeeId}.md`;
 }
 
 export function readProfile(companyDir: string, kind: ProfileKind, employeeId: string): string {

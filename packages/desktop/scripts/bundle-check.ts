@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
  * 安装包资源验收（Phase 3c 独立安装包设计 §11、§12）：`npm run desktop:bundle-check`。
- * 不启动 GUI，只检查 prepare-bundle.ts 的产物，零 Token（MINKO_ADAPTERS=none，临时目录）：
+ * 不启动 GUI，只检查 prepare-bundle.ts 的产物，零 Token（MINKGO_ADAPTERS=none，临时目录）：
  *   1. 白名单：只有 node / daemon/{main,claude-hook}.mjs / web/ / THIRD_PARTY_LICENSES.txt，没有 sourcemap、凭据、node_modules
  *   2. 包内 Node：版本与 NODE_DIST 一致，Node.js Foundation 原签名完好
  *   3. 包内 Hook：凭据不可用时 fail closed（输出 deny）
  *   4. 宿主协议：用包内 Node + main.mjs 跑 packages/daemon/test/host-mode.test.ts 全套子进程测试
- *   5. 控制台：宿主模式 + MINKO_WEB_DIR 指向包内 web，登录后首页与静态资源可用
- * 设 MINKO_BUNDLE_DIR 可检查别处的资源目录（如 .app 里的 Contents/Resources/runtime）。
+ *   5. 控制台：宿主模式 + MINKGO_WEB_DIR 指向包内 web，登录后首页与静态资源可用
+ * 设 MINKGO_BUNDLE_DIR 可检查别处的资源目录（如 .app 里的 Contents/Resources/runtime）。
  */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { NODE_DIST, OUT } from './prepare-bundle.ts';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
-const DIR = process.env.MINKO_BUNDLE_DIR ? path.resolve(process.env.MINKO_BUNDLE_DIR) : OUT;
+const DIR = process.env.MINKGO_BUNDLE_DIR ? path.resolve(process.env.MINKGO_BUNDLE_DIR) : OUT;
 const NODE = path.join(DIR, 'node');
 const MAIN = path.join(DIR, 'daemon/main.mjs');
 const HOOK = path.join(DIR, 'daemon/claude-hook.mjs');
@@ -67,7 +67,7 @@ async function run(cmd: string, args: string[], opts: { env?: NodeJS.ProcessEnv;
 }
 
 async function checkHook(): Promise<void> {
-  const r = await run(NODE, [HOOK, 'http://127.0.0.1:9/hook', path.join(tmpdir(), 'minko-no-such-token')], {
+  const r = await run(NODE, [HOOK, 'http://127.0.0.1:9/hook', path.join(tmpdir(), 'minkgo-no-such-token')], {
     input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' } }),
   });
   const out = JSON.parse(r.stdout) as { hookSpecificOutput: { permissionDecision: string } };
@@ -77,7 +77,7 @@ async function checkHook(): Promise<void> {
 
 async function checkHostProtocol(): Promise<void> {
   const r = await run(process.execPath, ['--test', 'packages/daemon/test/host-mode.test.ts'], {
-    env: { ...process.env, MINKO_TEST_NODE: NODE, MINKO_TEST_DAEMON_ENTRY: MAIN },
+    env: { ...process.env, MINKGO_TEST_NODE: NODE, MINKGO_TEST_DAEMON_ENTRY: MAIN },
   });
   const pass = /^ℹ pass (\d+)/m.exec(r.stdout)?.[1];
   const fail = /^ℹ fail (\d+)/m.exec(r.stdout)?.[1];
@@ -87,19 +87,19 @@ async function checkHostProtocol(): Promise<void> {
 }
 
 async function checkConsole(): Promise<void> {
-  const root = mkdtempSync(path.join(tmpdir(), 'minko-bundle-'));
+  const root = mkdtempSync(path.join(tmpdir(), 'minkgo-bundle-'));
   const child = spawn(NODE, [MAIN], {
     cwd: root,
     env: {
       PATH: '/usr/bin:/bin',
       HOME: root,
-      MINKO_HOST: 'desktop',
-      MINKO_PORT: '0',
-      MINKO_DATA_DIR: path.join(root, 'data'),
-      MINKO_COMPANY_DIR: path.join(root, 'company'),
-      MINKO_ADAPTERS: 'none',
-      MINKO_RAW_LOG: 'off',
-      MINKO_WEB_DIR: WEB,
+      MINKGO_HOST: 'desktop',
+      MINKGO_PORT: '0',
+      MINKGO_DATA_DIR: path.join(root, 'data'),
+      MINKGO_COMPANY_DIR: path.join(root, 'company'),
+      MINKGO_ADAPTERS: 'none',
+      MINKGO_RAW_LOG: 'off',
+      MINKGO_WEB_DIR: WEB,
     },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -109,13 +109,13 @@ async function checkConsole(): Promise<void> {
   try {
     const deadline = Date.now() + 30_000;
     let line: string | undefined;
-    while (!(line = out.split('\n').find((l) => l.startsWith('MINKO_READY '))) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    while (!(line = out.split('\n').find((l) => l.startsWith('MINKGO_READY '))) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
     assert.ok(line, `包内 Daemon 30 秒内没有就绪：\n${out.replace(/nonce=[A-Za-z0-9_-]+/g, 'nonce=<略>')}`);
-    const ready = JSON.parse(line.slice('MINKO_READY '.length)) as { port: number; loginUrl: string; version: string };
-    assert.ok(!out.includes('Web 控制台尚未构建') && !out.includes('MINKO_WEB_DIR 指向的目录里没有'), '应找到包内 Web 控制台');
+    const ready = JSON.parse(line.slice('MINKGO_READY '.length)) as { port: number; loginUrl: string; version: string };
+    assert.ok(!out.includes('Web 控制台尚未构建') && !out.includes('MINKGO_WEB_DIR 指向的目录里没有'), '应找到包内 Web 控制台');
     const login = await fetch(ready.loginUrl, { redirect: 'manual' });
     const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
-    assert.match(cookie, /^minko_sid=/);
+    assert.match(cookie, /^minkgo_sid=/);
     const base = `http://127.0.0.1:${ready.port}`;
     const html = await (await fetch(`${base}/`, { headers: { cookie } })).text();
     const asset = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];

@@ -1,8 +1,8 @@
 /**
  * 安装包真实验收（Phase 3c 独立安装包设计 §12 第 4 条，3c-1c）：**会消耗真实额度（预估 $0.1–0.3），默认跳过**。
  *
- *   MINKO_LIVE_BUNDLE=1 node --test packages/daemon/test/live-bundle.test.ts
- *   （=1 时用 packages/desktop/src-tauri/target/release/bundle/macos/Minko.app 的运行时；也可以直接给 runtime 目录）
+ *   MINKGO_LIVE_BUNDLE=1 node --test packages/daemon/test/live-bundle.test.ts
+ *   （=1 时用 packages/desktop/src-tauri/target/release/bundle/macos/MinkGo.app 的运行时；也可以直接给 runtime 目录）
  *
  * 用**安装包里的 Node + 打包后的 main.mjs** 以宿主模式拉起 Daemon（与桌面壳完全相同的进程形态），在临时公司里给真实 Claude 员工直派一个任务：
  * 先建目录，再用 `rm -rf` 删掉。递归删除是 ASK_BOSS，只能经包内 claude-hook.mjs → Daemon 审批桥拦下来：
@@ -20,9 +20,9 @@ import { fileURLToPath } from 'node:url';
 import { createCompany, writeCompanyFiles } from '../src/config/company-repo.ts';
 import { makeRepo } from './helpers.ts';
 
-const FLAG = process.env.MINKO_LIVE_BUNDLE ?? '';
+const FLAG = process.env.MINKGO_LIVE_BUNDLE ?? '';
 const RUNTIME = FLAG === '1'
-  ? fileURLToPath(new URL('../../desktop/src-tauri/target/release/bundle/macos/Minko.app/Contents/Resources/runtime', import.meta.url))
+  ? fileURLToPath(new URL('../../desktop/src-tauri/target/release/bundle/macos/MinkGo.app/Contents/Resources/runtime', import.meta.url))
   : FLAG && path.resolve(FLAG);
 
 const roots: string[] = [];
@@ -38,10 +38,10 @@ after(async () => {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-describe('安装包真实验收（MINKO_LIVE_BUNDLE）', () => {
-  it('包内 Node + main.mjs 拉起 Daemon → Claude 员工的 rm -rf 经包内 Hook 停在待审批 → 批准后执行并交付', { skip: !FLAG && '未设置 MINKO_LIVE_BUNDLE', timeout: 15 * 60_000 }, async () => {
+describe('安装包真实验收（MINKGO_LIVE_BUNDLE）', () => {
+  it('包内 Node + main.mjs 拉起 Daemon → Claude 员工的 rm -rf 经包内 Hook 停在待审批 → 批准后执行并交付', { skip: !FLAG && '未设置 MINKGO_LIVE_BUNDLE', timeout: 15 * 60_000 }, async () => {
     assert.ok(RUNTIME && existsSync(path.join(RUNTIME, 'daemon/main.mjs')), `没有安装包运行时：${RUNTIME}（先 npm run desktop:build）`);
-    const root = mkdtempSync(path.join(tmpdir(), 'minko-live-bundle-'));
+    const root = mkdtempSync(path.join(tmpdir(), 'minkgo-live-bundle-'));
     roots.push(root);
     const repo = makeRepo(path.join(root, 'repo'));
     const companyDir = path.join(root, 'company');
@@ -49,8 +49,8 @@ describe('安装包真实验收（MINKO_LIVE_BUNDLE）', () => {
     await writeCompanyFiles(
       companyDir,
       {
-        '.minko/employees/dev.yaml': 'id: dev\nname: 开发小王\nrole: developer\nadapter: claude\n',
-        '.minko/projects/demo.yaml': `id: demo\nname: 演示\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
+        '.minkgo/employees/dev.yaml': 'id: dev\nname: 开发小王\nrole: developer\nadapter: claude\n',
+        '.minkgo/projects/demo.yaml': `id: demo\nname: 演示\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
       },
       '准备',
     );
@@ -64,12 +64,12 @@ describe('安装包真实验收（MINKO_LIVE_BUNDLE）', () => {
       cwd: root,
       env: {
         ...inherit,
-        MINKO_HOST: 'desktop',
-        MINKO_PORT: '0',
-        MINKO_DATA_DIR: path.join(root, 'data'),
-        MINKO_COMPANY_DIR: companyDir,
-        MINKO_ADAPTERS: 'claude',
-        MINKO_WEB_DIR: path.join(RUNTIME, 'web'),
+        MINKGO_HOST: 'desktop',
+        MINKGO_PORT: '0',
+        MINKGO_DATA_DIR: path.join(root, 'data'),
+        MINKGO_COMPANY_DIR: companyDir,
+        MINKGO_ADAPTERS: 'claude',
+        MINKGO_WEB_DIR: path.join(RUNTIME, 'web'),
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -79,11 +79,11 @@ describe('安装包真实验收（MINKO_LIVE_BUNDLE）', () => {
     child.stderr.on('data', (b: Buffer) => (err += b.toString()));
     const redact = (s: string) => s.replace(/nonce=[A-Za-z0-9_-]+/g, 'nonce=<略>');
     let line: string | undefined;
-    for (let i = 0; i < 600 && !(line = out.split('\n').find((l) => l.startsWith('MINKO_READY '))); i++) await sleep(100);
+    for (let i = 0; i < 600 && !(line = out.split('\n').find((l) => l.startsWith('MINKGO_READY '))); i++) await sleep(100);
     assert.ok(line, `包内 Daemon 没有就绪：\n${redact(out)}\n${err}`);
     assert.match(out, /claude：可用/, `claude 应可用（包内 Hook 找得到）：\n${redact(out)}`);
     assert.match(out, /Agent 进程运行在 OS 沙箱中/);
-    const ready = JSON.parse(line.slice('MINKO_READY '.length)) as { port: number; loginUrl: string };
+    const ready = JSON.parse(line.slice('MINKGO_READY '.length)) as { port: number; loginUrl: string };
     const base = `http://127.0.0.1:${ready.port}`;
     const cookie = ((await fetch(ready.loginUrl, { redirect: 'manual' })).headers.get('set-cookie') ?? '').split(';')[0] ?? '';
     const api = async (p: string, body?: unknown): Promise<any> => {

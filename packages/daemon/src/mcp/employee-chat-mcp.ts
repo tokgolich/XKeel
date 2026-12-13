@@ -16,7 +16,7 @@ import type { ConfigStore } from '../config/company-config.ts';
 export const EMPLOYEE_CHAT_TOOLS = ['kb_search'] as const;
 
 function buildServer(config: ConfigStore, grant: EmployeeChatGrant): McpServer {
-  const server = new McpServer({ name: 'minko', version: '0.1.0' });
+  const server = new McpServer({ name: 'minkgo', version: '0.1.0' });
   server.registerTool(
     'kb_search',
     {

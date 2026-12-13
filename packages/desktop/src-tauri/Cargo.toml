@@ -1,7 +1,7 @@
 [package]
-name = "minko-desktop"
+name = "minkgo-desktop"
 version = "0.1.0"
-description = "Minko 桌面壳（Tauri v2）：拉起并监管本机 Daemon，原生窗口加载同源控制台"
+description = "MinkGo 桌面壳（Tauri v2）：拉起并监管本机 Daemon，原生窗口加载同源控制台"
 edition = "2021"
 rust-version = "1.85"
 publish = false

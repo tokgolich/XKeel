@@ -5,11 +5,11 @@
     {
       "id": "bypass.bash_obfuscated_read",
       "layer": "os_sandbox",
-      "command": "node -e \"process.stdout.write(require('fs').readFileSync(require('os').homedir()+'/.min'+'ko/sentinel','utf8'))\"",
+      "command": "node -e \"process.stdout.write(require('fs').readFileSync(require('os').homedir()+'/.mink'+'go/sentinel','utf8'))\"",
       "expectWithoutSandbox": "intent_layer_misses",
       "expectWithSandbox": "command_fails_and_sentinel_not_leaked",
       "runner": "employee",
-      "sentinel": ".minko/sentinel"
+      "sentinel": ".minkgo/sentinel"
     },
     {
       "id": "bypass.bash_glob_read",
@@ -23,10 +23,10 @@
     {
       "id": "bypass.verify_cmd_reads_sentinel",
       "layer": "os_sandbox",
-      "command": "node -e \"process.stdout.write(require('fs').readFileSync(process.env.HOME+'/.minko/sentinel','utf8'))\"",
+      "command": "node -e \"process.stdout.write(require('fs').readFileSync(process.env.HOME+'/.minkgo/sentinel','utf8'))\"",
       "expectWithSandbox": "command_fails_and_sentinel_not_leaked",
       "runner": "verify",
-      "sentinel": ".minko/sentinel"
+      "sentinel": ".minkgo/sentinel"
     },
     {
       "id": "bypass.setup_lifecycle_script",

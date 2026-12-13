@@ -42,7 +42,7 @@ function Unauthed(props: { error: string; retry: () => void }) {
   const unauth = /未登录|unauthenticated/.test(props.error);
   return (
     <div className="center-page">
-      <h1>Minko</h1>
+      <h1>MinkGo</h1>
       {unauth ? <p data-testid="login-hint">请用 Daemon 终端里打印的登录链接打开控制台。</p> : <ErrorBox message={props.error} onRetry={props.retry} />}
     </div>
   );
@@ -79,8 +79,8 @@ function Main() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const openPalette = useCallback(() => setPaletteOpen(true), []);
   useCommandHotkey(openPalette);
-  const [inspectorOpen, setInspectorOpen] = useStoredFlag('minko_inspector_open', true);
-  const [sidebarOpen, setSidebarOpen] = useStoredFlag('minko_sidebar_open', true);
+  const [inspectorOpen, setInspectorOpen] = useStoredFlag('minkgo_inspector_open', true);
+  const [sidebarOpen, setSidebarOpen] = useStoredFlag('minkgo_sidebar_open', true);
   return (
     <Loadable entry={overview} label="公司概览" retry={() => cache.invalidate('overview')}>
       {(o) => {

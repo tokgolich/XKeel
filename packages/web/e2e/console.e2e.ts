@@ -18,12 +18,12 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { chromium, type Browser, type Page } from '@playwright/test';
-import { StubAdapter, type AdapterCapabilities, type AgentEvent, type StubScript, type StubStep, type TurnSpec } from '@minko/core';
+import { StubAdapter, type AdapterCapabilities, type AgentEvent, type StubScript, type StubStep, type TurnSpec } from '@minkgo/core';
 
 import { startDaemon, type RunningDaemon } from '../../daemon/src/index.ts';
 
 const WEB_DIST = fileURLToPath(new URL('../dist', import.meta.url));
-const root = mkdtempSync(path.join(tmpdir(), 'minko-web-e2e-'));
+const root = mkdtempSync(path.join(tmpdir(), 'minkgo-web-e2e-'));
 const companyDir = path.join(root, 'company');
 let d: RunningDaemon;
 let browser: Browser;
@@ -42,7 +42,7 @@ after(async () => {
 
 async function mcp<T>(spec: TurnSpec, fn: (c: Client) => Promise<T>): Promise<T> {
   const server = spec.mcpServers?.[0];
-  assert.ok(server, '轮次必须挂载 minko MCP');
+  assert.ok(server, '轮次必须挂载 minkgo MCP');
   const client = new Client({ name: 'stub', version: '0.0.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: { authorization: `Bearer ${server.bearer}` } } }));
   try {
@@ -149,10 +149,10 @@ async function visible(text: string | RegExp, timeout = 15_000): Promise<void> {
   await page.getByText(text).first().waitFor({ state: 'visible', timeout });
 }
 
-/** 失败时把页面文本与截图留到 MINKO_E2E_ARTIFACTS（默认系统临时目录）便于排查 */
+/** 失败时把页面文本与截图留到 MINKGO_E2E_ARTIFACTS（默认系统临时目录）便于排查 */
 async function dumpOnFailure(e: unknown): Promise<never> {
   if (page) {
-    const dir = process.env.MINKO_E2E_ARTIFACTS ?? path.join(tmpdir(), 'minko-e2e-artifacts');
+    const dir = process.env.MINKGO_E2E_ARTIFACTS ?? path.join(tmpdir(), 'minkgo-e2e-artifacts');
     await page.screenshot({ path: path.join(dir, 'failure.png'), fullPage: true }).catch(() => undefined);
     const text = await page.locator('body').innerText().catch(() => '');
     console.error(`[e2e] 失败时页面 ${page.url()}：\n${text.slice(0, 3000)}\n[e2e] 浏览器错误：\n${consoleErrors.join('\n').slice(0, 3000)}\n[e2e] 截图：${path.join(dir, 'failure.png')}`);
@@ -223,7 +223,7 @@ async function run(): Promise<void> {
     const hire = page.locator('[data-testid="inbox-proposal"][data-proposal-kind="hire"]');
     await hire.getByRole('button', { name: '批准' }).click();
     await hire.waitFor({ state: 'detached' });
-    assert.ok(existsSync(path.join(companyDir, '.minko', 'employees', 'dev.yaml')), '批准招聘后写入员工配置');
+    assert.ok(existsSync(path.join(companyDir, '.minkgo', 'employees', 'dev.yaml')), '批准招聘后写入员工配置');
     const project = page.locator('[data-testid="inbox-proposal"][data-proposal-kind="project"]');
     await project.getByRole('button', { name: '批准' }).click();
 

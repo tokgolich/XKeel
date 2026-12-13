@@ -9,7 +9,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-export const SESSION_COOKIE = 'minko_sid';
+export const SESSION_COOKIE = 'minkgo_sid';
 
 const LOGIN_TTL_MS = 10 * 60_000;
 const SESSION_TTL_MS = 12 * 60 * 60_000;

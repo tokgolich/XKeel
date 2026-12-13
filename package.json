@@ -1,9 +1,9 @@
 {
-  "name": "minko",
+  "name": "minkgo",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Minko — 个人“一人 AI 公司”本地总控台",
+  "description": "MinkGo — 个人“一人 AI 公司”本地总控台",
   "engines": {
     "node": ">=26"
   },
@@ -16,8 +16,8 @@
     "test": "node --test \"packages/*/test/**/*.test.ts\"",
     "check": "npm run typecheck && npm run test",
     "daemon": "node packages/daemon/src/main.ts",
-    "build": "npm run build -w @minko/web",
-    "e2e": "npm run e2e -w @minko/web",
+    "build": "npm run build -w @minkgo/web",
+    "e2e": "npm run e2e -w @minkgo/web",
     "desktop:check": "sh packages/desktop/cargo.sh check",
     "desktop:dev": "sh packages/desktop/cargo.sh dev",
     "desktop:build": "sh packages/desktop/cargo.sh build",

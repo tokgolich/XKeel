@@ -17,10 +17,10 @@ after(() => {
   for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
 function fixture() {
-  const root = mkdtempSync(path.join(tmpdir(), 'minko-cfg-'));
+  const root = mkdtempSync(path.join(tmpdir(), 'minkgo-cfg-'));
   roots.push(root);
   const f = makeCompany(root);
-  return { ...f, cfg: path.join(f.companyDir, '.minko') };
+  return { ...f, cfg: path.join(f.companyDir, '.minkgo') };
 }
 
 describe('公司配置加载', () => {
@@ -101,7 +101,7 @@ describe('并发槽（RFC §4.4）', () => {
 
 describe('公司模型（公司模型修订 §2、§3、§5）', () => {
   const fresh = () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'minko-co-'));
+    const root = mkdtempSync(path.join(tmpdir(), 'minkgo-co-'));
     roots.push(root);
     return path.join(root, 'company');
   };
@@ -113,7 +113,7 @@ describe('公司模型（公司模型修订 §2、§3、§5）', () => {
     assert.deepEqual([...snap.roles.keys()].sort(), ['chief', 'developer', 'researcher', 'reviewer', 'writer']);
     assert.match(snap.charter, /不许编造/);
     assert.deepEqual([...permissionsOf(snap, 'chief')].sort(), ['ask_boss', 'boss_chat', 'manage_plan', 'propose_hire', 'propose_project']);
-    assert.equal(git(dir, 'log', '--format=%an %s'), 'Minko Daemon 创建公司「一人公司」');
+    assert.equal(git(dir, 'log', '--format=%an %s'), 'MinkGo Daemon 创建公司「一人公司」');
     assert.match(readFileSync(path.join(dir, '.gitignore'), 'utf8'), /workspaces\//);
     await assert.rejects(createCompany({ dir, name: 'x', mission: 'y', chief: { name: 'z', adapter: 'claude' } }), /已经是一家公司/);
   });
@@ -121,16 +121,16 @@ describe('公司模型（公司模型修订 §2、§3、§5）', () => {
   it('写配置：整体校验通过才落盘并自动提交；不通过则文件与提交都不变', async () => {
     const dir = fresh();
     await createCompany({ dir, name: '公司', mission: '使命', chief: { name: '总控', adapter: 'claude' } });
-    const snap = await writeCompanyFiles(dir, { '.minko/employees/dev1.yaml': 'id: dev1\nname: 开发一号\nrole: developer\nadapter: claude\n' }, '招聘 dev1');
+    const snap = await writeCompanyFiles(dir, { '.minkgo/employees/dev1.yaml': 'id: dev1\nname: 开发一号\nrole: developer\nadapter: claude\n' }, '招聘 dev1');
     assert.equal(snap.employees.get('dev1')?.role, 'developer');
     assert.deepEqual([...permissionsOf(snap, 'dev1')], []);
     assert.equal(git(dir, 'log', '-1', '--format=%s'), '招聘 dev1');
 
     const head = git(dir, 'rev-parse', 'HEAD');
-    await assert.rejects(writeCompanyFiles(dir, { '.minko/employees/bad.yaml': 'id: bad\nname: x\nrole: 不存在的岗位\nadapter: claude\n' }, 'x'), /岗位「不存在的岗位」不在 roles/);
-    await assert.rejects(writeCompanyFiles(dir, { '.minko/employees/chief2.yaml': 'id: chief2\nname: 二号\nrole: chief\nadapter: claude\n' }, 'x'), /boss_chat 权限的员工只能有一位/);
+    await assert.rejects(writeCompanyFiles(dir, { '.minkgo/employees/bad.yaml': 'id: bad\nname: x\nrole: 不存在的岗位\nadapter: claude\n' }, 'x'), /岗位「不存在的岗位」不在 roles/);
+    await assert.rejects(writeCompanyFiles(dir, { '.minkgo/employees/chief2.yaml': 'id: chief2\nname: 二号\nrole: chief\nadapter: claude\n' }, 'x'), /boss_chat 权限的员工只能有一位/);
     await assert.rejects(writeCompanyFiles(dir, { '../escape.yaml': 'x' }, 'x'), /非法路径/);
-    assert.equal(existsSync(path.join(dir, '.minko', 'employees', 'bad.yaml')), false);
+    assert.equal(existsSync(path.join(dir, '.minkgo', 'employees', 'bad.yaml')), false);
     assert.equal(git(dir, 'rev-parse', 'HEAD'), head);
   });
 
@@ -139,12 +139,12 @@ describe('公司模型（公司模型修订 §2、§3、§5）', () => {
     await createCompany({ dir, name: '公司', mission: '使命', chief: { name: '总控', adapter: 'claude' } });
     const ws = await createManagedWorkspace(dir, 'research', '竞品调研', '调研同类产品');
     assert.equal(git(ws, 'log', '--format=%s'), '创建工作区「竞品调研」');
-    const snap = await writeCompanyFiles(dir, { '.minko/projects/research.yaml': `id: research\nname: 竞品调研\nrepo: ${JSON.stringify(ws)}\nkind: managed\n` }, '立项');
+    const snap = await writeCompanyFiles(dir, { '.minkgo/projects/research.yaml': `id: research\nname: 竞品调研\nrepo: ${JSON.stringify(ws)}\nkind: managed\n` }, '立项');
     assert.equal(snap.projects.get('research')?.manager, 'chief');
     assert.equal(git(dir, 'status', '--porcelain'), '', 'workspaces/ 被公司仓库忽略');
-    await writeCompanyFiles(dir, { '.minko/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: claude\n' }, '招聘');
+    await writeCompanyFiles(dir, { '.minkgo/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: claude\n' }, '招聘');
     await assert.rejects(
-      writeCompanyFiles(dir, { '.minko/projects/research.yaml': `id: research\nname: x\nrepo: ${JSON.stringify(ws)}\nmanager: dev\n` }, 'x'),
+      writeCompanyFiles(dir, { '.minkgo/projects/research.yaml': `id: research\nname: x\nrepo: ${JSON.stringify(ws)}\nmanager: dev\n` }, 'x'),
       /没有 manage_plan 权限/,
     );
   });

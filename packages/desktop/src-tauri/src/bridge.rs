@@ -43,7 +43,7 @@ pub fn check_worktree(path: &Path, data_dir: &Path) -> Result<PathBuf, String> {
         .canonicalize()
         .map_err(|_| "工作区目录已不存在（任务可能已清理）".to_string())?;
     if p == root || !p.starts_with(&root) {
-        return Err("工作区不在 Minko 的 worktrees 目录下，已拒绝".into());
+        return Err("工作区不在 MinkGo 的 worktrees 目录下，已拒绝".into());
     }
     if !p.is_dir() {
         return Err("工作区不是目录".into());
@@ -121,7 +121,7 @@ mod tests {
 
     #[test]
     fn worktree_must_stay_inside_root() {
-        let base = std::env::temp_dir().join(format!("minko-bridge-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("minkgo-bridge-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let data = base.join("data");
         let wt = data.join("worktrees/plan1/task1");

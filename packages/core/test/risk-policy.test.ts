@@ -12,12 +12,12 @@ import { RiskPolicyEngine, type RiskContext, type ToolCall } from '../src/risk/r
 
 const SECURITY_DIR = path.resolve(import.meta.dirname, '../../../samples/fsm-golden/security');
 
-const root = mkdtempSync(path.join(tmpdir(), 'minko-risk-'));
+const root = mkdtempSync(path.join(tmpdir(), 'minkgo-risk-'));
 const HOME = path.join(root, 'home');
 const CO = path.join(root, 'company');
 const WT = path.join(root, 'worktrees', 'task-1');
-mkdirSync(path.join(HOME, '.minko'), { recursive: true });
-mkdirSync(path.join(CO, '.minko', 'projects'), { recursive: true });
+mkdirSync(path.join(HOME, '.minkgo'), { recursive: true });
+mkdirSync(path.join(CO, '.minkgo', 'projects'), { recursive: true });
 mkdirSync(path.join(WT, 'src'), { recursive: true });
 mkdirSync(path.join(root, 'outside'), { recursive: true });
 // 符号链接逃逸：Worktree 内的 link-out 指向外部目录
@@ -67,11 +67,11 @@ describe('RiskPolicyEngine 三档规则（RFC §6.3）', () => {
   });
 });
 
-describe('默认运行态目录：Worktree 位于 ~/.minko/worktrees/ 下', () => {
+describe('默认运行态目录：Worktree 位于 ~/.minkgo/worktrees/ 下', () => {
   const g = JSON.parse(readFileSync(path.join(SECURITY_DIR, 'risk-policy-default-datadir.json'), 'utf8')) as RiskGolden;
-  const wt = path.join(HOME, '.minko', 'worktrees', 'task-1');
+  const wt = path.join(HOME, '.minkgo', 'worktrees', 'task-1');
   mkdirSync(path.join(wt, 'src'), { recursive: true });
-  mkdirSync(path.join(HOME, '.minko', 'worktrees', 'task-2', 'src'), { recursive: true });
+  mkdirSync(path.join(HOME, '.minkgo', 'worktrees', 'task-2', 'src'), { recursive: true });
   const c2: RiskContext = { worktreeRoot: wt, homeDir: HOME, companyDir: CO, auditedSensitiveFiles: g.context.auditedSensitiveFiles };
   const fill2 = (s: string): string => s.replaceAll('{WT}', wt).replaceAll('{HOME}', HOME).replaceAll('{CO}', CO);
   for (const c of g.cases) {

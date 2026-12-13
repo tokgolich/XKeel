@@ -1,6 +1,6 @@
 /**
  * 定时自动化调度器（docs/20261203-定时自动化设计.md §4~§7）。
- * - 定义来自公司配置 `.minko/automations/*.yaml`（进 Git）；运行记录与运行态（熔断、已检查到的时间点）在 SQLite（迁移 v7）
+ * - 定义来自公司配置 `.minkgo/automations/*.yaml`（进 Git）；运行记录与运行态（熔断、已检查到的时间点）在 SQLite（迁移 v7）
  * - 一个 setTimeout 指向最近的到期时间，但最长 60 秒醒一次再重算（抗休眠、改系统时间、配置热加载）
  * - 幂等：automation_runs 的 (automation_id, scheduled_for) 唯一
  * - 动作只有「直派给一名员工」：复用 Orchestrator.directDispatch，reviewer=boss，产出照常进收件箱
@@ -8,7 +8,7 @@
  */
 import { randomUUID } from 'node:crypto';
 
-import type { TaskState } from '@minko/core';
+import type { TaskState } from '@minkgo/core';
 
 import { AutomationSchema, scheduleOf, toAutomationYaml, validateAutomation, type AutomationConfig, type AutomationEntry, type ConfigStore } from '../config/company-config.ts';
 import { writeCompanyFiles } from '../config/company-repo.ts';
@@ -115,7 +115,7 @@ export class AutomationScheduler {
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.tick()
-        .catch((e: unknown) => console.error('[minko] 定时自动化检查失败：', e))
+        .catch((e: unknown) => console.error('[minkgo] 定时自动化检查失败：', e))
         .finally(() => this.schedule(this.sleepMs()));
     }, delayMs);
     this.timer.unref();
@@ -399,11 +399,11 @@ export class AutomationScheduler {
 
   private async write(id: string, yaml: string | null, message: string): Promise<void> {
     try {
-      await writeCompanyFiles(this.config.companyDir, { [`.minko/automations/${id}.yaml`]: yaml }, message);
+      await writeCompanyFiles(this.config.companyDir, { [`.minkgo/automations/${id}.yaml`]: yaml }, message);
     } catch (e) {
       throw new CommandInvalidError(e instanceof Error ? e.message : String(e));
     }
-    if (!this.config.reload()) throw new CommandInvalidError('配置写入后重载失败，请检查 .minko/');
+    if (!this.config.reload()) throw new CommandInvalidError('配置写入后重载失败，请检查 .minkgo/');
   }
 }
 

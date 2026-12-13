@@ -206,7 +206,7 @@ export const MIGRATIONS: readonly Migration[] = [
   {
     version: 7,
     name: 'automations',
-    // 定时自动化（docs/20261203-定时自动化设计.md §6）：定义在公司配置 .minko/automations/*.yaml，这里只存运行记录与运行态。
+    // 定时自动化（docs/20261203-定时自动化设计.md §6）：定义在公司配置 .minkgo/automations/*.yaml，这里只存运行记录与运行态。
     // (automation_id, scheduled_for) 唯一：重启、重复唤醒都不会让同一触发点跑两次。
     // tasks.wall_clock_ms：按任务覆盖单轮墙钟（自动化的 timeoutMinutes）；NULL 表示用全局默认。
     sql: `
@@ -253,13 +253,13 @@ export interface MigrationBackup {
   readonly now?: () => Date;
 }
 
-export const BACKUP_FILE = /^minko-v(\d+)-(\d{8}T\d{6}\d{3}Z)\.db$/;
+export const BACKUP_FILE = /^minkgo-v(\d+)-(\d{8}T\d{6}\d{3}Z)\.db$/;
 
 /** 用 VACUUM INTO 写一份一致的快照（WAL 模式下也安全），权限 0600；再按时间只保留最近 keep 份 */
 function backupBeforeMigrate(db: DatabaseSync, from: number, opts: MigrationBackup): string {
   mkdirSync(opts.dir, { recursive: true, mode: 0o700 });
   const stamp = (opts.now?.() ?? new Date()).toISOString().replace(/[-:.]/g, '');
-  const file = path.join(opts.dir, `minko-v${from}-${stamp}.db`);
+  const file = path.join(opts.dir, `minkgo-v${from}-${stamp}.db`);
   db.exec(`VACUUM INTO '${file.replaceAll("'", "''")}'`);
   chmodSync(file, 0o600);
   const keep = Math.max(1, opts.keep ?? 3);
@@ -276,7 +276,7 @@ export function migrate(db: DatabaseSync, migrations: readonly Migration[] = MIG
   const current = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
   const known = migrations.map((m) => m.version);
   if (current > Math.max(0, ...known)) {
-    throw new Error(`数据库版本 ${current} 高于程序已知的最新迁移 ${Math.max(...known)}：请升级 Minko，切勿降级运行`);
+    throw new Error(`数据库版本 ${current} 高于程序已知的最新迁移 ${Math.max(...known)}：请升级 MinkGo，切勿降级运行`);
   }
   // 全新库（current = 0）没有可丢的数据，不备份；备份失败则中止，绝不带着风险迁移
   if (backup && current > 0 && migrations.some((m) => m.version > current)) {

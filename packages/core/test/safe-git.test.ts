@@ -13,7 +13,7 @@ import { after, before, describe, it } from 'node:test';
 
 import { PUSH_DISABLED_URL, disablePushForWorktree, isWorktreeClean, runGit, sanitizedEnv } from '../src/git/safe-git.ts';
 
-const ID = { GIT_AUTHOR_NAME: 'minko-test', GIT_AUTHOR_EMAIL: 'test@minko.invalid', GIT_COMMITTER_NAME: 'minko-test', GIT_COMMITTER_EMAIL: 'test@minko.invalid' };
+const ID = { GIT_AUTHOR_NAME: 'minkgo-test', GIT_AUTHOR_EMAIL: 'test@minkgo.invalid', GIT_COMMITTER_NAME: 'minkgo-test', GIT_COMMITTER_EMAIL: 'test@minkgo.invalid' };
 
 /** 测试夹具自身用的普通 git（模拟“用户/员工”的操作，会正常执行钩子） */
 function plainGit(cwd: string, ...args: string[]): string {
@@ -26,7 +26,7 @@ let wt: string;
 let sentinel: string;
 
 before(() => {
-  root = mkdtempSync(path.join(tmpdir(), 'minko-git-'));
+  root = mkdtempSync(path.join(tmpdir(), 'minkgo-git-'));
   main = path.join(root, 'main');
   wt = path.join(root, 'wt-task');
   sentinel = path.join(root, 'HOOK_EXECUTED');
@@ -38,7 +38,7 @@ before(() => {
   plainGit(main, 'remote', 'add', 'origin', 'https://example.invalid/repo.git');
   // 仓库采用 husky 式配置：钩子目录指向工作树内的 .husky
   plainGit(main, 'config', 'core.hooksPath', '.husky');
-  plainGit(main, 'worktree', 'add', '-q', wt, '-b', 'minko/task-1');
+  plainGit(main, 'worktree', 'add', '-q', wt, '-b', 'minkgo/task-1');
 });
 
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -57,14 +57,14 @@ describe('safe-git（RFC §6.2-2 / §6.2-5）', () => {
     // 对照组：普通 git 合并会执行钩子（证明夹具有效）
     const control = path.join(root, 'control');
     plainGit(main, 'worktree', 'add', '-q', control, '-b', 'control', 'main');
-    plainGit(control, 'merge', '-q', '--no-ff', '--no-edit', 'minko/task-1');
+    plainGit(control, 'merge', '-q', '--no-ff', '--no-edit', 'minkgo/task-1');
     assert.ok(existsSync(sentinel), '对照组：普通 git merge 应触发钩子');
     rmSync(sentinel);
 
     // Daemon 走 runGit 合并到集成分支：钩子不得执行
     const integration = path.join(root, 'integration');
-    plainGit(main, 'worktree', 'add', '-q', integration, '-b', 'minko/plan-1', 'main');
-    await runGit(['merge', '-q', '--no-ff', '--no-edit', 'minko/task-1'], { cwd: integration, extraEnv: ID });
+    plainGit(main, 'worktree', 'add', '-q', integration, '-b', 'minkgo/plan-1', 'main');
+    await runGit(['merge', '-q', '--no-ff', '--no-edit', 'minkgo/task-1'], { cwd: integration, extraEnv: ID });
     assert.ok(existsSync(path.join(integration, 'feature.txt')), '合并成功');
     assert.ok(!existsSync(sentinel), 'Daemon 合并时执行了员工钩子！');
   });
@@ -83,7 +83,7 @@ describe('safe-git（RFC §6.2-2 / §6.2-5）', () => {
   });
 
   it('env 白名单不继承宿主敏感变量', () => {
-    const env = sanitizedEnv({ PATH: '/usr/bin', HOME: '/h', GITHUB_TOKEN: 'x', AWS_SECRET_ACCESS_KEY: 'y', MINKO_SESSION: 'z' });
+    const env = sanitizedEnv({ PATH: '/usr/bin', HOME: '/h', GITHUB_TOKEN: 'x', AWS_SECRET_ACCESS_KEY: 'y', MINKGO_SESSION: 'z' });
     assert.deepEqual(Object.keys(env).sort(), ['HOME', 'PATH']);
   });
 });

@@ -2,11 +2,11 @@
  * Agent 工具进程的 OS 级沙箱（RFC §6.4 延伸到员工 / 主管进程本身，2026-12-02 第 3 批补充）。
  *
  * 与 verify_cmd 沙箱的差异（均经实测，见摸底报告 §6.5）：
- * - 读：仍禁读 ~/.minko、~/.ssh、~/.aws、~/.gnupg 与 Daemon 运行态目录；**豁免 ~/Library/Keychains**，
+ * - 读：仍禁读 ~/.minkgo、~/.ssh、~/.aws、~/.gnupg 与 Daemon 运行态目录；**豁免 ~/Library/Keychains**，
  *   否则 Claude 读不到登录凭据（钥匙串文件本身加密，取出密码仍受系统授权控制）；
  * - 写：只放行 Worktree（主管轮次不放行）、本轮临时目录、工具自身的会话 / 缓存子目录；
  *   工具的 settings / hooks / plugins / MCP 配置一律禁写，防止员工给老板自己的 Agent 植入持久化配置；
- * - Git：任务 Worktree 提交需要写主仓库的 .git，只放行 objects、本任务分支（minko/task-*）的 ref / 锁 / 日志、
+ * - Git：任务 Worktree 提交需要写主仓库的 .git，只放行 objects、本任务分支（minkgo/task-*）的 ref / 锁 / 日志、
  *   本 Worktree 的元数据；老板的 main、计划集成分支、hooks、config 都不可写；
  * - Shell 启动文件：禁读老板的 ~/.zshrc / ~/.bashrc 等（2026-12-03 实测：Claude 的 Bash 工具会 source ~/.zshrc，
  *   员工继承了老板的 `ls → eza --git` 别名，在沙箱里卡死 120 秒；且 rc 里 export 的凭据会绕过环境变量白名单）；
@@ -18,7 +18,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { buildSeatbeltProfile, SANDBOX_EXEC } from '@minko/core';
+import { buildSeatbeltProfile, SANDBOX_EXEC } from '@minkgo/core';
 
 export type AgentTool = 'claude' | 'agy' | 'codex' | 'codebuddy' | 'qoder' | 'qwen' | 'kimi' | 'madao';
 
@@ -43,12 +43,12 @@ const TOOL_DIRS: Record<AgentTool, { writable: string[]; deniedWrite: string[] }
     ],
     deniedWrite: [],
   },
-  // 只写 Minko 专用的应用数据目录（AgyAcpAdapter 以 --app-data-dir minko-agent 启动，2026-12-03）。
+  // 只写 MinkGo 专用的应用数据目录（AgyAcpAdapter 以 --app-data-dir minkgo-agent 启动，2026-12-03）。
   // 老板自己 agy 的 ~/.gemini/antigravity-cli 与 Antigravity IDE 的 ~/.gemini/antigravity 整体禁写：
   // 其中 bin/agentapi 是老板的 agy 会执行的脚本，放开写等于允许员工植入代码
   agy: {
-    writable: ['.gemini/minko-agent'],
-    deniedWrite: ['.gemini/minko-agent/settings.json', '.gemini/GEMINI.md', '.gemini/config'],
+    writable: ['.gemini/minkgo-agent'],
+    deniedWrite: ['.gemini/minkgo-agent/settings.json', '.gemini/GEMINI.md', '.gemini/config'],
   },
   // Codex 会话、状态库、日志、shell 快照分散在 ~/.codex 根下（Spike S1 实测整体放行可用）；
   // 配置、规则、技能、插件与可执行组件禁写，防止员工植入持久化配置
@@ -114,7 +114,7 @@ const SHELL_RC_FILES = [
  * 老板给自己的 Agent 配置的 MCP 服务器、插件与技能（相对 HOME）：员工 / 主管一律禁读。
  * 2026-12-03 实测：agy 员工会加载老板 ~/.gemini/config/mcp_config.json 里的 MCP（含付费生图 / 生视频工具）、
  * 插件与技能（含钱包技能）；工具定义缓存写不进禁写目录，留下残缺 schema，上游直接 400。
- * Minko 自己的 MCP 走 session/new 注入，不受影响。Claude 靠 --strict-mcp-config、Codex 靠逐个 enabled=false 隔离。
+ * MinkGo 自己的 MCP 走 session/new 注入，不受影响。Claude 靠 --strict-mcp-config、Codex 靠逐个 enabled=false 隔离。
  */
 const BOSS_AGENT_CONFIG = ['.gemini/config/mcp_config.json', '.gemini/config/plugins', '.gemini/config/skills'];
 
@@ -165,8 +165,8 @@ function gitWritePaths(cwd: string): string[] {
     const [gitDir, commonDir, branch] = out as [string, string, string];
     if (!gitDir || !commonDir || gitDir === commonDir) return [];
     const paths = [gitDir, path.join(commonDir, 'objects')];
-    // 只放行本任务分支（minko/task-*）的 ref 与它的锁文件；老板的 main、计划集成分支都不可写
-    if (branch?.startsWith('minko/task-')) {
+    // 只放行本任务分支（minkgo/task-*）的 ref 与它的锁文件；老板的 main、计划集成分支都不可写
+    if (branch?.startsWith('minkgo/task-')) {
       const ref = path.join(commonDir, 'refs', 'heads', branch);
       paths.push(ref, `${ref}.lock`, path.join(commonDir, 'logs', 'refs', 'heads', branch));
       // packed-refs 的锁（只放锁，不放 packed-refs 本身）：commit 收尾删除 AUTO_MERGE 等伪引用时，files 后端
@@ -197,7 +197,7 @@ export function wrapInSandbox(
   o: AgentSandboxOptions,
 ): { bin: string; args: string[]; tmpDir: string; dispose: () => void } {
   const home = o.homeDir ?? homedir();
-  const runTmp = mkdtempSync(path.join(realpathSync(tmpdir()), 'minko-agent-'));
+  const runTmp = mkdtempSync(path.join(realpathSync(tmpdir()), 'minkgo-agent-'));
   const dirs = TOOL_DIRS[o.tool];
   const claudeProject = o.tool === 'claude' ? claudeProjectWrites(home, o.cwd) : { dirs: [], regexes: [] };
   const profile = buildSeatbeltProfile(

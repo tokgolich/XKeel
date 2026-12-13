@@ -5,7 +5,7 @@
  * - 之后的 turn：先发 turn/completed 通知、再回 turn/start 响应（验证乱序），文本里带 TaskResult。
  * - FAKE_MODE=hang：turn/start 后不动，收到 turn/interrupt 才以 interrupted 结束。
  * - FAKE_MODE=fail：发不重试的额度错误并以 failed 结束。
- * 收到的请求、审批答复、启动参数与环境里是否有 MINKO_* 写到 FAKE_LOG。
+ * 收到的请求、审批答复、启动参数与环境里是否有 MINKGO_* 写到 FAKE_LOG。
  */
 import { appendFileSync } from 'node:fs';
 import path from 'node:path';
@@ -19,7 +19,7 @@ if (process.argv[2] === '--version') {
   console.log('codex-cli 9.9.9');
   process.exit(0);
 }
-log({ argv: process.argv.slice(2), minkoEnv: Object.keys(process.env).filter((k) => k.startsWith('MINKO_')) });
+log({ argv: process.argv.slice(2), minkgoEnv: Object.keys(process.env).filter((k) => k.startsWith('MINKGO_')) });
 
 const mode = process.env.FAKE_MODE ?? '';
 let turns = 0;

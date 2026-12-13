@@ -7,7 +7,7 @@
  * - qwen（通义 Qwen Code CLI）
  * - kimi（月之暗面 Kimi Code CLI）
  *
- * 复用 Minko 完整的零信任治理闭环：
+ * 复用 MinkGo 完整的零信任治理闭环：
  * - OS 级 Seatbelt 进程沙箱（只写 Worktree 与工具缓存，禁写配置/MCP/凭据）；
  * - 动态 HTTP MCP + Bearer 注入；
  * - session/request_permission 实时映射到统一 approval_required，走 RiskPolicyEngine 三档风控与老板审批；
@@ -22,7 +22,7 @@ import type {
   ProbeResult,
   TurnHandle,
   TurnSpec,
-} from '@minko/core';
+} from '@minkgo/core';
 
 import { wrapInSandbox, type AgentTool } from './agent-sandbox.ts';
 import { normalizeAcpToolCall } from './agy-acp-adapter.ts';
@@ -53,8 +53,8 @@ export const DOMESTIC_ACP_SPECS: readonly DomesticAcpSpec[] = [
     vendor: '华为云',
     bin: 'codearts',
     acpArgs: ['--acp'],
-    binEnvOverride: 'MINKO_MADAO_BIN',
-    argsEnvOverride: 'MINKO_MADAO_ARGS',
+    binEnvOverride: 'MINKGO_MADAO_BIN',
+    argsEnvOverride: 'MINKGO_MADAO_ARGS',
     authEnvKeys: ['HUAWEICLOUD_API_KEY', 'MODELARTS_API_KEY', 'MADAO_API_KEY'],
   },
   {
@@ -106,7 +106,7 @@ const CANCEL_GRACE_MS = 1000;
 const AUTH_ERROR = /not logged in|please login|sign[ -]?in|unauthori[sz]ed|invalid api key|missing api key|未登录|请先登录/i;
 
 function continuationPrompt(reasons: readonly string[]): string {
-  return `以下操作已被 Minko 安全策略拒绝：\n${reasons.map((r) => `- ${r}`).join('\n')}\n不要重试或换方式绕过这些操作。请用允许的方式继续完成原来的任务。`;
+  return `以下操作已被 MinkGo 安全策略拒绝：\n${reasons.map((r) => `- ${r}`).join('\n')}\n不要重试或换方式绕过这些操作。请用允许的方式继续完成原来的任务。`;
 }
 
 const RESULT_FOLLOW_UP =
@@ -378,7 +378,7 @@ export class GenericAcpAdapter implements AgentRuntimeAdapter {
         return;
       }
       if (msg.id !== undefined && msg.method !== undefined) {
-        turn.send({ id: msg.id, error: { code: -32601, message: `Minko 不支持 ${msg.method}` } });
+        turn.send({ id: msg.id, error: { code: -32601, message: `MinkGo 不支持 ${msg.method}` } });
       }
     });
 

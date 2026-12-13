@@ -2,14 +2,14 @@
  * 提议（公司模型修订 §4、§8）：总控只能“提议”立项 / 招聘，老板在收件箱批准后由 Daemon 执行。
  *
  * - 提议时做一次校验（尽早发现错误，告诉总控），批准时**再校验一次**（期间配置可能已变）；
- * - 批准的执行：写 `.minko/*.yaml`（整体校验 + 自动提交）→ 立即重载配置 → 立项时按需建托管工作区并创建计划；
+ * - 批准的执行：写 `.minkgo/*.yaml`（整体校验 + 自动提交）→ 立即重载配置 → 立项时按需建托管工作区并创建计划；
  * - 同一提议只能决定一次（数据库乐观锁 + 进程内串行）。
  */
 import { existsSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
-import { runGit } from '@minko/core';
+import { runGit } from '@minkgo/core';
 import { z } from 'zod';
 
 import { permissionsOf, type ConfigStore } from '../config/company-config.ts';
@@ -24,7 +24,7 @@ export const ProjectProposalSchema = z
   .object({
     project_id: Id.describe('项目 id；已有项目则只在其中立新计划'),
     name: z.string().trim().min(1).max(100).optional().describe('新项目名称（新建项目时必填）'),
-    workspace: z.enum(['managed', 'external']).default('managed').describe('managed：Minko 新建托管工作区（默认）；external：关联老板已有的 Git 仓库'),
+    workspace: z.enum(['managed', 'external']).default('managed').describe('managed：MinkGo 新建托管工作区（默认）；external：关联老板已有的 Git 仓库'),
     repo: z.string().refine((p) => path.isAbsolute(p), '必须是绝对路径').optional().describe('external 时必填：已有仓库的绝对路径'),
     verify_cmd: z.string().trim().min(1).max(2000).optional(),
     plan: z
@@ -105,9 +105,9 @@ export class ProposalDesk {
     }
     if (!p.name) throw new CommandInvalidError('新建项目必须填写 name');
     if (p.workspace === 'external' && !p.repo) throw new CommandInvalidError('external 工作区必须填写 repo（已有仓库的绝对路径）');
-    if (p.workspace === 'managed' && p.repo) throw new CommandInvalidError('managed 工作区由 Minko 创建，不要填写 repo');
+    if (p.workspace === 'managed' && p.repo) throw new CommandInvalidError('managed 工作区由 MinkGo 创建，不要填写 repo');
     if (p.repo && (contains(p.repo, this.dataDir) || contains(p.repo, this.config.companyDir) || contains(this.config.companyDir, p.repo))) {
-      throw new CommandInvalidError(`${p.repo} 包含 Minko 运行态目录或公司目录，不能作为项目仓库`);
+      throw new CommandInvalidError(`${p.repo} 包含 MinkGo 运行态目录或公司目录，不能作为项目仓库`);
     }
     if (p.workspace === 'managed' && existsSync(path.join(this.config.companyDir, 'workspaces', p.project_id))) {
       throw new CommandInvalidError(`托管工作区 workspaces/${p.project_id} 已存在`);
@@ -168,7 +168,7 @@ export class ProposalDesk {
     const adapter = d.overrides?.adapter ?? h.adapter;
     const model = d.overrides?.model ?? h.model;
     const yaml = toYaml({ id: h.employee_id, name: h.name, role: h.role, adapter, ...(model ? { model } : {}), capability_tags: h.capability_tags });
-    await this.write({ [`.minko/employees/${h.employee_id}.yaml`]: yaml }, `招聘「${h.name}」（${h.role}，老板批准提议 ${row.id.slice(0, 8)}）`);
+    await this.write({ [`.minkgo/employees/${h.employee_id}.yaml`]: yaml }, `招聘「${h.name}」（${h.role}，老板批准提议 ${row.id.slice(0, 8)}）`);
     return { employeeId: h.employee_id, adapter, ...(model ? { model } : {}), adapterAvailable: this.orchestrator.usableAdapter(adapter) !== null };
   }
 
@@ -187,7 +187,7 @@ export class ProposalDesk {
       }
       const yaml = toYaml({ id: p.project_id, name: p.name, repo, kind: p.workspace, ...(p.verify_cmd ? { verify_cmd: p.verify_cmd } : {}) });
       try {
-        await this.write({ [`.minko/projects/${p.project_id}.yaml`]: yaml }, `立项「${p.name}」（老板批准提议 ${row.id.slice(0, 8)}）`);
+        await this.write({ [`.minkgo/projects/${p.project_id}.yaml`]: yaml }, `立项「${p.name}」（老板批准提议 ${row.id.slice(0, 8)}）`);
       } catch (e) {
         if (created) rmSync(created, { recursive: true, force: true });
         throw e;
@@ -206,6 +206,6 @@ export class ProposalDesk {
       throw new CommandInvalidError(e instanceof Error ? e.message : String(e));
     }
     // 立即生效（不等文件监听的去抖）
-    if (!this.config.reload()) throw new CommandInvalidError('配置写入后重载失败，请检查 .minko/');
+    if (!this.config.reload()) throw new CommandInvalidError('配置写入后重载失败，请检查 .minkgo/');
   }
 }

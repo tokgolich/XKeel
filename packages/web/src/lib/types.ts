@@ -1,7 +1,7 @@
 /** 与 Daemon 共用的数据类型（仅类型导入，不进打包产物） */
-export type { AdapterModelEffortOption, AdapterModelOption } from '@minko/core';
-export type { ApprovalRow, BossOverride, BotThreadRow, ChatImageAttachment, ChatMessage, ChatMessageMeta, ChatStepSummary, KnowledgeHit, PlanRow, ProposalRow, StoredEvent, TaskRow, UsageGroup, UsageGroupBy, UsageTotals } from '@minko/daemon';
-import type { ApprovalRow, BotThreadRow, ChatMessage, PlanRow, TaskRow, UsageGroup, UsageGroupBy, UsageTotals } from '@minko/daemon';
+export type { AdapterModelEffortOption, AdapterModelOption } from '@minkgo/core';
+export type { ApprovalRow, BossOverride, BotThreadRow, ChatImageAttachment, ChatMessage, ChatMessageMeta, ChatStepSummary, KnowledgeHit, PlanRow, ProposalRow, StoredEvent, TaskRow, UsageGroup, UsageGroupBy, UsageTotals } from '@minkgo/daemon';
+import type { ApprovalRow, BotThreadRow, ChatMessage, PlanRow, TaskRow, UsageGroup, UsageGroupBy, UsageTotals } from '@minkgo/daemon';
 
 export type Access = 'boss' | 'read' | 'none';
 

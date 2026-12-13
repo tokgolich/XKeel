@@ -123,7 +123,7 @@ export async function prepare(): Promise<void> {
   writeFileSync(
     path.join(OUT, 'THIRD_PARTY_LICENSES.txt'),
     [
-      `Minko 安装包内的第三方软件许可证（自动生成）`,
+      `MinkGo 安装包内的第三方软件许可证（自动生成）`,
       `Node.js v${NODE_DIST.version}\n\n${readFileSync(nodeLicense, 'utf8').trim()}`,
       ...licenses.map((l) => l.text),
     ].join(`\n\n${'='.repeat(78)}\n\n`) + '\n',

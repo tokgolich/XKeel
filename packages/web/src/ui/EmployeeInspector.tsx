@@ -297,7 +297,7 @@ function OverviewTab(props: { w: EmployeeWorkspace }) {
 function CapabilityTab(props: { w: EmployeeWorkspace }) {
   const { role, mcpTools, sandboxSummary, employee } = props.w;
   const mcp = isMcpAdapter(employee.adapter);
-  const toolList = (list: readonly string[]) => (list.length ? list.map((t) => <code key={t}>{t}</code>) : <span className="muted small">不挂 Minko 工具</span>);
+  const toolList = (list: readonly string[]) => (list.length ? list.map((t) => <code key={t}>{t}</code>) : <span className="muted small">不挂 MinkGo 工具</span>);
   return (
     <>
       <section>

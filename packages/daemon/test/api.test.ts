@@ -22,7 +22,7 @@ import { createApp } from '../src/http/app.ts';
 const PORT = 3737;
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const READ_KEY = 'test-read-key-0123456789';
-const root = mkdtempSync(path.join(tmpdir(), 'minko-api-'));
+const root = mkdtempSync(path.join(tmpdir(), 'minkgo-api-'));
 after(() => rmSync(root, { recursive: true, force: true }));
 
 let n = 0;

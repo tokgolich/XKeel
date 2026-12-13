@@ -1,12 +1,12 @@
 /**
- * 公司配置（RFC §5：`<company-dir>/.minko/` 为配置唯一真相，SQLite 不缓存副本）。
+ * 公司配置（RFC §5：`<company-dir>/.minkgo/` 为配置唯一真相，SQLite 不缓存副本）。
  *
- *   .minko/company.yaml        公司：名称、使命、总控、自主程度、并发上限
- *   .minko/charter.md          公司章程（注入总控与主管；可选）
- *   .minko/roles/<id>.yaml     岗位模板：职责、交付标准、权限（公司模型修订）
- *   .minko/projects/<id>.yaml  项目：仓库、目标分支、主管、verify_cmd、worktree 初始化
- *   .minko/employees/<id>.yaml 员工：岗位、适配器、模型、能力标签
- *   .minko/automations/<id>.yaml 定时自动化（docs/20261203-定时自动化设计.md）：逐个独立校验，坏一个不影响整套配置
+ *   .minkgo/company.yaml        公司：名称、使命、总控、自主程度、并发上限
+ *   .minkgo/charter.md          公司章程（注入总控与主管；可选）
+ *   .minkgo/roles/<id>.yaml     岗位模板：职责、交付标准、权限（公司模型修订）
+ *   .minkgo/projects/<id>.yaml  项目：仓库、目标分支、主管、verify_cmd、worktree 初始化
+ *   .minkgo/employees/<id>.yaml 员工：岗位、适配器、模型、能力标签
+ *   .minkgo/automations/<id>.yaml 定时自动化（docs/20261203-定时自动化设计.md）：逐个独立校验，坏一个不影响整套配置
  *
  * 兼容：没有 roles/ 目录的旧配置按“旧模式”加载（role 为自由文本，不做权限校验）。
  *
@@ -268,7 +268,7 @@ function loadDir<T extends { id: string }>(dir: string, schema: z.ZodType<T>, is
 
 /** 一次性加载并校验整套配置；任何一处无效即抛 ConfigError（整体生效或整体不生效） */
 export function loadCompanyConfig(companyDir: string): CompanySnapshot {
-  const root = path.join(companyDir, '.minko');
+  const root = path.join(companyDir, '.minkgo');
   const issues: string[] = [];
 
   let company: CompanyConfig | null = null;
@@ -355,7 +355,7 @@ function loadAutomations(dir: string, snap: Pick<CompanySnapshot, 'projects' | '
 
 export type ConfigListener = (e: { ok: true; snapshot: CompanySnapshot } | { ok: false; error: ConfigError }) => void;
 
-/** 持有当前生效配置；监听 .minko/ 变化并热加载（校验失败保留旧配置） */
+/** 持有当前生效配置；监听 .minkgo/ 变化并热加载（校验失败保留旧配置） */
 export class ConfigStore {
   readonly companyDir: string;
   private current: CompanySnapshot;
@@ -393,7 +393,7 @@ export class ConfigStore {
 
   watch(debounceMs = 300): void {
     if (this.watcher) return;
-    this.watcher = watch(path.join(this.companyDir, '.minko'), { recursive: true }, () => {
+    this.watcher = watch(path.join(this.companyDir, '.minkgo'), { recursive: true }, () => {
       if (this.timer) clearTimeout(this.timer);
       this.timer = setTimeout(() => this.reload(), debounceMs);
     });

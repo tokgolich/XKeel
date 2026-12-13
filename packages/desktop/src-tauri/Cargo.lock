@@ -2043,7 +2043,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "minko-desktop"
+name = "minkgo-desktop"
 version = "0.1.0"
 dependencies = [
  "serde",

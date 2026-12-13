@@ -1,5 +1,5 @@
 /**
- * 最终合并（RFC §4.3 + 判定 23）：用户仓库永不改动工作区；托管工作区（Minko 自己建的）在干净、可快进时由 Daemon 直接快进。
+ * 最终合并（RFC §4.3 + 判定 23）：用户仓库永不改动工作区；托管工作区（MinkGo 自己建的）在干净、可快进时由 Daemon 直接快进。
  */
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,7 +10,7 @@ import { after, describe, it } from 'node:test';
 import { finalizeIntoTarget, planBranch } from '../src/runtime/git-ops.ts';
 import { git, makeRepo } from './helpers.ts';
 
-const root = mkdtempSync(path.join(tmpdir(), 'minko-final-merge-'));
+const root = mkdtempSync(path.join(tmpdir(), 'minkgo-final-merge-'));
 after(() => rmSync(root, { recursive: true, force: true }));
 let n = 0;
 
@@ -33,7 +33,7 @@ describe('最终合并', () => {
     const { repo, planId } = setup();
     const r = await finalizeIntoTarget(repo, 'main', planId);
     assert.equal(r.status, 'manual_merge_required');
-    assert.match((r as { reason: string }).reason, /git merge minko\/plan-/);
+    assert.match((r as { reason: string }).reason, /git merge minkgo\/plan-/);
     assert.equal(git(repo, 'status', '--porcelain'), '');
     assert.throws(() => readFileSync(path.join(repo, 'index.html')));
   });

@@ -1,8 +1,8 @@
-# @minko/daemon
+# @minkgo/daemon
 
 - **日期**：2026-12-02
 - **依据**：[RFC v1.0](../../docs/architecture-rfc.md) §2、§3、§4、§5、§6.2-1、§8.1
-- **启动**：`MINKO_COMPANY_DIR=<公司目录> npm run daemon`（默认 `127.0.0.1:3737`；`MINKO_PORT`、`MINKO_DATA_DIR` 可覆盖，护栏变量见根目录 `.env.example`）。启动后终端打印一次性登录链接（10 分钟内有效，用一次即失效）。
+- **启动**：`MINKGO_COMPANY_DIR=<公司目录> npm run daemon`（默认 `127.0.0.1:3737`；`MINKGO_PORT`、`MINKGO_DATA_DIR` 可覆盖，护栏变量见根目录 `.env.example`）。启动后终端打印一次性登录链接（10 分钟内有效，用一次即失效）。
 
 ## 当前实现范围
 
@@ -20,24 +20,24 @@
 | **结构化提问选项**（`docs/20261203-结构化提问选项设计.md`）：`open_questions` 每项可为字符串或 `{ question, options[2~6], recommended?, why_recommended? }`（`src/company/questions.ts`：Zod 校验、规范化、答复文字、知识条目）；`POST /api/tasks/:id/events` 与 `/api/plans/:id/events` 的 `BOSS_ANSWERED` 可带 `answers: [{ index, option \| null, text? }]`，注入员工 / 主管的文字由服务端确定性生成（`note` 追加为「其他说明」），越界 / 重复 / 自己写为空返回 400；存入知识库时每个问题一条，响应带 `knowledge.savedAll` | 真实工具按对象格式提问 `[待验证]` |
 | **Diff 行级批注**（`docs/20261203-Diff行级批注设计.md`）：`src/runtime/diff-review.ts`（`taskDiff` / `fileHunks` / `parseUnifiedDiff` / `resolveComments` / `formatReviewFeedback` / `outdatedFlags`，git 参数数组调用、路径放在 `--` 之后）；`Orchestrator.reviewDecision` 支持逐行批注（只开放给老板、只随 `request_changes`）、`taskDiffView`、`reviewHistory`；不改状态机、不加迁移（批注历史记在事件里，`Store.listEntityEventsOfType`） | 主管行级批注（需新原语 `task_diff`，下一期） |
 | **定时自动化**（`docs/20261203-定时自动化设计.md`）：`src/runtime/automation-schedule.ts`（cron 受限子集、预设、`Intl` 时区与夏令时、最小间隔、模板变量，纯函数）；`src/runtime/automations.ts`（`AutomationScheduler`：最长 60 秒醒一次；`(automation_id, scheduled_for)` 唯一保证幂等；错过的触发按 `catchUp` 规则补跑；护栏为不重叠 / 积压 / 每日 Token 预算（开跑前检查）/ 适配器离线 / 连续 3 次失败熔断（状态存 DB，不改 YAML）/ 单次墙钟 `tasks.wall_clock_ms`）；迁移 v7 | 交给主管拆计划的自动化、总控提议自动化（下一期） |
-| **员工人设与工作记忆**（`docs/20261203-员工人设与记忆设计.md`）：`src/company/profile.ts`（人设 `.minko/employees/<id>.md`、记忆 `memory/<id>.md`；`profileBlock` 每轮现读注入员工任务 / 自由咨询 / 总控对话 / 主管四处 Prompt，位于岗位职责之后、公司规矩之前，人设 2000 字 / 记忆 4000 字超限截断并注明，文件不存在时 Prompt 逐字节不变；写入只提交这一个文件，`baseSha` 过期或文件有未提交修改返回 409；历史读 `git log -n10`，恢复作为新提交写回）。**只有老板能写**：员工 / 主管 / 总控没有任何写入途径 | 员工「建议记忆」（Q2 本期不做） |
+| **员工人设与工作记忆**（`docs/20261203-员工人设与记忆设计.md`）：`src/company/profile.ts`（人设 `.minkgo/employees/<id>.md`、记忆 `memory/<id>.md`；`profileBlock` 每轮现读注入员工任务 / 自由咨询 / 总控对话 / 主管四处 Prompt，位于岗位职责之后、公司规矩之前，人设 2000 字 / 记忆 4000 字超限截断并注明，文件不存在时 Prompt 逐字节不变；写入只提交这一个文件，`baseSha` 过期或文件有未提交修改返回 409；历史读 `git log -n10`，恢复作为新提交写回）。**只有老板能写**：员工 / 主管 / 总控没有任何写入途径 | 员工「建议记忆」（Q2 本期不做） |
 
 ## 真实适配器（`src/adapters/`）
 
 | 键（员工配置 `adapter:`） | 工具 | 主管 | 员工 | 审批方式 | 结构化交卷 |
 |---|---|---|---|---|---|
-| `claude` | Claude Code | `--tools Read,Glob,Grep` + minko MCP | 内置工具白名单 + `--json-schema` | PreToolUse Hook → 本机审批桥（`127.0.0.1` 随机端口，轮次凭据）→ `RiskPolicyEngine` / 老板 | 原生 `structured_output` |
-| `agy` | Antigravity | ACP 会话注入 minko MCP，非只读工具一律拒绝（命令只放行仓库内只读白名单，判定 25） | ACP + 原生 `--sandbox` | `session/request_permission` → `RiskPolicyEngine` / 老板；被拒后带原因续跑（≤ 3 次） | 从最终文本提取 JSON 块，缺失时追问 1 次 |
-| `codex` | Codex CLI（`codex app-server`） | thread config 注入 minko MCP（Bearer 只走 stdin）；纯读取命令拆成 Read / Glob / Grep 判定；其他命令只放行仓库内只读白名单（RFC §3.4 判定 25） | `approvalPolicy: untrusted`；外层沙箱启用时内层 `danger-full-access` | 命令 / 文件修改审批 → `RiskPolicyEngine` / 老板（多个子审批全放行才 accept，不用 `acceptForSession`）；被拒后带原因续跑（≤ 3 次） | 从最终文本提取 JSON 块，缺失时追问 1 次 |
+| `claude` | Claude Code | `--tools Read,Glob,Grep` + minkgo MCP | 内置工具白名单 + `--json-schema` | PreToolUse Hook → 本机审批桥（`127.0.0.1` 随机端口，轮次凭据）→ `RiskPolicyEngine` / 老板 | 原生 `structured_output` |
+| `agy` | Antigravity | ACP 会话注入 minkgo MCP，非只读工具一律拒绝（命令只放行仓库内只读白名单，判定 25） | ACP + 原生 `--sandbox` | `session/request_permission` → `RiskPolicyEngine` / 老板；被拒后带原因续跑（≤ 3 次） | 从最终文本提取 JSON 块，缺失时追问 1 次 |
+| `codex` | Codex CLI（`codex app-server`） | thread config 注入 minkgo MCP（Bearer 只走 stdin）；纯读取命令拆成 Read / Glob / Grep 判定；其他命令只放行仓库内只读白名单（RFC §3.4 判定 25） | `approvalPolicy: untrusted`；外层沙箱启用时内层 `danger-full-access` | 命令 / 文件修改审批 → `RiskPolicyEngine` / 老板（多个子审批全放行才 accept，不用 `acceptForSession`）；被拒后带原因续跑（≤ 3 次） | 从最终文本提取 JSON 块，缺失时追问 1 次 |
 
-- 启动 Daemon 时自动探测，只注册“已安装且已登录”的工具；`MINKO_ADAPTERS=claude` 可只启用部分工具。
-- **Agent 进程 OS 沙箱（默认开启，`MINKO_AGENT_SANDBOX=off` 关闭）**：员工只能写本任务 Worktree 和本任务分支；读不到 `~/.ssh`、`~/.aws`、Daemon 运行态目录、其他任务的 Worktree；不能改老板的 `main`、计划集成分支、仓库 hooks / config，也不能改工具自身的 settings / hooks。主管连业务仓库都不能写。规则详见 RFC §6.4，边界测试见 `test/agent-sandbox.test.ts`。
+- 启动 Daemon 时自动探测，只注册“已安装且已登录”的工具；`MINKGO_ADAPTERS=claude` 可只启用部分工具。
+- **Agent 进程 OS 沙箱（默认开启，`MINKGO_AGENT_SANDBOX=off` 关闭）**：员工只能写本任务 Worktree 和本任务分支；读不到 `~/.ssh`、`~/.aws`、Daemon 运行态目录、其他任务的 Worktree；不能改老板的 `main`、计划集成分支、仓库 hooks / config，也不能改工具自身的 settings / hooks。主管连业务仓库都不能写。规则详见 RFC §6.4，边界测试见 `test/agent-sandbox.test.ts`。
 - 员工配置的 `model` 会传给工具（Claude `--model`，agy `session/set_model`，codex `thread/start.model`）。
-- Codex 只加载 Minko 注入的 MCP：老板 `~/.codex/config.toml` 里的 MCP 服务器逐个禁用（只读名字），插件 / 应用 / 浏览器 / 电脑控制功能关闭；可用性用 app-server 的 `model/list` 判定（自定义上游渠道下 `codex login status` 不准）。
-- 真实总控试跑（会消耗额度，默认跳过）：`MINKO_LIVE_CHIEF=claude|agy|codex node --test --test-name-pattern=真实总控 packages/daemon/test/live-adapters.test.ts`，向导 → 对话 → 提议 → 批准 → 拆解，2026-12-02 实测：Claude 约 33 秒、折算约 $0.12；Codex 约 114 秒、约 5.6 万输入 Token。
-- 真实工具全链路测试默认跳过（会消耗额度）：`MINKO_LIVE_ADAPTERS=claude,agy,codex node --test packages/daemon/test/live-adapters.test.ts`。2026-12-02 实测：Claude 4 个轮次约 49 秒、折算约 $0.40；agy 4 个轮次约 3 分钟、约 20 万输入 / 7 千输出 Token；Codex 4 个轮次约 140 秒、约 39 万输入（大部分命中缓存）/ 1 万输出 Token。
+- Codex 只加载 MinkGo 注入的 MCP：老板 `~/.codex/config.toml` 里的 MCP 服务器逐个禁用（只读名字），插件 / 应用 / 浏览器 / 电脑控制功能关闭；可用性用 app-server 的 `model/list` 判定（自定义上游渠道下 `codex login status` 不准）。
+- 真实总控试跑（会消耗额度，默认跳过）：`MINKGO_LIVE_CHIEF=claude|agy|codex node --test --test-name-pattern=真实总控 packages/daemon/test/live-adapters.test.ts`，向导 → 对话 → 提议 → 批准 → 拆解，2026-12-02 实测：Claude 约 33 秒、折算约 $0.12；Codex 约 114 秒、约 5.6 万输入 Token。
+- 真实工具全链路测试默认跳过（会消耗额度）：`MINKGO_LIVE_ADAPTERS=claude,agy,codex node --test packages/daemon/test/live-adapters.test.ts`。2026-12-02 实测：Claude 4 个轮次约 49 秒、折算约 $0.40；agy 4 个轮次约 3 分钟、约 20 万输入 / 7 千输出 Token；Codex 4 个轮次约 140 秒、约 39 万输入（大部分命中缓存）/ 1 万输出 Token。
 
-## 公司配置（`<公司目录>/.minko/`，配置唯一真相）
+## 公司配置（`<公司目录>/.minkgo/`，配置唯一真相）
 
 第一次启动时公司目录里没有 `company.yaml`，Daemon 进入**向导模式**（见下文接口），由向导生成整套配置并 `git init`。手写配置也可以：
 
@@ -91,31 +91,31 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 
 - 其他文件：`charter.md` 公司章程（注入总控与主管）；`<公司目录>/knowledge/*.md` 知识库（只有老板能写）；`<公司目录>/workspaces/` 托管工作区（各自是独立 Git 仓库，被公司仓库忽略）。
 - **权限 = 轮次里挂载的工具**：`boss_chat` 全公司只能一人；主管必须有 `manage_plan`；`propose_*` / `ask_boss` 由岗位决定是否挂载。没有 `roles/` 的旧配置照常加载（项目主管隐含 `manage_plan` + `ask_boss`）。
-- 由 Daemon 写入的配置（招聘、立项、知识沉淀）先整体校验再落盘，并以 `Minko Daemon` 身份提交到公司仓库。
-- 运行态目录（`~/.minko`）与公司目录不能互相包含。
+- 由 Daemon 写入的配置（招聘、立项、知识沉淀）先整体校验再落盘，并以 `MinkGo Daemon` 身份提交到公司仓库。
+- 运行态目录（`~/.minkgo`）与公司目录不能互相包含。
 
 - **自动化例外**：`automations/*.yaml` 逐个独立校验，坏一个只让它自己失效（控制台列出问题），不拖垮整套配置。校验含：cron / 时区 / 两次触发至少间隔 60 分钟 / 项目与员工存在 / 模板变量只能是 `{{date}}` `{{weekday}}` `{{since}}`。
 - 任何一处校验失败则**整套配置不生效**；热加载失败时保留旧配置，并发出 `config.invalid` 事件。
 - YAML 用 `js-yaml` 的默认 schema 解析，不执行任何自定义类型标签。
 
-## 宿主模式（`MINKO_HOST=desktop`，桌面壳专用）
+## 宿主模式（`MINKGO_HOST=desktop`，桌面壳专用）
 
 由 `packages/desktop` 作为子进程拉起时设置，契约见 [Phase 3 设计 §5](../../docs/20261203-Phase3-Tauri桌面壳设计.md)。不设时行为与输出完全不变。
 
 | 方向 | 内容 |
 | --- | --- |
-| stdout | 就绪后一行 `MINKO_READY {"v":1,"port","loginUrl","mode","readKeyFile","version"}`（不再打印人类可读的登录链接）；`MINKO_LOGIN {"loginUrl"}` 或 `{"error":"rate_limited","retryAfterMs"}`；`MINKO_FATAL {"code":"port_in_use"\|"config_invalid"}` |
+| stdout | 就绪后一行 `MINKGO_READY {"v":1,"port","loginUrl","mode","readKeyFile","version"}`（不再打印人类可读的登录链接）；`MINKGO_LOGIN {"loginUrl"}` 或 `{"error":"rate_limited","retryAfterMs"}`；`MINKGO_FATAL {"code":"port_in_use"\|"config_invalid"}` |
 | stdin | 逐行：`login`（再签发一次性登录链接，每分钟最多 10 个）、`shutdown`（优雅关闭）；其他指令忽略且不回显 |
 | stdin 关闭 | 壳退出或崩溃 → Daemon 优雅关闭，不留孤儿进程 |
-| 退出码 | 端口被占用 2；`MINKO_HOST` 取值非法 1 |
+| 退出码 | 端口被占用 2；`MINKGO_HOST` 取值非法 1 |
 
 登录链接只走「Daemon stdout → 壳内存 → 窗口导航」，壳写日志前打码。测试：`test/host-mode.test.ts`（单测 + 真实子进程）。
 
 ## 安装包相关（[Phase 3c 设计 §6](../../docs/20261203-Phase3c-独立安装包设计.md)）
 
-- **`MINKO_WEB_DIR`**：Web 控制台目录；不设时用仓库里的 `packages/web/dist`。桌面安装包会把它指向包内的产物。
+- **`MINKGO_WEB_DIR`**：Web 控制台目录；不设时用仓库里的 `packages/web/dist`。桌面安装包会把它指向包内的产物。
 - **Claude 审批 Hook**：与入口同目录、同扩展名。源码运行时是 `src/adapters/claude-hook.ts`，打包后是 `daemon/claude-hook.mjs`。脚本缺失时 claude 适配器标为「不可用」：不注册、不能当总控、拒绝开轮次。绝不在没有 Hook 的情况下运行 claude。
-- **迁移前备份**：库里有待执行的迁移、且不是全新库时，先用 `VACUUM INTO` 备份到 `<运行态目录>/backups/minko-v<旧版本>-<时间>.db`（目录 0700、文件 0600），只保留最近 3 份，别的文件不动。备份失败就中止升级、拒绝启动，数据不受影响。降级保护照旧：库的版本比程序新时拒绝启动，此时可以用备份回退。
+- **迁移前备份**：库里有待执行的迁移、且不是全新库时，先用 `VACUUM INTO` 备份到 `<运行态目录>/backups/minkgo-v<旧版本>-<时间>.db`（目录 0700、文件 0600），只保留最近 3 份，别的文件不动。备份失败就中止升级、拒绝启动，数据不受影响。降级保护照旧：库的版本比程序新时拒绝启动，此时可以用备份回退。
 - **版本号**：`src/version.ts`，与根目录 `package.json` 等 6 处保持一致，由 `test/packaging.test.ts` 检查。`/api/health` 和 READY 行都带 `version`。
 
 ## 鉴权级别
@@ -124,7 +124,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 |---|---|---|
 | `none` | 无 | 只能访问 `GET /api/health`、`GET /auth/login` |
 | `read` | `Authorization: Bearer <daemon.token>` 或老板会话 | 只读查询与 SSE |
-| `boss` | 只认内存会话 Cookie（`minko_sid`） | 所有写操作；同用户员工即便读到 `daemon.token` 也无法批准任何东西 |
+| `boss` | 只认内存会话 Cookie（`minkgo_sid`） | 所有写操作；同用户员工即便读到 `daemon.token` 也无法批准任何东西 |
 | 主管轮次 | `/mcp` 专用的轮次 Bearer | 只能调主管 MCP（6 个原语 + `kb_search`）；绑定 `(plan_id, turn_id)`，轮次结束即作废；不含任何审批或合并主分支权限 |
 | 总控轮次 | `/mcp` 专用的轮次 Bearer | 只能调公司 MCP（查询 + 提议，提议需老板批准）；与主管凭据互不通用 |
 | 员工自由咨询轮次 | `/mcp` 专用的轮次 Bearer | 只能调员工咨询 MCP（仅 `kb_search`，范围 = 线程关联项目 + 全公司）；三类凭据互不通用 |
@@ -203,7 +203,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 - **主管轮次**：同一计划至多一个；运行期间到达的唤醒原因排队，结束后合并为一次唤醒；默认去抖 3 秒。
 - **派发**：主管轮次优先占槽；员工任务按创建顺序（FIFO）派发，只派发 `EXECUTING` 计划中的 `QUEUED` 任务（`AWAITING_BOSS` 天然暂停）。
 - **最终合并**：Daemon 永不改动老板的工作区。目标分支正被检出或已分叉时返回 409 并给出 `git merge` 指令；目标分支未被检出且可快进时用带旧值校验的 `update-ref` 快进。托管工作区（`kind: managed`）例外：目标分支检出在工作区本身、工作区完全干净且可快进时，Daemon 在工作区里执行 `merge --ff-only`；有任何改动或已分叉仍返回 409（RFC §3.4 判定 23）。
-- **代提交**：员工交卷时若有未提交改动，由 Daemon 以 `Minko Daemon` 身份提交（`.gitignore` 内的复制文件不会被纳入）。
+- **代提交**：员工交卷时若有未提交改动，由 Daemon 以 `MinkGo Daemon` 身份提交（`.gitignore` 内的复制文件不会被纳入）。
 
 ## 设计取舍
 

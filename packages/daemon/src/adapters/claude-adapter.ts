@@ -2,7 +2,7 @@
  * ClaudeAdapter（RFC §7.3-2）：`claude -p --output-format stream-json`。
  *
  * - 主管模式：内置工具只给 Read / Glob / Grep，`dontAsk` + `--permission-prompts none`，
- *   只挂载 minko MCP（`--strict-mcp-config`），物理只读；
+ *   只挂载 minkgo MCP（`--strict-mcp-config`），物理只读；
  * - 员工模式：PreToolUse Hook 拦截每一次工具调用（含只读），转交 Daemon 的 RiskPolicyEngine 判定，
  *   需要老板拍板时 Hook 挂起等待；Hook 本身异常则拒绝（fail closed）；
  *   `dontAsk` + `--permission-prompts none` 兜底：没经过 Hook 放行、又需要授权的调用一律拒绝。
@@ -25,7 +25,7 @@ import type {
   ProbeResult,
   TurnHandle,
   TurnSpec,
-} from '@minko/core';
+} from '@minkgo/core';
 
 import { wrapInSandbox } from './agent-sandbox.ts';
 import { HookBridge, type HookVerdict } from './hook-bridge.ts';
@@ -102,7 +102,7 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
 
   /** Hook 是审批拦截的一环：脚本缺失（安装包不完整）时整个适配器不可用，绝不在没有 Hook 的情况下运行 claude */
   unusableReason(): string | null {
-    return existsSync(this.hookScript) ? null : `审批 Hook 脚本缺失（${path.basename(this.hookScript)}），安装包可能不完整，请重新安装 Minko`;
+    return existsSync(this.hookScript) ? null : `审批 Hook 脚本缺失（${path.basename(this.hookScript)}），安装包可能不完整，请重新安装 MinkGo`;
   }
 
   private get capabilities(): AdapterCapabilities {
@@ -321,7 +321,7 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
     const raw = this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null;
     // CLAUDE_CODE_TMPDIR：Claude 的 Bash 工具把 cwd 跟踪文件写到 `$CLAUDE_CODE_TMPDIR/claude-<id>-cwd`（缺省 /tmp），
     // 指向本轮临时目录后沙箱里不再报 operation not permitted（2026-12-03 实测，见 Web 控制台设计 §7）
-    // CLAUDE_CODE_DISABLE_AUTO_MEMORY：员工 / 主管的上下文由 Minko 管，不让 Claude 往 ~/.claude/projects/*/memory 写记忆（2026-12-03）
+    // CLAUDE_CODE_DISABLE_AUTO_MEMORY：员工 / 主管的上下文由 MinkGo 管，不让 Claude 往 ~/.claude/projects/*/memory 写记忆（2026-12-03）
     const proc = sbx
       ? spawnAgent(sbx.bin, sbx.args, {
           cwd: spec.cwd,

@@ -28,10 +28,10 @@ after(() => {
 });
 
 function company(): string {
-  const dir = mkdtempSync(path.join(tmpdir(), 'minko-profile-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'minkgo-profile-'));
   roots.push(dir);
-  mkdirSync(path.join(dir, '.minko', 'employees'), { recursive: true });
-  writeFileSync(path.join(dir, '.minko', 'company.yaml'), 'name: x\n');
+  mkdirSync(path.join(dir, '.minkgo', 'employees'), { recursive: true });
+  writeFileSync(path.join(dir, '.minkgo', 'company.yaml'), 'name: x\n');
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'add', '-A');
   git(dir, 'commit', '-qm', 'init');
@@ -43,7 +43,7 @@ describe('profileBlock / clipForPrompt', () => {
   it('没有文件时为空串；有文件时按「人设 → 记忆」顺序、带优先级说明；超限截断并注明', () => {
     const dir = company();
     assert.equal(profileBlock(dir, 'dev'), '');
-    writeFileSync(path.join(dir, '.minko', 'employees', 'dev.md'), '  先写测试再改代码。\n\n');
+    writeFileSync(path.join(dir, '.minkgo', 'employees', 'dev.md'), '  先写测试再改代码。\n\n');
     assert.equal(profileBlock(dir, 'dev'), '\n## 你的个人风格（老板写的；岗位职责、交付标准和公司规矩优先于这里）\n先写测试再改代码。\n');
     mkdirSync(path.join(dir, 'memory'));
     writeFileSync(path.join(dir, 'memory', 'dev.md'), '- 日报不超过 3 行\n');
@@ -61,7 +61,7 @@ describe('profileBlock / clipForPrompt', () => {
   it('非法员工 id 拒绝（不存在路径穿越）', () => {
     assert.throws(() => profileRel('memory', '../x'), ProfileError);
     assert.throws(() => profileRel('persona', 'A'), ProfileError);
-    assert.equal(profileRel('persona', 'dev-1'), '.minko/employees/dev-1.md');
+    assert.equal(profileRel('persona', 'dev-1'), '.minkgo/employees/dev-1.md');
     assert.equal(profileRel('memory', 'dev-1'), 'memory/dev-1.md');
   });
 });
@@ -103,14 +103,14 @@ describe('写入与历史（真实 Git）', () => {
     v = await profileView(dir, 'persona', 'dev');
     assert.equal(v.text, '先结论后细节\n');
     assert.equal(v.history[0]?.message, '人设：修改 开发');
-    assert.deepEqual(git(dir, 'show', '--name-only', '--format=', 'HEAD').split('\n'), ['.minko/employees/dev.md']);
+    assert.deepEqual(git(dir, 'show', '--name-only', '--format=', 'HEAD').split('\n'), ['.minkgo/employees/dev.md']);
     assert.match(git(dir, 'status', '--porcelain'), /\?\? unrelated\.txt/, '老板的其他改动不被顺带提交');
-    assert.equal(git(dir, 'log', '-1', '--format=%an'), 'Minko Daemon');
+    assert.equal(git(dir, 'log', '-1', '--format=%an'), 'MinkGo Daemon');
     await rejects(saveProfile(dir, 'persona', 'dev', { text: 'x', baseSha: null }, '开发'), 'conflict', /在别处被修改过/);
-    writeFileSync(path.join(dir, '.minko', 'employees', 'dev.md'), '编辑器里改的\n');
+    writeFileSync(path.join(dir, '.minkgo', 'employees', 'dev.md'), '编辑器里改的\n');
     await rejects(saveProfile(dir, 'persona', 'dev', { text: 'x', baseSha: v.sha }, '开发'), 'conflict', /未提交的修改/);
     assert.equal((await profileView(dir, 'persona', 'dev')).dirty, true);
-    git(dir, 'checkout', '--', '.minko/employees/dev.md');
+    git(dir, 'checkout', '--', '.minkgo/employees/dev.md');
     await rejects(saveProfile(dir, 'persona', 'dev', { text: '长'.repeat(2001), baseSha: v.sha }, '开发'), 'invalid', /超过 2000 字上限/);
     // 内容不变：不产生新提交
     await saveProfile(dir, 'persona', 'dev', { text: '先结论后细节', baseSha: v.sha }, '开发');

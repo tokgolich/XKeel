@@ -15,7 +15,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
-import type { AgentRuntimeAdapter, TaskState } from '@minko/core';
+import type { AgentRuntimeAdapter, TaskState } from '@minkgo/core';
 
 import { permissionsOf, type ConfigStore, type EmployeeConfig } from '../config/company-config.ts';
 import { COMPANY_RULES } from '../config/templates.ts';
@@ -288,7 +288,7 @@ export class BotChatDesk {
     if (w.running || this.closed || !w.pending.length) return;
     w.running = this.runTurn(threadId, w)
       .catch((e: unknown) => {
-        console.error('[minko] 对话轮次异常：', e);
+        console.error('[minkgo] 对话轮次异常：', e);
         this.postTo(threadId, { role: 'system', content: `对话轮次异常：${String(e)}` });
       })
       .finally(() => {
@@ -373,7 +373,7 @@ export class BotChatDesk {
         ...(sessionId ? { sessionId } : {}),
         ...(emp.model ? { model: emp.model } : {}),
         ...(emp.effort ? { effort: emp.effort } : {}),
-        mcpServers: [{ name: 'minko', url: this.mcpUrl(), bearer: token }],
+        mcpServers: [{ name: 'minkgo', url: this.mcpUrl(), bearer: token }],
         // 总控与员工自由咨询都是物理只读：复用主管轮次已实测的只读工具集与 OS 沙箱只读
         mode: 'manager',
         wallClockMs: this.orchestrator.turnTimeoutMs,
@@ -398,7 +398,7 @@ export class BotChatDesk {
             ev.request.toolName,
             ev.request.input,
             { worktreeRoot: cwd, homeDir: this.orchestrator.home, companyDir: this.config.companyDir },
-            ['minko'],
+            ['minkgo'],
           );
           if (!v.allow) {
             this.store.appendEvent({
@@ -518,7 +518,7 @@ ${newMsgs}`;
     }
     const role = snap.roles.get(chief.role);
     const history = this.history(thread, messages, '你');
-    return `你是公司「${snap.company.name}」的总控「${chief.name}」，老板在 Minko 控制台里和你对话。${snap.company.mission ? `\n公司使命：${snap.company.mission}` : ''}
+    return `你是公司「${snap.company.name}」的总控「${chief.name}」，老板在 MinkGo 控制台里和你对话。${snap.company.mission ? `\n公司使命：${snap.company.mission}` : ''}
 
 ## 你的职责
 ${role ? `${role.duty}\n\n交付标准：${role.deliverable}` : '老板的唯一对接人：弄清老板想做什么，提议立项和招聘，担任项目主管。'}
@@ -531,7 +531,7 @@ ${snap.charter.trim() || '（未配置）'}
 
 ## 你能做什么
 - 只读：可以读公司目录里的文件（如 \`knowledge/\`），不能改任何文件、不能执行命令（会被拒绝）。
-- MCP 服务器 \`minko\` 的工具：\`roster_list\` / \`role_list\` / \`project_list\` / \`plan_status\` / \`kb_search\` 查信息；\`propose_project\`（立项或在已有项目里开新计划）/ \`propose_hire\`（招聘）提交提议。
+- MCP 服务器 \`minkgo\` 的工具：\`roster_list\` / \`role_list\` / \`project_list\` / \`plan_status\` / \`kb_search\` 查信息；\`propose_project\`（立项或在已有项目里开新计划）/ \`propose_hire\`（招聘）提交提议。
 - **提议不会立即生效**：老板在收件箱批准后才执行。提交后告诉老板“已提交，等你批准”，不要说“已完成”。
 - 立项时优先用托管工作区（workspace = managed）；关联老板已有的仓库要老板明确给出路径。
 - 计划开工后由你担任主管拆解和派活（那是另外的轮次，不在这次对话里）。
@@ -558,7 +558,7 @@ ${newMsgs}`;
     const where = project
       ? `当前关联项目「${project.name}」（\`${project.id}\`）：你的工作目录就是这个项目的仓库，可以只读查看其中的文件。`
       : '当前没有关联项目：你的工作目录是公司目录（可以只读查看 `knowledge/` 等）。';
-    return `你是公司「${snap.company.name}」的员工「${emp.name}」（岗位 ${role?.name ?? emp.role}），老板在 Minko 控制台里直接找你自由咨询。${snap.company.mission ? `\n公司使命：${snap.company.mission}` : ''}
+    return `你是公司「${snap.company.name}」的员工「${emp.name}」（岗位 ${role?.name ?? emp.role}），老板在 MinkGo 控制台里直接找你自由咨询。${snap.company.mission ? `\n公司使命：${snap.company.mission}` : ''}
 
 ## 你的岗位职责
 ${role ? `${role.duty}\n\n交付标准：${role.deliverable}` : '（未配置岗位说明）'}
@@ -567,7 +567,7 @@ ${profileBlock(this.config.companyDir, emp.id)}
 - 你可以查阅仓库文件与公司知识库、讨论方案、给出建议，但不能修改任何文件或执行写命令（会被拒绝）。
 - 如果老板需要你动手改代码或正式交付，请建议老板切换到「派发任务」模式。
 - ${where}
-- MCP 服务器 \`minko\` 只有一个工具 \`kb_search\`：检索公司知识库（老板回答过的问题）和章程，返回的 id 可作为依据引用。
+- MCP 服务器 \`minkgo\` 只有一个工具 \`kb_search\`：检索公司知识库（老板回答过的问题）和章程，返回的 id 可作为依据引用。
 - 你不能写知识库或记忆；有值得沉淀的结论，由老板决定是否存入知识库。
 
 ## 公司规矩（任何情况下都要遵守）
@@ -701,7 +701,7 @@ const clip = (s: string): string => (s.length > STEP_SUMMARY_MAX ? `${s.slice(0,
 export function stepSummary(toolName: string, input: unknown, cwd: string): { step: ChatStepSummary; file: string | null } {
   const o = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
   const str = (k: string): string | null => (typeof o[k] === 'string' ? (o[k] as string) : null);
-  const tool = toolName.replace(/^mcp__minko__/, '');
+  const tool = toolName.replace(/^mcp__minkgo__/, '');
   if (tool === 'Read') {
     const p = str('file_path') ?? str('path');
     if (!p) return { step: { tool, summary: '' }, file: null };

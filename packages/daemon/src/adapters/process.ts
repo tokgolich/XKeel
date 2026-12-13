@@ -10,7 +10,7 @@ import type { RawLogWriter } from '../runtime/raw-log.ts';
 
 /**
  * 传给 Agent 进程的环境变量白名单：只保留工具运行与读取自身登录态必需的变量。
- * 刻意不透传 MINKO_* 与各类 API Key（工具使用本机已登录的账号；需要 Key 的场景以后单独设计）。
+ * 刻意不透传 MINKGO_* 与各类 API Key（工具使用本机已登录的账号；需要 Key 的场景以后单独设计）。
  */
 const BASE_ENV_KEYS = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TMPDIR', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR'];
 
@@ -25,7 +25,7 @@ export function agentEnv(extra: Readonly<Record<string, string>>, source: NodeJS
 
 /** 每个轮次一个 0700 临时目录，放 MCP 配置、Hook 配置等含凭据的文件；轮次结束即删除 */
 export function makeTurnDir(prefix: string): { dir: string; dispose: () => void } {
-  const dir = mkdtempSync(path.join(realpathSync(tmpdir()), `minko-${prefix}-`));
+  const dir = mkdtempSync(path.join(realpathSync(tmpdir()), `minkgo-${prefix}-`));
   return { dir, dispose: () => rmSync(dir, { recursive: true, force: true }) };
 }
 

@@ -1,5 +1,5 @@
 /**
- * 桌面壳 HostBridge（Phase 3 桌面壳设计 §7）：桌面壳在 Daemon 同源页面上注入 window.__MINKO_HOST__；
+ * 桌面壳 HostBridge（Phase 3 桌面壳设计 §7）：桌面壳在 Daemon 同源页面上注入 window.__MINKGO_HOST__；
  * 浏览器模式下为 null，界面回到原样（复制路径、新标签页打开链接）。
  * 安全防线在壳侧（只收 taskId / http(s) URL，路径由壳查 Daemon 并校验），这里只做形状校验。
  */
@@ -14,7 +14,7 @@ export interface HostBridge {
 }
 
 export function host(scope: object = globalThis): HostBridge | null {
-  const h = (scope as { __MINKO_HOST__?: unknown }).__MINKO_HOST__;
+  const h = (scope as { __MINKGO_HOST__?: unknown }).__MINKGO_HOST__;
   if (!h || typeof h !== 'object') return null;
   const b = h as Partial<Record<keyof HostBridge, unknown>>;
   const fns = [b.revealTask, b.openTaskInIde, b.openExternal].every((f) => typeof f === 'function');

@@ -19,7 +19,7 @@ after(() => {
   for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
 const tmp = (): string => {
-  const d = mkdtempSync(path.join(tmpdir(), 'minko-usage-'));
+  const d = mkdtempSync(path.join(tmpdir(), 'minkgo-usage-'));
   roots.push(d);
   return d;
 };

@@ -5,7 +5,7 @@
  * 新建（表单实时预览、间隔过短被拒）→ 保存后仍停用 → 试跑 → 左栏项目视图出现「⏱」任务 → 验收 →
  * 启用确认 → 连续 3 次定时运行失败 → 熔断：左栏红点、收件箱条目、自动化页提示 → 从收件箱恢复；提示词里的 XSS 载荷按纯文本显示。
  *
- * 运行：npm run build && npm run e2e。MINKO_E2E_SHOTS=<目录> 时另存截图。
+ * 运行：npm run build && npm run e2e。MINKGO_E2E_SHOTS=<目录> 时另存截图。
  */
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -15,16 +15,16 @@ import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { chromium, type Browser, type Page } from '@playwright/test';
-import { StubAdapter, type StubScript } from '@minko/core';
+import { StubAdapter, type StubScript } from '@minkgo/core';
 
 import { createCompany, writeCompanyFiles } from '../../daemon/src/config/company-repo.ts';
 import { startDaemon, type RunningDaemon } from '../../daemon/src/index.ts';
 import { git, makeRepo } from '../../daemon/test/helpers.ts';
 
 const WEB_DIST = fileURLToPath(new URL('../dist', import.meta.url));
-const root = mkdtempSync(path.join(tmpdir(), 'minko-web-auto-'));
+const root = mkdtempSync(path.join(tmpdir(), 'minkgo-web-auto-'));
 const companyDir = path.join(root, 'company');
-const SHOTS = process.env.MINKO_E2E_SHOTS ?? null;
+const SHOTS = process.env.MINKGO_E2E_SHOTS ?? null;
 let d: RunningDaemon;
 let browser: Browser;
 let page: Page;
@@ -66,7 +66,7 @@ const devScripts: StubScript[] = [
 
 async function dumpOnFailure(e: unknown): Promise<never> {
   if (page) {
-    const dir = process.env.MINKO_E2E_ARTIFACTS ?? path.join(tmpdir(), 'minko-e2e-artifacts');
+    const dir = process.env.MINKGO_E2E_ARTIFACTS ?? path.join(tmpdir(), 'minkgo-e2e-artifacts');
     mkdirSync(dir, { recursive: true });
     await page.screenshot({ path: path.join(dir, 'automations-failure.png'), fullPage: true }).catch(() => undefined);
     const text = await page.locator('body').innerText().catch(() => '');
@@ -91,8 +91,8 @@ async function run(): Promise<void> {
   await writeCompanyFiles(
     companyDir,
     {
-      '.minko/employees/writer.yaml': 'id: writer\nname: 写手\nrole: developer\nadapter: stub-dev\n',
-      '.minko/projects/notes.yaml': `id: notes\nname: 笔记库\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
+      '.minkgo/employees/writer.yaml': 'id: writer\nname: 写手\nrole: developer\nadapter: stub-dev\n',
+      '.minkgo/projects/notes.yaml': `id: notes\nname: 笔记库\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
     },
     '准备员工与项目',
   );

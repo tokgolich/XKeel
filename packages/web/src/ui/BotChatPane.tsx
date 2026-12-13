@@ -34,7 +34,7 @@ export function BotChatPane(props: { overview: Overview; employeeId: string; thr
   if (!emp) {
     return (
       <div className="pane-empty">
-        <ErrorBox message={props.employeeId === o.chief?.id || !o.chief ? '公司没有总控：请在 .minko/company.yaml 里设置 chief。' : `员工「${props.employeeId}」不存在或已归档`} />
+        <ErrorBox message={props.employeeId === o.chief?.id || !o.chief ? '公司没有总控：请在 .minkgo/company.yaml 里设置 chief。' : `员工「${props.employeeId}」不存在或已归档`} />
       </div>
     );
   }
@@ -855,7 +855,7 @@ function Composer(props: {
               aria-label="任务说明"
               placeholder={
                 props.isMcp
-                  ? '描述任务目标：派发后将创建专属隔离 Worktree，等待该员工在 WorkBuddy / IDE 中通过 minko_claim_task 认领并交卷'
+                  ? '描述任务目标：派发后将创建专属隔离 Worktree，等待该员工在 WorkBuddy / IDE 中通过 minkgo_claim_task 认领并交卷'
                   : '要做什么、做到什么程度（会在独立 Worktree 里改代码，交付后由你验收）'
               }
               value={props.task.brief}

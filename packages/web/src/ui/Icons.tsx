@@ -25,7 +25,7 @@ function Svg({ size = 15, children, ...rest }: IconProps) {
   );
 }
 
-/** Minko 品牌几何徽标（Clay 奶油底座 + 极简几何 S 编排流线 + 中心翡翠总控核） */
+/** MinkGo 品牌几何徽标（Clay 奶油底座 + 极简几何 S 编排流线 + 中心翡翠总控核） */
 export function IconBrand(props: IconProps) {
   const size = props.size ?? 18;
   return (

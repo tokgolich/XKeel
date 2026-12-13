@@ -36,7 +36,7 @@ async function guarded(fn: () => Promise<unknown>): Promise<ToolResult> {
 }
 
 function buildServer(orch: Orchestrator, planId: string): McpServer {
-  const server = new McpServer({ name: 'minko', version: '0.1.0' });
+  const server = new McpServer({ name: 'minkgo', version: '0.1.0' });
   const perms = orch.managerPermissions(planId);
 
   server.registerTool(

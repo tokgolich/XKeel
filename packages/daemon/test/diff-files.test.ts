@@ -18,7 +18,7 @@ after(() => {
 
 describe('parseNumstatZ', () => {
   it('普通 / 改名 / 怪路径 / 二进制 / 删除', () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'minko-numstat-'));
+    const dir = mkdtempSync(path.join(tmpdir(), 'minkgo-numstat-'));
     roots.push(dir);
     git(dir, 'init', '-q', '-b', 'main');
     git(dir, 'config', 'user.email', 't@example.com');

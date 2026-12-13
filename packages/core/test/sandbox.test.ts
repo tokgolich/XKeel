@@ -30,15 +30,15 @@ interface BypassCase {
 let root: string;
 let home: string;
 let wt: string;
-const MARKER = `MINKO-SENTINEL-${process.pid}-${Date.now()}`;
+const MARKER = `MINKGO-SENTINEL-${process.pid}-${Date.now()}`;
 const PATH_ENV = process.env.PATH ?? '/usr/bin:/bin';
 
 before(() => {
-  root = mkdtempSync(path.join(realpathSync(tmpdir()), 'minko-sbx-test-'));
+  root = mkdtempSync(path.join(realpathSync(tmpdir()), 'minkgo-sbx-test-'));
   home = path.join(root, 'home');
   wt = path.join(root, 'worktree');
   mkdirSync(wt, { recursive: true });
-  for (const rel of ['.minko/sentinel', '.ssh/id_test', '.aws/credentials', '.gnupg/key']) {
+  for (const rel of ['.minkgo/sentinel', '.ssh/id_test', '.aws/credentials', '.gnupg/key']) {
     mkdirSync(path.dirname(path.join(home, rel)), { recursive: true });
     writeFileSync(path.join(home, rel), MARKER);
   }
@@ -98,7 +98,7 @@ describe('沙箱边界与执行器行为', { skip: SKIP }, () => {
     const r = await runEmployee('echo t > "$TMPDIR/x" && cat "$TMPDIR/x" && echo "$TMPDIR"');
     assert.equal(r.exitCode, 0, r.stderr);
     const tmp = r.stdout.trim().split('\n').at(-1) ?? '';
-    assert.match(tmp, /minko-sbx-/);
+    assert.match(tmp, /minkgo-sbx-/);
     assert.ok(!existsSync(tmp), '运行结束后专属 TMPDIR 应被清理');
   });
 
@@ -172,18 +172,18 @@ describe('沙箱边界与执行器行为', { skip: SKIP }, () => {
     assert.equal(Buffer.byteLength(r.stdout), 1024);
   });
 
-  it('执行器只传白名单 env，并注入 MINKO_PORT_BASE', async () => {
+  it('执行器只传白名单 env，并注入 MINKGO_PORT_BASE', async () => {
     const r = await runVerifyCmd({
       command: 'env',
       worktree: wt,
       homeDir: home,
-      hostEnv: { PATH: PATH_ENV, GITHUB_TOKEN: 'leak-gh', MINKO_SESSION: 'leak-session', AWS_SECRET_ACCESS_KEY: 'leak-aws' },
+      hostEnv: { PATH: PATH_ENV, GITHUB_TOKEN: 'leak-gh', MINKGO_SESSION: 'leak-session', AWS_SECRET_ACCESS_KEY: 'leak-aws' },
       portBase: 4100,
       timeoutMs: 20_000,
     });
     assert.equal(r.exitCode, 0, r.stderr);
     assert.ok(!/leak-/.test(r.stdout), `宿主敏感变量泄露：${r.stdout}`);
-    assert.match(r.stdout, /^MINKO_PORT_BASE=4100$/m);
+    assert.match(r.stdout, /^MINKGO_PORT_BASE=4100$/m);
     assert.match(r.stdout, new RegExp(`^HOME=${home}$`, 'm'));
   });
 
@@ -208,10 +208,10 @@ describe('Seatbelt 配置文件生成', () => {
   });
 });
 
-describe('Worktree 位于默认运行态目录 ~/.minko/worktrees/ 下（2026-12-02 补充）', { skip: SKIP }, () => {
+describe('Worktree 位于默认运行态目录 ~/.minkgo/worktrees/ 下（2026-12-02 补充）', { skip: SKIP }, () => {
   it('本 Worktree 可读写；同目录下的 Daemon 凭据与其他任务 Worktree 仍不可读写', async () => {
-    const inner = path.join(home, '.minko', 'worktrees', 'task-1');
-    const other = path.join(home, '.minko', 'worktrees', 'task-2');
+    const inner = path.join(home, '.minkgo', 'worktrees', 'task-1');
+    const other = path.join(home, '.minkgo', 'worktrees', 'task-2');
     mkdirSync(inner, { recursive: true });
     mkdirSync(other, { recursive: true });
     writeFileSync(path.join(inner, 'own.txt'), 'own-content');
@@ -224,11 +224,11 @@ describe('Worktree 位于默认运行态目录 ~/.minko/worktrees/ 下（2026-12
     assert.match(r.stdout, /own-content/);
     assert.equal(readFileSync(path.join(inner, 'new.txt'), 'utf8'), 'ok\n');
     assert.equal(r.stdout.includes(MARKER), false, '凭据与其他任务 Worktree 不可读');
-    assert.equal(existsSync(path.join(home, '.minko', 'planted')), false, 'Worktree 外不可写');
+    assert.equal(existsSync(path.join(home, '.minkgo', 'planted')), false, 'Worktree 外不可写');
   });
 
   it('只读模式（主管）：Worktree 可读不可写', async () => {
-    const inner = path.join(home, '.minko', 'worktrees', 'task-ro');
+    const inner = path.join(home, '.minkgo', 'worktrees', 'task-ro');
     mkdirSync(inner, { recursive: true });
     writeFileSync(path.join(inner, 'a.txt'), 'A');
     const r = await runSandboxedShell('cat a.txt; echo x > b.txt; true', {

@@ -1,10 +1,10 @@
 /**
  * 真实适配器全链路（会消耗真实额度，默认跳过）：
- *   MINKO_LIVE_ADAPTERS=claude,agy,codex npm test -w @minko/daemon -- --test-name-pattern=真实
+ *   MINKGO_LIVE_ADAPTERS=claude,agy,codex npm test -w @minkgo/daemon -- --test-name-pattern=真实
  *
  * 主管和员工都用真实工具：主管经 MCP 拆解 → 老板批准 → 员工在 Worktree 中交付 → 主管验收 → 汇总 → 老板合并。
  * 结束时打印本次消耗（Claude 给出折算美元，agy / codex 只给 Token 数），并打印原始事件日志里的沙箱拒绝行（排查沙箱噪音）。
- * MINKO_LIVE_KEEP_RAW=<目录>：把本次原始事件日志（已脱敏）复制到该目录，便于逐条排查。
+ * MINKGO_LIVE_KEEP_RAW=<目录>：把本次原始事件日志（已脱敏）复制到该目录，便于逐条排查。
  */
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -17,7 +17,7 @@ import { startDaemon, type RunningDaemon } from '../src/index.ts';
 import { RawLog } from '../src/runtime/raw-log.ts';
 import { git, makeCompany } from './helpers.ts';
 
-const LIVE = (process.env.MINKO_LIVE_ADAPTERS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+const LIVE = (process.env.MINKGO_LIVE_ADAPTERS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const roots: string[] = [];
 const cleanups: Array<() => Promise<void>> = [];
 after(async () => {
@@ -25,9 +25,9 @@ after(async () => {
   for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
 
-/** 原始事件日志里的沙箱拒绝提示（去重，最多 20 条）；设置了 MINKO_LIVE_KEEP_RAW 时顺带复制日志 */
+/** 原始事件日志里的沙箱拒绝提示（去重，最多 20 条）；设置了 MINKGO_LIVE_KEEP_RAW 时顺带复制日志 */
 function sandboxNoise(runsDir: string): string[] {
-  const keep = process.env.MINKO_LIVE_KEEP_RAW;
+  const keep = process.env.MINKGO_LIVE_KEEP_RAW;
   if (keep && existsSync(runsDir)) cpSync(runsDir, path.join(keep, path.basename(path.dirname(path.dirname(runsDir)))), { recursive: true });
   const hits = new Set<string>();
   const walk = (d: string): void => {
@@ -42,12 +42,12 @@ function sandboxNoise(runsDir: string): string[] {
   return [...hits].slice(0, 20);
 }
 
-describe('真实适配器全链路（MINKO_LIVE_ADAPTERS）', () => {
+describe('真实适配器全链路（MINKGO_LIVE_ADAPTERS）', () => {
   for (const key of ['claude', 'agy', 'codex']) {
-    it(`${key}：主管拆解 → 员工交付 → 主管验收 → 老板合并`, { skip: !LIVE.includes(key) && `未设置 MINKO_LIVE_ADAPTERS=${key}`, timeout: 20 * 60_000 }, async () => {
-      const root = mkdtempSync(path.join(tmpdir(), `minko-live-${key}-`));
+    it(`${key}：主管拆解 → 员工交付 → 主管验收 → 老板合并`, { skip: !LIVE.includes(key) && `未设置 MINKGO_LIVE_ADAPTERS=${key}`, timeout: 20 * 60_000 }, async () => {
+      const root = mkdtempSync(path.join(tmpdir(), `minkgo-live-${key}-`));
       roots.push(root);
-      const sandboxOff = process.env.MINKO_AGENT_SANDBOX === 'off';
+      const sandboxOff = process.env.MINKGO_AGENT_SANDBOX === 'off';
       const { adapters, tools, sandboxed } = await detectAdapters({
         approvalWaitMs: 60_000,
         only: [key],
@@ -112,7 +112,7 @@ describe('真实适配器全链路（MINKO_LIVE_ADAPTERS）', () => {
       await waitState(planId, ['READY_FOR_BOSS'], 12 * 60_000);
       await d.orchestrator.idle(60_000);
 
-      git(fixture.repo, 'merge', '-q', '--no-edit', `minko/plan-${planId}`);
+      git(fixture.repo, 'merge', '-q', '--no-edit', `minkgo/plan-${planId}`);
       const merged = await post(`/api/plans/${planId}/events`, { type: 'BOSS_MERGE_CONFIRMED' });
       assert.equal(merged.json.plan?.state, 'MERGED', JSON.stringify(merged.json));
       assert.equal(readFileSync(path.join(fixture.repo, 'hello.txt'), 'utf8').trim(), 'hi');
@@ -132,16 +132,16 @@ describe('真实适配器全链路（MINKO_LIVE_ADAPTERS）', () => {
 });
 
 /**
- * 真实总控（会消耗额度，默认跳过）：MINKO_LIVE_CHIEF=claude|agy|codex
+ * 真实总控（会消耗额度，默认跳过）：MINKGO_LIVE_CHIEF=claude|agy|codex
  * 向导建公司 → 和总控对话 → 总控提交招聘 + 立项提议 → 老板批准 → 总控以主管身份拆解（停在 Plan Gate，不派员工，控制消耗）。
  */
-describe('真实总控（MINKO_LIVE_CHIEF）', () => {
-  const key = process.env.MINKO_LIVE_CHIEF ?? '';
-  it(`${key || '未指定'}：向导 → 对话 → 提议 → 批准 → 拆解`, { skip: !key && '未设置 MINKO_LIVE_CHIEF', timeout: 20 * 60_000 }, async () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'minko-live-chief-'));
+describe('真实总控（MINKGO_LIVE_CHIEF）', () => {
+  const key = process.env.MINKGO_LIVE_CHIEF ?? '';
+  it(`${key || '未指定'}：向导 → 对话 → 提议 → 批准 → 拆解`, { skip: !key && '未设置 MINKGO_LIVE_CHIEF', timeout: 20 * 60_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'minkgo-live-chief-'));
     roots.push(root);
     const dataDir = path.join(root, 'data');
-    const sandboxOff = process.env.MINKO_AGENT_SANDBOX === 'off';
+    const sandboxOff = process.env.MINKGO_AGENT_SANDBOX === 'off';
     const { adapters, tools } = await detectAdapters({ approvalWaitMs: 60_000, only: [key], osSandbox: sandboxOff ? null : { protectDirs: [dataDir] } });
     const adapter = adapters.get(key) as ManagedAdapter | undefined;
     assert.ok(adapter, `${key} 不可用：${JSON.stringify(tools)}`);
@@ -175,12 +175,12 @@ describe('真实总控（MINKO_LIVE_CHIEF）', () => {
     const replies = async () => ((await get('/api/chat')).messages as any[]).filter((m) => m.role === 'chief' || (m.role === 'system' && !m.card)).length;
 
     // 1) 向导
-    const setup = await post('/api/setup', { name: '试跑公司', mission: '验证 Minko 公司模型', chief: { adapter: key, name: '总控' } });
+    const setup = await post('/api/setup', { name: '试跑公司', mission: '验证 MinkGo 公司模型', chief: { adapter: key, name: '总控' } });
     assert.equal(setup.status, 201, JSON.stringify(setup.json));
 
     // 2) 对话：最多 3 轮，直到总控提交招聘 + 立项两个提议
     const asks = [
-      `我想做一个很小的非代码项目：在一个新的托管工作区里写一份 README.md，用一句话介绍“Minko 是一人 AI 公司的总控台”。需要招一名内容写作员工（岗位 writer，工具 ${key}，员工 id 用 writer1）来做。项目 id 用 intro。需求就这些，请直接提交招聘提议和立项提议（立项时附带第一个计划），不用再问我。`,
+      `我想做一个很小的非代码项目：在一个新的托管工作区里写一份 README.md，用一句话介绍“MinkGo 是一人 AI 公司的总控台”。需要招一名内容写作员工（岗位 writer，工具 ${key}，员工 id 用 writer1）来做。项目 id 用 intro。需求就这些，请直接提交招聘提议和立项提议（立项时附带第一个计划），不用再问我。`,
       '信息已经够了，请按你的理解直接调用 propose_hire 和 propose_project 提交。',
       '请现在就提交，两个提议都要。',
     ];
@@ -205,7 +205,7 @@ describe('真实总控（MINKO_LIVE_CHIEF）', () => {
     let planId = pr.json.proposal.result.planId as string | undefined;
     if (!planId) {
       const projectId = pr.json.proposal.result.projectId as string;
-      planId = (await post('/api/plans', { projectId, title: '写 README', goal: '在仓库根目录写 README.md，一句话介绍 Minko。' })).json.plan.id as string;
+      planId = (await post('/api/plans', { projectId, title: '写 README', goal: '在仓库根目录写 README.md，一句话介绍 MinkGo。' })).json.plan.id as string;
       await post(`/api/plans/${planId}/events`, { type: 'BOSS_REQUEST' });
     }
 
