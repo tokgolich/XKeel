@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import type { PlanCtx, PlanState, TaskCtx, TaskState } from '@xkeel/core';
+import type { ExecutionMode, InputTrust, PlanCtx, PlanState, TaskCtx, TaskState } from '@xkeel/core';
 
 import type { EventBus, StoredEvent } from '../events/bus.ts';
 import { migrate } from './migrations.ts';
@@ -26,6 +26,16 @@ export interface PlanRow {
   readonly integrationPath: string | null;
   /** 主管 ask_boss 登记、待老板答复的问题 */
   readonly bossQuestion: { question: string; options: string[]; recommended?: number | null } | null;
+  /** 计划级输入来源信任度（迁移 v9）：单调收紧，不可放宽 */
+  readonly inputTrust: InputTrust;
+  /** 是否启用过夜续航模式（迁移 v9） */
+  readonly overnightEnabled: boolean;
+  /** 过夜续航截止时间 ISO（迁移 v9） */
+  readonly overnightDeadlineAt: string | null;
+  /** 崩溃 / 网络失败 / 会话冷启动自动续跑上限（迁移 v9，与限流等待分离） */
+  readonly maxCrashResumes: number;
+  /** 安全事后核对异常冻结原因（非 null 时阻断派发、合并与外部认领；迁移 v9） */
+  readonly frozenReason: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -45,6 +55,28 @@ export interface TaskRow {
   readonly employeeSnapshot: unknown;
   readonly worktreePath: string | null;
   readonly sessionId: string | null;
+  /** sessionId 所属的适配器标识（防员工换工具后误续接；迁移 v9） */
+  readonly sessionAdapter: string | null;
+  /** 请求的执行档位（可空，缺省按项目有效默认档解析；迁移 v9） */
+  readonly requestedMode: ExecutionMode | null;
+  /** 本任务实际生效的执行档位（迁移 v9） */
+  readonly effectiveMode: ExecutionMode;
+  /** 活动子进程组 PID（迁移 v9） */
+  readonly activePgid: number | null;
+  /** 活动子进程启动时间（ps lstart，防 PID 复用误杀；迁移 v9） */
+  readonly activeProcStartedAt: string | null;
+  /** 活动子进程命令特征前缀（清理前双校验；迁移 v9） */
+  readonly activeProcCmdSig: string | null;
+  /** 主仓运行前关键配置 / hooks / packed-refs / refs 快照 JSON（迁移 v9） */
+  readonly preRunGitSnapshotJson: string | null;
+  /** 自动续跑唤醒时间 ISO（迁移 v9） */
+  readonly resumeAfterAt: string | null;
+  /** 限流等待自动续跑次数（与崩溃计数分离；迁移 v9） */
+  readonly rateLimitResumeCount: number;
+  /** 崩溃 / 网络失败 / 冷启动自动续跑次数（与限流计数分离；迁移 v9） */
+  readonly crashResumeCount: number;
+  /** 沙箱 EPERM / 路径拒绝记录（去重数组；迁移 v9） */
+  readonly sandboxDenials: readonly string[];
   readonly result: unknown;
   readonly verify: unknown;
   readonly diffStat: string | null;
@@ -58,6 +90,38 @@ export interface TaskRow {
   readonly escalatedAt: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
+}
+
+/** 项目级无沙箱授权（仅存 Daemon 本地 SQLite，绝不写入业务仓库；迁移 v9） */
+export interface ProjectTrustGrant {
+  readonly projectId: string;
+  readonly machineIdHash: string;
+  readonly repoRealpath: string;
+  readonly remoteOriginSafe: string;
+  readonly mode: 'unsandboxed';
+  readonly grantedAt: string;
+  readonly expiresAt: string;
+  readonly lastUsedAt: string;
+  readonly latestTagSnapshot: string;
+  readonly deployFilesHash: string;
+  readonly revokedAt: string | null;
+  readonly revokeReason: string | null;
+}
+
+/** Daemon 合法 Git 引用写入登记（落库防崩溃后事后核对误冻结；迁移 v9） */
+export interface DaemonGitWrite {
+  readonly id: string;
+  readonly projectId: string;
+  readonly refName: string;
+  readonly newOid: string;
+  readonly recordedAt: string;
+}
+
+/** 活动子进程组身份（重启清理前用于防 PID 复用双校验） */
+export interface ActiveProcessInfo {
+  readonly pgid: number;
+  readonly startedAt: string;
+  readonly cmdSig: string;
 }
 
 export interface ApprovalRow {
@@ -98,6 +162,11 @@ export interface TaskRuntimePatch {
   employeeSnapshot?: unknown;
   worktreePath?: string | null;
   sessionId?: string | null;
+  sessionAdapter?: string | null;
+  requestedMode?: ExecutionMode | null;
+  effectiveMode?: ExecutionMode;
+  preRunGitSnapshotJson?: string | null;
+  resumeAfterAt?: string | null;
   result?: unknown;
   verify?: unknown;
   diffStat?: string | null;
@@ -169,6 +238,11 @@ interface RawPlan {
   manager_wakes: number;
   integration_path: string | null;
   boss_question_json: string | null;
+  input_trust?: string;
+  overnight_enabled?: number;
+  overnight_deadline_at?: string | null;
+  max_crash_resumes?: number;
+  frozen_reason?: string | null;
   title: string;
   goal: string;
   state: string;
@@ -183,6 +257,17 @@ interface RawTask {
   employee_snapshot_json: string | null;
   worktree_path: string | null;
   session_id: string | null;
+  session_adapter?: string | null;
+  requested_mode?: string | null;
+  effective_mode?: string;
+  active_pgid?: number | null;
+  active_proc_started_at?: string | null;
+  active_proc_cmd_sig?: string | null;
+  pre_run_git_snapshot_json?: string | null;
+  resume_after_at?: string | null;
+  rate_limit_resume_count?: number;
+  crash_resume_count?: number;
+  sandbox_denials_json?: string;
   result_json: string | null;
   verify_json: string | null;
   diff_stat: string | null;
@@ -203,6 +288,29 @@ interface RawTask {
   updated_at: string;
 }
 
+interface RawTrustGrant {
+  project_id: string;
+  machine_id_hash: string;
+  repo_realpath: string;
+  remote_origin_safe: string;
+  mode: string;
+  granted_at: string;
+  expires_at: string;
+  last_used_at: string;
+  latest_tag_snapshot: string;
+  deploy_files_hash: string;
+  revoked_at: string | null;
+  revoke_reason: string | null;
+}
+
+interface RawDaemonGitWrite {
+  id: string;
+  project_id: string;
+  ref_name: string;
+  new_oid: string;
+  recorded_at: string;
+}
+
 interface RawEvent {
   seq: number;
   ts: string;
@@ -221,6 +329,11 @@ const toPlan = (r: RawPlan): PlanRow => ({
   managerWakes: r.manager_wakes,
   integrationPath: r.integration_path,
   bossQuestion: parseOrNull(r.boss_question_json) as PlanRow['bossQuestion'],
+  inputTrust: r.input_trust === 'trusted_local' ? 'trusted_local' : 'untrusted_external',
+  overnightEnabled: Number(r.overnight_enabled ?? 0) === 1,
+  overnightDeadlineAt: r.overnight_deadline_at ?? null,
+  maxCrashResumes: r.max_crash_resumes ?? 3,
+  frozenReason: r.frozen_reason ?? null,
   title: r.title,
   goal: r.goal,
   state: r.state as PlanState,
@@ -229,6 +342,12 @@ const toPlan = (r: RawPlan): PlanRow => ({
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
+
+const toExecutionMode = (v: string | null | undefined): ExecutionMode =>
+  v === 'auto_in_sandbox' || v === 'unsandboxed' ? v : 'guarded';
+
+const toOptionalExecutionMode = (v: string | null | undefined): ExecutionMode | null =>
+  v === 'guarded' || v === 'auto_in_sandbox' || v === 'unsandboxed' ? v : null;
 
 const toTask = (r: RawTask): TaskRow => ({
   id: r.id,
@@ -244,6 +363,17 @@ const toTask = (r: RawTask): TaskRow => ({
   employeeSnapshot: parseOrNull(r.employee_snapshot_json),
   worktreePath: r.worktree_path,
   sessionId: r.session_id,
+  sessionAdapter: r.session_adapter ?? null,
+  requestedMode: toOptionalExecutionMode(r.requested_mode),
+  effectiveMode: toExecutionMode(r.effective_mode),
+  activePgid: r.active_pgid ?? null,
+  activeProcStartedAt: r.active_proc_started_at ?? null,
+  activeProcCmdSig: r.active_proc_cmd_sig ?? null,
+  preRunGitSnapshotJson: r.pre_run_git_snapshot_json ?? null,
+  resumeAfterAt: r.resume_after_at ?? null,
+  rateLimitResumeCount: r.rate_limit_resume_count ?? 0,
+  crashResumeCount: r.crash_resume_count ?? 0,
+  sandboxDenials: r.sandbox_denials_json ? (JSON.parse(r.sandbox_denials_json) as string[]) : [],
   result: parseOrNull(r.result_json),
   verify: parseOrNull(r.verify_json),
   diffStat: r.diff_stat,
@@ -253,6 +383,29 @@ const toTask = (r: RawTask): TaskRow => ({
   escalatedAt: r.escalated_at ?? null,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
+});
+
+const toTrustGrant = (r: RawTrustGrant): ProjectTrustGrant => ({
+  projectId: r.project_id,
+  machineIdHash: r.machine_id_hash,
+  repoRealpath: r.repo_realpath,
+  remoteOriginSafe: r.remote_origin_safe,
+  mode: r.mode as 'unsandboxed',
+  grantedAt: r.granted_at,
+  expiresAt: r.expires_at,
+  lastUsedAt: r.last_used_at,
+  latestTagSnapshot: r.latest_tag_snapshot,
+  deployFilesHash: r.deploy_files_hash,
+  revokedAt: r.revoked_at,
+  revokeReason: r.revoke_reason,
+});
+
+const toDaemonGitWrite = (r: RawDaemonGitWrite): DaemonGitWrite => ({
+  id: r.id,
+  projectId: r.project_id,
+  refName: r.ref_name,
+  newOid: r.new_oid,
+  recordedAt: r.recorded_at,
 });
 
 const toEvent = (r: RawEvent): StoredEvent => ({
@@ -559,11 +712,38 @@ export class Store {
       .reverse();
   }
 
-  insertPlan(p: { id: string; projectId: string; title: string; goal: string; state: PlanState; ctx: PlanCtx }): PlanRow {
+  insertPlan(p: {
+    id: string;
+    projectId: string;
+    title: string;
+    goal: string;
+    state: PlanState;
+    ctx: PlanCtx;
+    inputTrust?: InputTrust;
+    overnightEnabled?: boolean;
+    overnightDeadlineAt?: string | null;
+    maxCrashResumes?: number;
+  }): PlanRow {
     const now = new Date().toISOString();
     this.db
-      .prepare('INSERT INTO plans (id, project_id, title, goal, state, ctx_json, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)')
-      .run(p.id, p.projectId, p.title, p.goal, p.state, JSON.stringify(p.ctx), now, now);
+      .prepare(
+        `INSERT INTO plans (id, project_id, title, goal, state, ctx_json, input_trust, overnight_enabled, overnight_deadline_at, max_crash_resumes, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      )
+      .run(
+        p.id,
+        p.projectId,
+        p.title,
+        p.goal,
+        p.state,
+        JSON.stringify(p.ctx),
+        p.inputTrust ?? 'trusted_local',
+        p.overnightEnabled ? 1 : 0,
+        p.overnightDeadlineAt ?? null,
+        p.maxCrashResumes ?? 3,
+        now,
+        now,
+      );
     return this.getPlan(p.id) as PlanRow;
   }
 
@@ -592,15 +772,32 @@ export class Store {
     employeeId: string | null;
     dependsOn: readonly string[];
     ownedPaths?: readonly string[];
+    requestedMode?: ExecutionMode | null;
+    effectiveMode?: ExecutionMode;
     state: TaskState;
     ctx: TaskCtx;
   }): TaskRow {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        'INSERT INTO tasks (id, plan_id, title, brief, employee_id, depends_on_json, owned_paths_json, state, ctx_json, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)',
+        `INSERT INTO tasks (id, plan_id, title, brief, employee_id, depends_on_json, owned_paths_json, requested_mode, effective_mode, state, ctx_json, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       )
-      .run(t.id, t.planId, t.title, t.brief, t.employeeId, JSON.stringify(t.dependsOn), JSON.stringify(t.ownedPaths ?? []), t.state, JSON.stringify(t.ctx), now, now);
+      .run(
+        t.id,
+        t.planId,
+        t.title,
+        t.brief,
+        t.employeeId,
+        JSON.stringify(t.dependsOn),
+        JSON.stringify(t.ownedPaths ?? []),
+        t.requestedMode ?? null,
+        t.effectiveMode ?? 'guarded',
+        t.state,
+        JSON.stringify(t.ctx),
+        now,
+        now,
+      );
     return this.getTask(t.id) as TaskRow;
   }
 
@@ -640,6 +837,11 @@ export class Store {
       employeeSnapshot: 'employee_snapshot_json',
       worktreePath: 'worktree_path',
       sessionId: 'session_id',
+      sessionAdapter: 'session_adapter',
+      requestedMode: 'requested_mode',
+      effectiveMode: 'effective_mode',
+      preRunGitSnapshotJson: 'pre_run_git_snapshot_json',
+      resumeAfterAt: 'resume_after_at',
       result: 'result_json',
       verify: 'verify_json',
       diffStat: 'diff_stat',
@@ -651,6 +853,223 @@ export class Store {
     };
     this.patch('tasks', id, cols, patch as Record<string, unknown>, ['employeeSnapshot', 'result', 'verify', 'diffFiles', 'ownedPaths']);
     return this.getTask(id) as TaskRow;
+  }
+
+  // ───────────── M1：过夜配置、计划冻结、信任授权与合法 Git 写入登记（迁移 v9） ─────────────
+
+  /** 设置计划的过夜续航配置 */
+  setPlanOvernight(planId: string, opts: { enabled: boolean; deadlineAt?: string | null; maxCrashResumes?: number }): PlanRow {
+    if (opts.maxCrashResumes !== undefined && (!Number.isInteger(opts.maxCrashResumes) || opts.maxCrashResumes < 0)) {
+      throw new Error(`maxCrashResumes 必须为非负整数，收到：${opts.maxCrashResumes}`);
+    }
+    const sets = ['overnight_enabled = ?', 'updated_at = ?'];
+    const args: Array<string | number | null> = [opts.enabled ? 1 : 0, new Date().toISOString()];
+    if (opts.deadlineAt !== undefined) {
+      sets.push('overnight_deadline_at = ?');
+      args.push(opts.deadlineAt);
+    }
+    if (opts.maxCrashResumes !== undefined) {
+      sets.push('max_crash_resumes = ?');
+      args.push(opts.maxCrashResumes);
+    }
+    const r = this.db.prepare(`UPDATE plans SET ${sets.join(', ')} WHERE id = ?`).run(...args, planId);
+    if (r.changes !== 1) throw new Error(`plans ${planId} 不存在`);
+    return this.getPlan(planId) as PlanRow;
+  }
+
+  /**
+   * 计划级输入来源单调收紧：一旦变为 untrusted_external，永远不可放宽回 trusted_local。
+   * 使用单条 SQL CASE 原子执行，避免并发读改写放宽。
+   */
+  tightenPlanInputTrust(planId: string, trust: InputTrust): PlanRow {
+    const incoming: InputTrust = trust === 'trusted_local' ? 'trusted_local' : 'untrusted_external';
+    const r = this.db
+      .prepare(
+        `UPDATE plans
+         SET input_trust = CASE
+           WHEN input_trust = 'untrusted_external' OR ? = 'untrusted_external' THEN 'untrusted_external'
+           ELSE 'trusted_local'
+         END,
+         updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(incoming, new Date().toISOString(), planId);
+    if (r.changes !== 1) throw new Error(`plans ${planId} 不存在`);
+    return this.getPlan(planId) as PlanRow;
+  }
+
+  /** 冻结计划：写入冻结原因，阻断后续派发、审批合并与外部认领 */
+  freezePlan(planId: string, reason: string): PlanRow {
+    const trimmed = reason.trim();
+    if (!trimmed) throw new Error('冻结原因不能为空');
+    const r = this.db.prepare('UPDATE plans SET frozen_reason = ?, updated_at = ? WHERE id = ?').run(trimmed, new Date().toISOString(), planId);
+    if (r.changes !== 1) throw new Error(`plans ${planId} 不存在`);
+    return this.getPlan(planId) as PlanRow;
+  }
+
+  /** 老板经控制台核查后显式解冻计划 */
+  unfreezePlan(planId: string): PlanRow {
+    const r = this.db.prepare('UPDATE plans SET frozen_reason = NULL, updated_at = ? WHERE id = ?').run(new Date().toISOString(), planId);
+    if (r.changes !== 1) throw new Error(`plans ${planId} 不存在`);
+    return this.getPlan(planId) as PlanRow;
+  }
+
+  /** 设置任务生效执行档位（可选同时记录 requestedMode） */
+  setTaskEffectiveMode(taskId: string, effectiveMode: ExecutionMode, requestedMode?: ExecutionMode | null): TaskRow {
+    const now = new Date().toISOString();
+    const r =
+      requestedMode !== undefined
+        ? this.db.prepare('UPDATE tasks SET effective_mode = ?, requested_mode = ?, updated_at = ? WHERE id = ?').run(effectiveMode, requestedMode, now, taskId)
+        : this.db.prepare('UPDATE tasks SET effective_mode = ?, updated_at = ? WHERE id = ?').run(effectiveMode, now, taskId);
+    if (r.changes !== 1) throw new Error(`tasks ${taskId} 不存在`);
+    return this.getTask(taskId) as TaskRow;
+  }
+
+  /** 原子写入任务会话 ID 与所属适配器（清空 sessionId 时同步清空 sessionAdapter） */
+  setTaskSession(taskId: string, sessionId: string | null, adapter: string | null): TaskRow {
+    const r = this.db
+      .prepare('UPDATE tasks SET session_id = ?, session_adapter = ?, updated_at = ? WHERE id = ?')
+      .run(sessionId, sessionId === null ? null : adapter, new Date().toISOString(), taskId);
+    if (r.changes !== 1) throw new Error(`tasks ${taskId} 不存在`);
+    return this.getTask(taskId) as TaskRow;
+  }
+
+  /** 落库或清空活动子进程组身份（重启清理前防 PID 复用双校验） */
+  setTaskActiveProcess(taskId: string, proc: ActiveProcessInfo | null): TaskRow {
+    if (proc !== null && (!Number.isInteger(proc.pgid) || proc.pgid <= 0)) {
+      throw new Error(`activePgid 必须为正整数，收到：${proc.pgid}`);
+    }
+    const r = this.db
+      .prepare('UPDATE tasks SET active_pgid = ?, active_proc_started_at = ?, active_proc_cmd_sig = ?, updated_at = ? WHERE id = ?')
+      .run(proc?.pgid ?? null, proc?.startedAt ?? null, proc?.cmdSig ?? null, new Date().toISOString(), taskId);
+    if (r.changes !== 1) throw new Error(`tasks ${taskId} 不存在`);
+    return this.getTask(taskId) as TaskRow;
+  }
+
+  /** 落库或清空任务运行前主仓快照 JSON */
+  setTaskPreRunGitSnapshot(taskId: string, snapshotJson: string | null): TaskRow {
+    const r = this.db
+      .prepare('UPDATE tasks SET pre_run_git_snapshot_json = ?, updated_at = ? WHERE id = ?')
+      .run(snapshotJson, new Date().toISOString(), taskId);
+    if (r.changes !== 1) throw new Error(`tasks ${taskId} 不存在`);
+    return this.getTask(taskId) as TaskRow;
+  }
+
+  /**
+   * 登记任务自动续跑唤醒时间，并按类别原子递增分离计数器：
+   * - 'rate_limit'：递增 rate_limit_resume_count（不受崩溃上限挤占）
+   * - 'crash'：递增 crash_resume_count（崩溃 / 网络失败 / 会话冷启动）
+   */
+  scheduleTaskAutoResume(taskId: string, opts: { resumeAfterAt: string | null; kind: 'rate_limit' | 'crash' }): TaskRow {
+    const col = opts.kind === 'rate_limit' ? 'rate_limit_resume_count' : 'crash_resume_count';
+    const r = this.db
+      .prepare(`UPDATE tasks SET resume_after_at = ?, ${col} = ${col} + 1, updated_at = ? WHERE id = ?`)
+      .run(opts.resumeAfterAt, new Date().toISOString(), taskId);
+    if (r.changes !== 1) throw new Error(`tasks ${taskId} 不存在`);
+    return this.getTask(taskId) as TaskRow;
+  }
+
+  /** 去重追加任务的沙箱 EPERM / 路径拒绝记录 */
+  appendTaskSandboxDenials(taskId: string, denials: readonly string[]): TaskRow {
+    return this.transaction(() => {
+      const task = this.getTask(taskId);
+      if (!task) throw new Error(`tasks ${taskId} 不存在`);
+      const seen = new Set(task.sandboxDenials);
+      const merged = [...task.sandboxDenials];
+      for (const raw of denials) {
+        const entry = raw.trim();
+        if (!entry || seen.has(entry)) continue;
+        seen.add(entry);
+        merged.push(entry);
+      }
+      this.db.prepare('UPDATE tasks SET sandbox_denials_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(merged), new Date().toISOString(), taskId);
+      return this.getTask(taskId) as TaskRow;
+    });
+  }
+
+  getProjectTrustGrant(projectId: string): ProjectTrustGrant | null {
+    const r = this.db.prepare('SELECT * FROM project_trust_grants WHERE project_id = ?').get(projectId) as RawTrustGrant | undefined;
+    return r ? toTrustGrant(r) : null;
+  }
+
+  upsertProjectTrustGrant(grant: ProjectTrustGrant): ProjectTrustGrant {
+    this.db
+      .prepare(
+        `INSERT INTO project_trust_grants (
+           project_id, machine_id_hash, repo_realpath, remote_origin_safe, mode,
+           granted_at, expires_at, last_used_at, latest_tag_snapshot, deploy_files_hash,
+           revoked_at, revoke_reason
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id) DO UPDATE SET
+           machine_id_hash = excluded.machine_id_hash,
+           repo_realpath = excluded.repo_realpath,
+           remote_origin_safe = excluded.remote_origin_safe,
+           mode = excluded.mode,
+           granted_at = excluded.granted_at,
+           expires_at = excluded.expires_at,
+           last_used_at = excluded.last_used_at,
+           latest_tag_snapshot = excluded.latest_tag_snapshot,
+           deploy_files_hash = excluded.deploy_files_hash,
+           revoked_at = excluded.revoked_at,
+           revoke_reason = excluded.revoke_reason`,
+      )
+      .run(
+        grant.projectId,
+        grant.machineIdHash,
+        grant.repoRealpath,
+        grant.remoteOriginSafe,
+        grant.mode,
+        grant.grantedAt,
+        grant.expiresAt,
+        grant.lastUsedAt,
+        grant.latestTagSnapshot,
+        grant.deployFilesHash,
+        grant.revokedAt,
+        grant.revokeReason,
+      );
+    return this.getProjectTrustGrant(grant.projectId) as ProjectTrustGrant;
+  }
+
+  /**
+   * 刷新项目级无沙箱授权的最近使用时间（14 天不活跃窗口）。
+   * 安全红线（AC-4.2）：仅允许由控制台浏览器 HttpOnly Cookie 批准计划或显式续期调用；
+   * CLI（xkeel run）与定时自动化严禁调用此方法。
+   */
+  touchProjectTrustGrantUsed(projectId: string, nowIso = new Date().toISOString()): ProjectTrustGrant | null {
+    const r = this.db.prepare('UPDATE project_trust_grants SET last_used_at = ? WHERE project_id = ? AND revoked_at IS NULL').run(nowIso, projectId);
+    if (r.changes !== 1) return null;
+    return this.getProjectTrustGrant(projectId);
+  }
+
+  revokeProjectTrustGrant(projectId: string, reason: string, nowIso = new Date().toISOString()): ProjectTrustGrant | null {
+    const r = this.db.prepare('UPDATE project_trust_grants SET revoked_at = ?, revoke_reason = ? WHERE project_id = ?').run(nowIso, reason, projectId);
+    if (r.changes !== 1) return null;
+    return this.getProjectTrustGrant(projectId);
+  }
+
+  listProjectTrustGrants(): ProjectTrustGrant[] {
+    return (this.db.prepare('SELECT * FROM project_trust_grants ORDER BY granted_at DESC, project_id ASC').all() as unknown as RawTrustGrant[]).map(toTrustGrant);
+  }
+
+  /** 登记一条 Daemon 合法的 Git 引用写入（供无沙箱事后核对豁免合法写入） */
+  recordDaemonGitWrite(entry: { id?: string; projectId: string; refName: string; newOid: string; recordedAt?: string }): DaemonGitWrite {
+    const id = entry.id ?? randomUUID();
+    const recordedAt = entry.recordedAt ?? new Date().toISOString();
+    this.db
+      .prepare('INSERT INTO daemon_git_writes (id, project_id, ref_name, new_oid, recorded_at) VALUES (?, ?, ?, ?, ?)')
+      .run(id, entry.projectId, entry.refName, entry.newOid, recordedAt);
+    return { id, projectId: entry.projectId, refName: entry.refName, newOid: entry.newOid, recordedAt };
+  }
+
+  listDaemonGitWrites(projectId: string, sinceIso?: string): DaemonGitWrite[] {
+    const rows = sinceIso
+      ? this.db.prepare('SELECT * FROM daemon_git_writes WHERE project_id = ? AND recorded_at >= ? ORDER BY recorded_at ASC, id ASC').all(projectId, sinceIso)
+      : this.db.prepare('SELECT * FROM daemon_git_writes WHERE project_id = ? ORDER BY recorded_at ASC, id ASC').all(projectId);
+    return (rows as unknown as RawDaemonGitWrite[]).map(toDaemonGitWrite);
+  }
+
+  pruneDaemonGitWrites(beforeIso: string): number {
+    return Number(this.db.prepare('DELETE FROM daemon_git_writes WHERE recorded_at < ?').run(beforeIso).changes);
   }
 
   private patch(table: 'plans' | 'tasks', id: string, cols: Record<string, string>, patch: Record<string, unknown>, jsonKeys: string[]): void {

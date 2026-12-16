@@ -242,6 +242,51 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE tasks ADD COLUMN owned_paths_json TEXT NOT NULL DEFAULT '[]';
     `,
   },
+  {
+    version: 9,
+    name: 'overnight_trust_and_resume',
+    // M1：项目级无沙箱信任授权、Daemon 合法 Git 写入登记、计划级来源/过夜/冻结态与任务权限/进程身份/分离续跑计数
+    sql: `
+      CREATE TABLE project_trust_grants (
+        project_id           TEXT PRIMARY KEY,
+        machine_id_hash      TEXT NOT NULL,
+        repo_realpath        TEXT NOT NULL,
+        remote_origin_safe   TEXT NOT NULL DEFAULT '',
+        mode                 TEXT NOT NULL,
+        granted_at           TEXT NOT NULL,
+        expires_at           TEXT NOT NULL,
+        last_used_at         TEXT NOT NULL,
+        latest_tag_snapshot  TEXT NOT NULL DEFAULT '',
+        deploy_files_hash    TEXT NOT NULL DEFAULT '',
+        revoked_at           TEXT,
+        revoke_reason        TEXT
+      );
+      CREATE TABLE daemon_git_writes (
+        id                   TEXT PRIMARY KEY,
+        project_id           TEXT NOT NULL,
+        ref_name             TEXT NOT NULL,
+        new_oid              TEXT NOT NULL,
+        recorded_at          TEXT NOT NULL
+      );
+      CREATE INDEX idx_daemon_git_writes_project_ref ON daemon_git_writes(project_id, ref_name);
+      ALTER TABLE plans ADD COLUMN input_trust TEXT NOT NULL DEFAULT 'trusted_local';
+      ALTER TABLE plans ADD COLUMN overnight_enabled INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE plans ADD COLUMN overnight_deadline_at TEXT;
+      ALTER TABLE plans ADD COLUMN max_crash_resumes INTEGER NOT NULL DEFAULT 3;
+      ALTER TABLE plans ADD COLUMN frozen_reason TEXT;
+      ALTER TABLE tasks ADD COLUMN requested_mode TEXT;
+      ALTER TABLE tasks ADD COLUMN effective_mode TEXT NOT NULL DEFAULT 'guarded';
+      ALTER TABLE tasks ADD COLUMN session_adapter TEXT;
+      ALTER TABLE tasks ADD COLUMN active_pgid INTEGER;
+      ALTER TABLE tasks ADD COLUMN active_proc_started_at TEXT;
+      ALTER TABLE tasks ADD COLUMN active_proc_cmd_sig TEXT;
+      ALTER TABLE tasks ADD COLUMN pre_run_git_snapshot_json TEXT;
+      ALTER TABLE tasks ADD COLUMN resume_after_at TEXT;
+      ALTER TABLE tasks ADD COLUMN rate_limit_resume_count INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE tasks ADD COLUMN crash_resume_count INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE tasks ADD COLUMN sandbox_denials_json TEXT NOT NULL DEFAULT '[]';
+    `,
+  },
 ];
 
 /** 迁移前备份（Phase 3c E7）：换新版安装包就等于在真实数据上跑迁移，降级又会被拒绝，备份是唯一的回退途径 */

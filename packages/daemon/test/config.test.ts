@@ -2,7 +2,7 @@
  * 公司配置（RFC §5）：YAML + Zod 校验、整体生效 / 整体不生效、热加载失败保留旧配置。
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -155,5 +155,167 @@ describe('公司模型（公司模型修订 §2、§3、§5）', () => {
     assert.equal(snap.roles.size, 0);
     assert.deepEqual([...permissionsOf(snap, 'mgr')].sort(), ['ask_boss', 'manage_plan']);
     assert.deepEqual([...permissionsOf(snap, 'dev')], []);
+  });
+});
+
+describe('M1 项目执行模式与沙箱白名单校验（AC-5）', () => {
+  it('默认 executionMode 为 guarded 且 sandbox 默认为空；支持合法 auto_in_sandbox 与合法外部目录', () => {
+    const { companyDir, cfg, repo } = fixture();
+    const defaultSnap = loadCompanyConfig(companyDir);
+    assert.equal(defaultSnap.projects.get('demo')?.executionMode, 'guarded');
+    assert.deepEqual(defaultSnap.projects.get('demo')?.sandbox, { extraRead: [], extraWrite: [] });
+
+    const root = mkdtempSync(path.join(tmpdir(), 'xkeel-sbx-ok-'));
+    roots.push(root);
+    const fakeHome = path.join(root, 'home');
+    const fakeDataDir = path.join(root, 'data');
+    const docsDir = path.join(fakeHome, 'shared-docs');
+    const outDir = path.join(root, 'allowed-out');
+    mkdirSync(docsDir, { recursive: true });
+    mkdirSync(outDir, { recursive: true });
+
+    writeFileSync(
+      path.join(cfg, 'projects', 'demo.yaml'),
+      [
+        'id: demo',
+        'name: 演示项目',
+        `repo: ${JSON.stringify(repo)}`,
+        'manager: mgr',
+        'executionMode: auto_in_sandbox',
+        'sandbox:',
+        '  extraRead:',
+        '    - ~/shared-docs',
+        '  extraWrite:',
+        `    - ${JSON.stringify(outDir)}`,
+      ].join('\n') + '\n',
+    );
+    const snap = loadCompanyConfig(companyDir, { homeDir: fakeHome, dataDir: fakeDataDir });
+    assert.equal(snap.projects.get('demo')?.executionMode, 'auto_in_sandbox');
+    assert.deepEqual(snap.projects.get('demo')?.sandbox, {
+      extraRead: ['~/shared-docs'],
+      extraWrite: [outDir],
+    });
+  });
+
+  it('executionMode 严格拒绝 unsandboxed（绝不进项目 YAML）', () => {
+    const { companyDir, cfg, repo } = fixture();
+    writeFileSync(
+      path.join(cfg, 'projects', 'demo.yaml'),
+      `id: demo\nname: 演示\nrepo: ${JSON.stringify(repo)}\nmanager: mgr\nexecutionMode: unsandboxed\n`,
+    );
+    assert.throws(() => loadCompanyConfig(companyDir), ConfigError);
+  });
+
+  it('sandbox.extraRead / extraWrite 拒绝相对路径、控制字符、根目录、主目录与受保护/凭据/运行态目录重叠', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'xkeel-sbx-deny-'));
+    roots.push(root);
+    const fakeHome = path.join(root, 'home');
+    const fakeDataDir = path.join(root, 'custom-data');
+    mkdirSync(path.join(fakeHome, '.ssh'), { recursive: true });
+    mkdirSync(fakeDataDir, { recursive: true });
+    // 符号链接企图绕过到 ~/.ssh
+    const evilLink = path.join(fakeHome, 'innocent-link');
+    symlinkSync(path.join(fakeHome, '.ssh'), evilLink);
+
+    const badCases: Array<{ field: 'extraRead' | 'extraWrite'; value: string; expect: RegExp }> = [
+      { field: 'extraRead', value: 'relative/path', expect: /必须是绝对路径或以 ~\/ 开头的路径/ },
+      { field: 'extraWrite', value: '../escape', expect: /必须是绝对路径或以 ~\/ 开头的路径/ },
+      { field: 'extraRead', value: '/tmp/bad\u0000path', expect: /控制字符/ },
+      { field: 'extraRead', value: '/', expect: /根目录 \// },
+      { field: 'extraWrite', value: '~', expect: /用户主目录/ },
+      { field: 'extraRead', value: fakeHome, expect: /用户主目录/ },
+      { field: 'extraRead', value: '~/.ssh', expect: /受保护目录 ~\/\.ssh/ },
+      { field: 'extraRead', value: '~/.ssh/id_rsa', expect: /受保护目录 ~\/\.ssh/ },
+      { field: 'extraRead', value: '~/.config', expect: /受保护目录 ~\/\.config\/gh/ },
+      { field: 'extraWrite', value: '~/.config/gh/hosts.yml', expect: /受保护目录 ~\/\.config\/gh/ },
+      { field: 'extraRead', value: '~/.claude', expect: /受保护目录 ~\/\.claude\/\.credentials\.json/ },
+      { field: 'extraRead', value: '~/.codex/config.toml', expect: /Agent 凭据路径 ~\/\.codex/ },
+      { field: 'extraRead', value: '~/.claude.json', expect: /Agent 凭据路径 ~\/\.claude\.json/ },
+      { field: 'extraRead', value: '~/innocent-link', expect: /受保护目录 ~\/\.ssh/ },
+      { field: 'extraRead', value: fakeDataDir, expect: /Daemon 运行态目录/ },
+      { field: 'extraWrite', value: path.join(fakeDataDir, 'backups'), expect: /Daemon 运行态目录/ },
+    ];
+
+    for (const tc of badCases) {
+      const { companyDir, cfg, repo } = fixture();
+      writeFileSync(
+        path.join(cfg, 'projects', 'demo.yaml'),
+        `id: demo\nname: 演示\nrepo: ${JSON.stringify(repo)}\nmanager: mgr\nsandbox:\n  ${tc.field}:\n    - ${JSON.stringify(tc.value)}\n`,
+      );
+      assert.throws(
+        () => loadCompanyConfig(companyDir, { homeDir: fakeHome, dataDir: fakeDataDir }),
+        (e: unknown) => {
+          assert.ok(e instanceof ConfigError, `期望 ConfigError（用例 ${tc.field}=${tc.value}）`);
+          assert.match(e.issues.join('\n'), tc.expect, `用例 ${tc.field}=${tc.value} 报错应匹配 ${tc.expect}`);
+          return true;
+        },
+      );
+    }
+  });
+
+  it('writeCompanyFiles 校验临时副本时传入真实 companyDir 与 dataDir，能抓出指向真实 .xkeel 与 dataDir 的路径且不落盘', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'xkeel-repo-sbx-'));
+    roots.push(root);
+    const fakeHome = path.join(root, 'home');
+    const fakeDataDir = path.join(root, 'daemon-data');
+    mkdirSync(fakeHome, { recursive: true });
+    mkdirSync(fakeDataDir, { recursive: true });
+    const dir = path.join(root, 'company');
+    await createCompany({ dir, name: '安全公司', mission: '测试', chief: { name: '总控', adapter: 'claude' } });
+    const ws = await createManagedWorkspace(dir, 'app', '应用', '测试应用');
+    const headBefore = git(dir, 'rev-parse', 'HEAD');
+
+    // 1. 指向真实 <companyDir>/.xkeel（若临时副本未传 realCompanyDir 会漏拦！）
+    await assert.rejects(
+      writeCompanyFiles(
+        dir,
+        {
+          '.xkeel/projects/app.yaml': `id: app\nname: 应用\nrepo: ${JSON.stringify(ws)}\nsandbox:\n  extraRead:\n    - ${JSON.stringify(path.join(dir, '.xkeel', 'projects'))}\n`,
+        },
+        '尝试放行真实 .xkeel',
+        { homeDir: fakeHome, dataDir: fakeDataDir },
+      ),
+      /公司配置目录/,
+    );
+
+    // 2. 指向包含真实 <companyDir>/.xkeel 的整个公司目录本身
+    await assert.rejects(
+      writeCompanyFiles(
+        dir,
+        {
+          '.xkeel/projects/app.yaml': `id: app\nname: 应用\nrepo: ${JSON.stringify(ws)}\nsandbox:\n  extraWrite:\n    - ${JSON.stringify(dir)}\n`,
+        },
+        '尝试放行整个公司目录',
+        { homeDir: fakeHome, dataDir: fakeDataDir },
+      ),
+      /公司配置目录/,
+    );
+
+    // 3. 指向自定义 dataDir
+    await assert.rejects(
+      writeCompanyFiles(
+        dir,
+        {
+          '.xkeel/projects/app.yaml': `id: app\nname: 应用\nrepo: ${JSON.stringify(ws)}\nsandbox:\n  extraRead:\n    - ${JSON.stringify(fakeDataDir)}\n`,
+        },
+        '尝试放行 dataDir',
+        { homeDir: fakeHome, dataDir: fakeDataDir },
+      ),
+      /Daemon 运行态目录/,
+    );
+
+    assert.equal(existsSync(path.join(dir, '.xkeel', 'projects', 'app.yaml')), false, '校验失败不落盘');
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), headBefore, '校验失败不产生提交');
+
+    // 4. 放行公司目录内非 .xkeel 的 knowledge 目录可通过并提交
+    const okSnap = await writeCompanyFiles(
+      dir,
+      {
+        '.xkeel/projects/app.yaml': `id: app\nname: 应用\nrepo: ${JSON.stringify(ws)}\nsandbox:\n  extraRead:\n    - ${JSON.stringify(path.join(dir, 'knowledge'))}\n`,
+      },
+      '放行知识库只读',
+      { homeDir: fakeHome, dataDir: fakeDataDir },
+    );
+    assert.deepEqual(okSnap.projects.get('app')?.sandbox.extraRead, [path.join(dir, 'knowledge')]);
   });
 });

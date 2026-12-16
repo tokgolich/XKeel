@@ -13,7 +13,7 @@ import { runGit } from '@xkeel/core';
 import { dump } from 'js-yaml';
 
 import { DAEMON_IDENTITY } from '../runtime/git-ops.ts';
-import { loadCompanyConfig, type CompanySnapshot } from './company-config.ts';
+import { loadCompanyConfig, type CompanySnapshot, type LoadCompanyConfigOptions } from './company-config.ts';
 import { charterTemplate, ROLE_TEMPLATES } from './templates.ts';
 
 export const toYaml = (o: unknown): string => dump(o, { lineWidth: 120, noRefs: true });
@@ -67,12 +67,22 @@ export async function createCompany(input: CreateCompanyInput): Promise<CompanyS
  * 写入（或删除）配置文件并提交：先在临时副本上整体校验，通过后才落盘。
  * files 的键为相对公司目录的路径，值为 null 表示删除。
  */
-export async function writeCompanyFiles(companyDir: string, files: Readonly<Record<string, string | null>>, message: string): Promise<CompanySnapshot> {
+export async function writeCompanyFiles(
+  companyDir: string,
+  files: Readonly<Record<string, string | null>>,
+  message: string,
+  opts?: Pick<LoadCompanyConfigOptions, 'dataDir' | 'homeDir'>,
+): Promise<CompanySnapshot> {
   const dir = path.resolve(companyDir);
   for (const rel of Object.keys(files)) {
     if (path.isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) throw new Error(`非法路径：${rel}`);
   }
-  // 临时副本校验（只复制 .xkeel）
+  const loadOpts: LoadCompanyConfigOptions = {
+    realCompanyDir: dir,
+    ...(opts?.dataDir !== undefined ? { dataDir: opts.dataDir } : {}),
+    ...(opts?.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
+  };
+  // 临时副本校验（只复制 .xkeel，传入真实 companyDir 与 dataDir 防止漏拦指向真实 .xkeel 的路径）
   const scratch = mkdtempSync(path.join(tmpdir(), 'xkeel-cfgcheck-'));
   try {
     cpSync(path.join(dir, '.xkeel'), path.join(scratch, '.xkeel'), { recursive: true });
@@ -85,7 +95,7 @@ export async function writeCompanyFiles(companyDir: string, files: Readonly<Reco
         writeFileSync(target, content);
       }
     }
-    loadCompanyConfig(scratch);
+    loadCompanyConfig(scratch, loadOpts);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -98,7 +108,7 @@ export async function writeCompanyFiles(companyDir: string, files: Readonly<Reco
     }
   }
   if (existsSync(path.join(dir, '.git'))) await commitAll(dir, message);
-  return loadCompanyConfig(dir);
+  return loadCompanyConfig(dir, loadOpts);
 }
 
 /** 托管工作区：<公司目录>/workspaces/<id>，git init + README 首次提交 */

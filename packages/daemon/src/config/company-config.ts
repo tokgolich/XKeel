@@ -14,7 +14,10 @@
  * 运行中的任务使用派单时写入的 employee_snapshot，不受热改影响（RFC §5）。
  */
 import { existsSync, readdirSync, readFileSync, watch, type FSWatcher } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
+
+import { AGENT_CREDENTIAL_PATHS, normalizePath, PROTECTED_HOME_DIRS } from '@xkeel/core';
 import {
   isValidTimezone,
   minIntervalMinutes,
@@ -30,6 +33,14 @@ import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
 import { z } from 'zod';
 
 const Id = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, '只允许小写字母、数字与连字符');
+
+/** 仅允许绝对路径或以 ~/ 开头的路径，禁止相对路径与控制字符 */
+const AbsOrTildePath = z
+  .string()
+  .min(1, '路径不能为空')
+  .max(1024, '路径过长')
+  .refine((p) => !/[\x00-\x1f\x7f]/.test(p), '路径不能包含控制字符')
+  .refine((p) => path.isAbsolute(p) || p === '~' || p.startsWith('~/'), '必须是绝对路径或以 ~/ 开头的路径');
 
 /** 公司模型修订 §5：权限 = 轮次里挂载的工具，由 Daemon 执行 */
 export const PERMISSIONS = ['boss_chat', 'propose_project', 'propose_hire', 'manage_plan', 'ask_boss'] as const;
@@ -85,6 +96,16 @@ export const ProjectSchema = z
       })
       .strict()
       .default({ copy: [] }),
+    /** 项目默认执行模式（unsandboxed 绝不写入项目 YAML，仅保存在 Daemon 本地 SQLite） */
+    executionMode: z.enum(['guarded', 'auto_in_sandbox'], { message: '只允许 guarded 或 auto_in_sandbox（unsandboxed 仅支持在控制台授权）' }).default('guarded'),
+    /** 项目手动沙箱路径白名单（仅启用 OS 沙箱时生效，禁止与受保护目录、凭据目录、真实 .xkeel 或 dataDir 重叠） */
+    sandbox: z
+      .object({
+        extraRead: z.array(AbsOrTildePath).default([]),
+        extraWrite: z.array(AbsOrTildePath).default([]),
+      })
+      .strict()
+      .default({ extraRead: [], extraWrite: [] }),
   })
   .strict();
 
@@ -266,10 +287,79 @@ function loadDir<T extends { id: string }>(dir: string, schema: z.ZodType<T>, is
   return out;
 }
 
+export interface LoadCompanyConfigOptions {
+  /** Daemon 运行态目录，默认 `<homeDir>/.xkeel`（未显式传 dataDir 与 homeDir 时亦会保护 XKEEL_DATA_DIR） */
+  readonly dataDir?: string;
+  /** 真实公司目录（writeCompanyFiles 校验临时副本时传入真实目录，防漏拦真实 `<companyDir>/.xkeel`） */
+  readonly realCompanyDir?: string;
+  /** 用户主目录，默认 `os.homedir()` */
+  readonly homeDir?: string;
+}
+
+const foldPathCase = (p: string): string => (process.platform === 'darwin' ? p.toLowerCase() : p);
+
+function isInsidePath(child: string, parent: string): boolean {
+  const rel = path.relative(foldPathCase(parent), foldPathCase(child));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function pathsOverlap(a: string, b: string): boolean {
+  return isInsidePath(a, b) || isInsidePath(b, a);
+}
+
+function expandTildePath(raw: string, homeDir: string): string {
+  if (raw === '~') return homeDir;
+  if (raw.startsWith('~/')) return path.join(homeDir, raw.slice(2));
+  return raw;
+}
+
+function validateProjectSandboxPaths(
+  projectId: string,
+  sandbox: { readonly extraRead: readonly string[]; readonly extraWrite: readonly string[] },
+  ctx: { readonly homeDir: string; readonly realCompanyDir: string; readonly dataDir: string },
+  issues: string[],
+): void {
+  const normHome = normalizePath(ctx.homeDir, '/');
+  const normCompanyCfg = normalizePath(path.join(ctx.realCompanyDir, '.xkeel'), '/');
+  const normDataDir = normalizePath(ctx.dataDir, '/');
+
+  const forbidden: Array<{ readonly path: string; readonly label: string }> = [
+    ...PROTECTED_HOME_DIRS.map((dir) => ({ path: normalizePath(path.join(normHome, dir), '/'), label: `受保护目录 ~/${dir}` })),
+    ...AGENT_CREDENTIAL_PATHS.map((cred) => ({ path: normalizePath(path.join(normHome, cred), '/'), label: `Agent 凭据路径 ~/${cred}` })),
+    { path: normCompanyCfg, label: `公司配置目录 ${normCompanyCfg}` },
+    { path: normDataDir, label: `Daemon 运行态目录 ${normDataDir}` },
+  ];
+
+  const checkList = (field: 'sandbox.extraRead' | 'sandbox.extraWrite', list: readonly string[]): void => {
+    for (const raw of list) {
+      const candidate = normalizePath(expandTildePath(raw, normHome), '/');
+      if (foldPathCase(candidate) === '/') {
+        issues.push(`projects/${projectId}.yaml：${field}「${raw}」不能指向根目录 /`);
+        continue;
+      }
+      if (foldPathCase(candidate) === foldPathCase(normHome)) {
+        issues.push(`projects/${projectId}.yaml：${field}「${raw}」不能指向用户主目录 ${normHome}`);
+        continue;
+      }
+      const hit = forbidden.find((f) => pathsOverlap(candidate, f.path));
+      if (hit) {
+        issues.push(`projects/${projectId}.yaml：${field}「${raw}」不得与${hit.label}重叠`);
+      }
+    }
+  };
+
+  checkList('sandbox.extraRead', sandbox.extraRead);
+  checkList('sandbox.extraWrite', sandbox.extraWrite);
+}
+
 /** 一次性加载并校验整套配置；任何一处无效即抛 ConfigError（整体生效或整体不生效） */
-export function loadCompanyConfig(companyDir: string): CompanySnapshot {
+export function loadCompanyConfig(companyDir: string, opts?: LoadCompanyConfigOptions): CompanySnapshot {
   const root = path.join(companyDir, '.xkeel');
   const issues: string[] = [];
+  const effectiveHome = opts?.homeDir ?? homedir();
+  const effectiveRealCompanyDir = opts?.realCompanyDir ?? companyDir;
+  const envDataDir = process.env.XKEEL_DATA_DIR?.trim();
+  const effectiveDataDir = opts?.dataDir ?? (opts?.homeDir ? path.join(effectiveHome, '.xkeel') : envDataDir || path.join(effectiveHome, '.xkeel'));
 
   let company: CompanyConfig | null = null;
   const companyFile = path.join(root, 'company.yaml');
@@ -323,6 +413,12 @@ export function loadCompanyConfig(companyDir: string): CompanySnapshot {
     if (!m) issues.push(`projects/${p.id}.yaml：主管「${manager}」不在花名册中`);
     else if (m.archived) issues.push(`projects/${p.id}.yaml：主管「${manager}」已归档`);
     else if (roles.size && !rolePerms(manager).includes('manage_plan')) issues.push(`projects/${p.id}.yaml：主管「${manager}」的岗位没有 manage_plan 权限`);
+    validateProjectSandboxPaths(
+      p.id,
+      p.sandbox,
+      { homeDir: effectiveHome, realCompanyDir: effectiveRealCompanyDir, dataDir: effectiveDataDir },
+      issues,
+    );
     projects.set(p.id, { ...p, manager });
   }
 
@@ -358,14 +454,16 @@ export type ConfigListener = (e: { ok: true; snapshot: CompanySnapshot } | { ok:
 /** 持有当前生效配置；监听 .xkeel/ 变化并热加载（校验失败保留旧配置） */
 export class ConfigStore {
   readonly companyDir: string;
+  private readonly loadOpts: LoadCompanyConfigOptions | undefined;
   private current: CompanySnapshot;
   private watcher: FSWatcher | null = null;
   private timer: NodeJS.Timeout | null = null;
   private readonly listeners = new Set<ConfigListener>();
 
-  constructor(companyDir: string) {
+  constructor(companyDir: string, opts?: LoadCompanyConfigOptions) {
     this.companyDir = path.resolve(companyDir);
-    this.current = loadCompanyConfig(this.companyDir);
+    this.loadOpts = opts;
+    this.current = loadCompanyConfig(this.companyDir, this.loadOpts);
   }
 
   get snapshot(): CompanySnapshot {
@@ -380,7 +478,7 @@ export class ConfigStore {
   /** 手动重载（测试与文件监听共用）；返回是否生效 */
   reload(): boolean {
     try {
-      const next = loadCompanyConfig(this.companyDir);
+      const next = loadCompanyConfig(this.companyDir, this.loadOpts);
       this.current = next;
       for (const l of this.listeners) l({ ok: true, snapshot: next });
       return true;
