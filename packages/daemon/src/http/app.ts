@@ -91,6 +91,13 @@ interface OvernightOrchestratorExt {
     wallClockMs?: number | undefined;
     inputTrust?: InputTrust;
     requestedMode?: ExecutionMode | null;
+    overnight?: {
+      readonly enabled: boolean;
+      readonly deadlineAt?: string | null;
+      readonly maxOvernightMs?: number;
+      readonly maxCrashResumes?: number;
+      readonly maxAutoResumes?: number;
+    };
   }): Promise<{ plan: PlanRow; task: TaskRow }>;
 }
 
@@ -123,6 +130,20 @@ const AddTaskBody = z
   })
   .strict();
 const AutomationIdParam = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
+const MAX_OVERNIGHT_MS = 48 * 3600_000;
+const MIN_OVERNIGHT_MS = 60_000;
+const DEFAULT_OVERNIGHT_MS = 12 * 3600_000;
+
+const OvernightConfigBody = z
+  .object({
+    enabled: z.boolean(),
+    maxCrashResumes: z.number().int().min(0).max(20).optional(),
+    maxAutoResumes: z.number().int().min(0).max(20).optional(),
+    maxOvernightMs: z.number().int().min(MIN_OVERNIGHT_MS).max(MAX_OVERNIGHT_MS).optional(),
+    deadlineAt: z.string().datetime().nullable().optional(),
+  })
+  .strict();
+
 const DirectDispatchBody = z
   .object({
     projectId: ProjectId,
@@ -131,6 +152,7 @@ const DirectDispatchBody = z
     employeeId: z.string().min(1).max(100),
     ownedPaths: z.array(z.string().trim().min(1).max(200)).max(20).optional(),
     requestedMode: ExecutionModeParam.nullable().optional(),
+    overnight: z.union([z.boolean(), OvernightConfigBody]).optional(),
   })
   .strict();
 const TrustUnsandboxedBody = z
@@ -144,15 +166,7 @@ const PlanReadinessBody = z
     skipVerifyProbe: z.boolean().optional(),
   })
   .strict();
-const PlanOvernightBody = z
-  .object({
-    enabled: z.boolean(),
-    maxCrashResumes: z.number().int().min(0).max(20).optional(),
-    maxAutoResumes: z.number().int().min(0).max(20).optional(),
-    maxOvernightMs: z.number().int().min(60_000).max(48 * 3600_000).optional(),
-    deadlineAt: z.string().datetime().nullable().optional(),
-  })
-  .strict();
+const PlanOvernightBody = OvernightConfigBody;
 const CliBootstrapProjectBody = z
   .object({
     repo: z
@@ -1002,6 +1016,31 @@ export function createApp(deps: AppDeps): Hono<Env> {
   });
 
   // —— 项目级无沙箱信任治理（AC-4 / AC-12 / Q1） ——
+  /**
+   * 仅当项目级无沙箱授权经实时评估仍然有效时，才由老板浏览器 Cookie 操作刷新 last_used_at；
+   * 若授权已超期（14d idle / 30d lease）或指纹/remote/tag/部署文件已变更（shouldRevoke），
+   * 绝不刷新复活，而是立刻撤销并记录 trust.downgraded 事件（修复 H2）。
+   */
+  const touchTrustGrantIfValid = async (projectId: string): Promise<void> => {
+    const grant = deps.store.getProjectTrustGrant(projectId);
+    if (!grant || grant.revokedAt !== null) return;
+    const project = deps.config.snapshot.projects.get(projectId);
+    if (!project) return;
+    const ev = await evaluateUnsandboxedGrant(grant, project.repo);
+    if (ev.valid) {
+      deps.store.touchProjectTrustGrantUsed(projectId);
+    } else if (ev.shouldRevoke) {
+      const reason = ev.reason ?? 'trust_invalid';
+      deps.store.revokeProjectTrustGrant(projectId, reason);
+      deps.store.appendEvent({
+        entityType: 'system',
+        entityId: `project:${projectId}`,
+        type: 'trust.downgraded',
+        payload: { projectId, reason, detail: ev.detail ?? null },
+      });
+    }
+  };
+
   const trustResponse = async (projectId: string, grant: ProjectTrustGrant | null) => {
     const project = deps.config.snapshot.projects.get(projectId);
     if (!project) throw new NotFoundError('Project', projectId);
@@ -1147,32 +1186,21 @@ export function createApp(deps: AppDeps): Hono<Env> {
     return c.json({ ok: blockers.length === 0, stage: body.stage, blockers, warnings, checks });
   });
 
-  // 过夜续航开关（老板 Cookie 或 cli.sock）
+  // 过夜续航开关（老板 Cookie 或 cli.sock；deadlineAt 与 maxOvernightMs 统一钳位在 [1m, 48h]）
   app.post('/api/plans/:id/overnight', need('cli_or_boss'), async (c) => {
     const planId = id(c);
     const body = PlanOvernightBody.parse(await c.req.json());
     const existing = deps.store.getPlan(planId);
     if (!existing) throw new NotFoundError('Plan', planId);
-    const maxCrashResumes = body.maxCrashResumes ?? body.maxAutoResumes;
-    const deadlineAt =
-      body.deadlineAt !== undefined
-        ? body.deadlineAt
-        : body.enabled
-          ? new Date(Date.now() + (body.maxOvernightMs ?? 12 * 3600_000)).toISOString()
-          : null;
+    const normalized = normalizeOvernightOptions(body);
     if (ext.setPlanOvernight) {
-      const plan = await ext.setPlanOvernight(planId, {
-        enabled: body.enabled,
-        deadlineAt,
-        ...(body.maxOvernightMs !== undefined ? { maxOvernightMs: body.maxOvernightMs } : {}),
-        ...(maxCrashResumes !== undefined ? { maxCrashResumes, maxAutoResumes: maxCrashResumes } : {}),
-      });
+      const plan = await ext.setPlanOvernight(planId, normalized);
       return c.json({ plan, ...(ext.getSleepGuardStatus ? { sleepGuard: ext.getSleepGuardStatus() } : {}) });
     }
     const plan = deps.store.setPlanOvernight(planId, {
-      enabled: body.enabled,
-      deadlineAt,
-      ...(maxCrashResumes !== undefined ? { maxCrashResumes } : {}),
+      enabled: normalized.enabled,
+      deadlineAt: normalized.deadlineAt,
+      ...(normalized.maxCrashResumes !== undefined ? { maxCrashResumes: normalized.maxCrashResumes } : {}),
     });
     deps.store.appendEvent({
       entityType: 'plan',
@@ -1328,15 +1356,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
     return c.json({ plan: await ext.createPlan({ projectId: body.projectId, title: body.title, goal: body.goal, inputTrust }) }, 201);
   });
 
-  app.post('/api/plans/:id/tasks', need('cli_or_boss'), async (c) => {
-    const raw = (await c.req.json()) as unknown;
-    if (c.get('auth') === 'cli' && isForbiddenCliDispatchPayload(raw)) {
-      return c.json({ error: 'cli_socket_forbidden', message: 'CLI 禁止直接指定无沙箱模式，请在 Web 控制台开启项目级无沙箱授权' }, 403);
-    }
-    const body = AddTaskBody.parse(raw);
-    if (c.get('auth') === 'cli' && body.requestedMode === 'unsandboxed') {
-      return c.json({ error: 'unsandboxed_console_only', message: 'CLI 禁止直接指定无沙箱模式，请前往 Web 控制台开启项目级无沙箱授权' }, 403);
-    }
+  // 向既有计划追加任务仅限老板浏览器会话（防止 cli.sock 往已批准 EXECUTING 计划注入任务绕过 Plan Gate，H1）
+  app.post('/api/plans/:id/tasks', need('boss'), async (c) => {
+    const body = AddTaskBody.parse(await c.req.json());
     let task = await ext.addTask(id(c), {
       title: body.title,
       brief: body.brief,
@@ -1371,9 +1393,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const body = PlanEventBody.parse(await c.req.json());
     const before = deps.store.getPlan(id(c));
     const plan = await deps.orchestrator.bossPlanEvent(id(c), body.type, body.note, body.answers);
-    // Q1 铁律：仅在控制台浏览器 HttpOnly Cookie 批准计划（PLAN_APPROVED）时刷新无沙箱最近使用时间
+    // Q1 铁律 + H2：仅控制台浏览器 HttpOnly Cookie 批准计划且授权当前有效时刷新 last_used_at（过期/失效直接撤销，绝不复活）
     if (c.get('auth') === 'boss' && body.type === 'PLAN_APPROVED') {
-      deps.store.touchProjectTrustGrantUsed(plan.projectId);
+      await touchTrustGrantIfValid(plan.projectId);
     }
     const source = `plan-${plan.id.slice(0, 8)}`;
     const knowledge =
@@ -1451,6 +1473,10 @@ export function createApp(deps: AppDeps): Hono<Env> {
         403,
       );
     }
+    const normalizedOvernight =
+      body.overnight !== undefined
+        ? normalizeOvernightOptions(typeof body.overnight === 'boolean' ? { enabled: body.overnight } : body.overnight)
+        : undefined;
     const result = await ext.directDispatch({
       projectId: body.projectId,
       title: body.title,
@@ -1458,17 +1484,36 @@ export function createApp(deps: AppDeps): Hono<Env> {
       employeeId: body.employeeId,
       ...(body.ownedPaths !== undefined ? { ownedPaths: body.ownedPaths } : {}),
       ...(body.requestedMode !== undefined ? { requestedMode: body.requestedMode } : {}),
+      ...(normalizedOvernight !== undefined ? { overnight: normalizedOvernight } : {}),
       inputTrust: 'trusted_local',
     });
+    let plan = result.plan;
+    if (normalizedOvernight && plan.overnightEnabled !== normalizedOvernight.enabled) {
+      if (ext.setPlanOvernight) {
+        plan = await ext.setPlanOvernight(plan.id, normalizedOvernight);
+      } else {
+        plan = deps.store.setPlanOvernight(plan.id, {
+          enabled: normalizedOvernight.enabled,
+          deadlineAt: normalizedOvernight.deadlineAt,
+          ...(normalizedOvernight.maxCrashResumes !== undefined ? { maxCrashResumes: normalizedOvernight.maxCrashResumes } : {}),
+        });
+        deps.store.appendEvent({
+          entityType: 'plan',
+          entityId: plan.id,
+          type: 'plan.overnight_updated',
+          payload: { enabled: plan.overnightEnabled, deadlineAt: plan.overnightDeadlineAt, maxCrashResumes: plan.maxCrashResumes },
+        });
+      }
+    }
     let task = result.task;
     if (body.requestedMode !== undefined && body.requestedMode !== null && task.requestedMode === null) {
       task = deps.store.patchTask(task.id, { requestedMode: body.requestedMode });
     }
-    // Q1 铁律：仅控制台浏览器 HttpOnly Cookie 确认直派时刷新无沙箱 last_used_at；cli.sock 派活绝不刷新！
+    // Q1 铁律 + H2：仅控制台浏览器 HttpOnly Cookie 确认直派且授权有效时刷新 last_used_at；cli.sock 绝不刷新，过期授权绝不复活！
     if (c.get('auth') === 'boss') {
-      deps.store.touchProjectTrustGrantUsed(result.plan.projectId);
+      await touchTrustGrantIfValid(plan.projectId);
     }
-    return c.json({ plan: result.plan, task }, 201);
+    return c.json({ plan, task }, 201);
   });
 
   // —— 定时自动化（docs/20261203-定时自动化设计.md §7）：只有老板能新建、启用、试跑 ——
@@ -1495,6 +1540,40 @@ export function createApp(deps: AppDeps): Hono<Env> {
 /** 员工当前需要老板处理的任务：待审批、已升级的问题、待老板验收的直派任务（与收件箱同源） */
 function attentionOf(inboxTasks: readonly TaskRow[], employeeId: string): TaskRow[] {
   return inboxTasks.filter((t) => t.employeeId === employeeId && ['APPROVAL_PENDING', 'NEEDS_INPUT', 'REVIEWING'].includes(t.state));
+}
+
+function normalizeOvernightOptions(
+  body: z.infer<typeof OvernightConfigBody>,
+  nowMs = Date.now(),
+): {
+  readonly enabled: boolean;
+  readonly deadlineAt: string | null;
+  readonly maxOvernightMs?: number;
+  readonly maxCrashResumes?: number;
+  readonly maxAutoResumes?: number;
+} {
+  const maxCrashResumes = body.maxCrashResumes ?? body.maxAutoResumes;
+  let deadlineAt: string | null = null;
+  let clampedMs: number | undefined;
+  if (body.enabled) {
+    if (body.deadlineAt !== undefined && body.deadlineAt !== null) {
+      const parsed = Date.parse(body.deadlineAt);
+      if (!Number.isFinite(parsed)) throw new CommandInvalidError(`无效的过夜截止时间：${body.deadlineAt}`);
+      const clamped = Math.min(Math.max(parsed, nowMs + MIN_OVERNIGHT_MS), nowMs + MAX_OVERNIGHT_MS);
+      deadlineAt = new Date(clamped).toISOString();
+      clampedMs = clamped - nowMs;
+    } else {
+      const dur = Math.min(Math.max(body.maxOvernightMs ?? DEFAULT_OVERNIGHT_MS, MIN_OVERNIGHT_MS), MAX_OVERNIGHT_MS);
+      deadlineAt = new Date(nowMs + dur).toISOString();
+      clampedMs = dur;
+    }
+  }
+  return {
+    enabled: body.enabled,
+    deadlineAt,
+    ...(clampedMs !== undefined ? { maxOvernightMs: clampedMs } : {}),
+    ...(maxCrashResumes !== undefined ? { maxCrashResumes, maxAutoResumes: maxCrashResumes } : {}),
+  };
 }
 
 function classifyGrantStatus(grant: ProjectTrustGrant | null, ev: TrustGrantEvaluation): TrustGrantStatus {

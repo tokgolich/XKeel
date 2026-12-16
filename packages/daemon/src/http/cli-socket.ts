@@ -40,7 +40,6 @@ const CLI_GET_ALLOWLIST: readonly RegExp[] = [
 const CLI_POST_ALLOWLIST: readonly RegExp[] = [
   /^\/api\/cli\/bootstrap-project$/,
   /^\/api\/plans$/,
-  new RegExp(`^/api/plans/${UUID_SEG}/tasks$`),
   /^\/api\/direct-dispatch$/,
   new RegExp(`^/api/plans/${UUID_SEG}/readiness$`),
   new RegExp(`^/api/plans/${UUID_SEG}/overnight$`),

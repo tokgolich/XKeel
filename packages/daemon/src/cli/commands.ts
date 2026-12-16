@@ -250,7 +250,61 @@ async function cmdRun(args: readonly string[], ctx: Required<CliRuntimeContext>)
     effectiveExpiresAt?: string | null;
   }>(`/api/projects/${bootstrapped.project.id}/trust`);
 
+  const inheritedUnsandboxed = requestedMode === undefined && trust.effectiveMode === 'unsandboxed';
+
+  // AC-8.1 派发前阻断（M1）：开启过夜模式且将继承项目无沙箱租期时，先验剩余租期能否覆盖 12h 过夜截止，不足则在派发前直接拦截
+  if (parsed.values.overnight && inheritedUnsandboxed && trust.effectiveExpiresAt) {
+    const plannedDeadlineMs = Date.now() + 12 * 3600_000;
+    const effectiveExpiresMs = Date.parse(trust.effectiveExpiresAt);
+    if (Number.isFinite(effectiveExpiresMs) && effectiveExpiresMs < plannedDeadlineMs) {
+      const preDispatch = {
+        ok: false,
+        stage: 'pre_dispatch' as const,
+        blockers: [
+          {
+            code: 'lease_insufficient_for_overnight',
+            message: `无沙箱剩余租期（至 ${trust.effectiveExpiresAt}）无法覆盖过夜截止时间（${new Date(plannedDeadlineMs).toISOString()}），已中止派发`,
+            hint: '请先前往 Web 控制台续期无沙箱授权，或显式使用 --mode guarded 派发',
+          },
+        ],
+        warnings: [] as Array<{ code: string; message: string; hint?: string }>,
+        checks: {
+          effectiveExpiresAt: trust.effectiveExpiresAt,
+          plannedDeadlineAt: new Date(plannedDeadlineMs).toISOString(),
+        },
+      };
+      if (parsed.values.json) {
+        ctx.stdout(
+          JSON.stringify(
+            {
+              ok: false,
+              dispatched: false,
+              companyDir: setup.companyDir,
+              initializedCompany,
+              startedDaemon,
+              project: bootstrapped.project,
+              employee: bootstrapped.employee,
+              trust,
+              inheritedUnsandboxed,
+              readiness: { preDispatch },
+            },
+            null,
+            2,
+          ),
+        );
+      } else {
+        ctx.stderr('[xkeel] 过夜派发前就绪检查未通过，已中止派发：');
+        for (const b of preDispatch.blockers) {
+          ctx.stderr(`  [阻断] ${b.message}`);
+          if (b.hint) ctx.stderr(`    建议：${b.hint}`);
+        }
+      }
+      return 3;
+    }
+  }
+
   const title = parsed.values.title?.trim() || (brief.split(/\r?\n/)[0] ?? brief).trim().slice(0, 80);
+  // M1：--overnight 通过 direct-dispatch 原子写入过夜配置，避免任务刚启动时缺少过夜续跑与防休眠保护
   const dispatched = await client.post<{
     plan: { id: string; projectId: string; title: string; state: string; overnightEnabled?: boolean; overnightDeadlineAt?: string | null };
     task: { id: string; title: string; state: string; effectiveMode?: string; requestedMode?: string | null };
@@ -260,25 +314,44 @@ async function cmdRun(args: readonly string[], ctx: Required<CliRuntimeContext>)
     brief,
     employeeId: bootstrapped.employee.id,
     ...(requestedMode ? { requestedMode } : {}),
+    ...(parsed.values.overnight ? { overnight: { enabled: true } } : {}),
   });
 
-  let plan = dispatched.plan;
-  let preDispatchReadiness: unknown = null;
-  let preExecuteReadiness: unknown = null;
+  const plan = dispatched.plan;
+  interface ReadinessItem {
+    code: string;
+    message: string;
+    hint?: string;
+  }
+  interface ReadinessResult {
+    ok: boolean;
+    stage: 'pre_dispatch' | 'pre_execute';
+    blockers: ReadinessItem[];
+    warnings: ReadinessItem[];
+    checks: Record<string, unknown>;
+  }
+  let preDispatchReadiness: ReadinessResult | null = null;
+  let preExecuteReadiness: ReadinessResult | null = null;
+  let allBlockers: ReadinessItem[] = [];
+  let allWarnings: ReadinessItem[] = [];
+  let readinessOk = true;
+
   if (parsed.values.overnight) {
-    const overnightRes = await client.post<{ plan: typeof dispatched.plan }>(`/api/plans/${plan.id}/overnight`, { enabled: true });
-    plan = overnightRes.plan;
-    preDispatchReadiness = await client.post(`/api/plans/${plan.id}/readiness`, { stage: 'pre_dispatch' });
-    preExecuteReadiness = await client.post(`/api/plans/${plan.id}/readiness`, {
+    preDispatchReadiness = await client.post<ReadinessResult>(`/api/plans/${plan.id}/readiness`, { stage: 'pre_dispatch' });
+    preExecuteReadiness = await client.post<ReadinessResult>(`/api/plans/${plan.id}/readiness`, {
       stage: 'pre_execute',
       ...(parsed.values['skip-verify-probe'] ? { skipVerifyProbe: true } : {}),
     });
+    allBlockers = [...(preDispatchReadiness.blockers ?? []), ...(preExecuteReadiness.blockers ?? [])];
+    allWarnings = [...(preDispatchReadiness.warnings ?? []), ...(preExecuteReadiness.warnings ?? [])];
+    readinessOk = Boolean(preDispatchReadiness.ok && preExecuteReadiness.ok && allBlockers.length === 0);
   }
 
-  const inheritedUnsandboxed = requestedMode === undefined && trust.effectiveMode === 'unsandboxed';
   const consoleUrl = `http://127.0.0.1:${setup.port}/#/plans/${plan.id}`;
 
   const output = {
+    ok: readinessOk,
+    dispatched: true,
     companyDir: setup.companyDir,
     initializedCompany,
     startedDaemon,
@@ -294,7 +367,7 @@ async function cmdRun(args: readonly string[], ctx: Required<CliRuntimeContext>)
 
   if (parsed.values.json) {
     ctx.stdout(JSON.stringify(output, null, 2));
-    return 0;
+    return readinessOk ? 0 : 3;
   }
 
   if (initializedCompany) ctx.stdout(`[xkeel] 已隐式初始化公司目录：${setup.companyDir}`);
@@ -307,19 +380,18 @@ async function cmdRun(args: readonly string[], ctx: Required<CliRuntimeContext>)
     `  执行模式：${requestedMode ?? trust.effectiveMode}${inheritedUnsandboxed ? '（继承项目控制台无沙箱授权，CLI 派活不刷新租期）' : ''}`,
   );
   if (parsed.values.overnight) {
-    const blockers = [
-      ...((preDispatchReadiness as { blockers?: Array<{ message: string }> })?.blockers ?? []),
-      ...((preExecuteReadiness as { blockers?: Array<{ message: string }> })?.blockers ?? []),
-    ];
-    const warnings = [
-      ...((preDispatchReadiness as { warnings?: Array<{ message: string }> })?.warnings ?? []),
-      ...((preExecuteReadiness as { warnings?: Array<{ message: string }> })?.warnings ?? []),
-    ];
     ctx.stdout(`  过夜模式：已开启（截止：${plan.overnightDeadlineAt ?? '默认 12h'}）`);
-    for (const b of blockers) ctx.stdout(`  [阻断] ${b.message}`);
-    for (const w of warnings) ctx.stdout(`  [告警] ${w.message}`);
+    for (const b of allBlockers) {
+      ctx.stderr(`  [阻断] ${b.message}`);
+      if (b.hint) ctx.stderr(`    建议：${b.hint}`);
+    }
+    for (const w of allWarnings) ctx.stdout(`  [告警] ${w.message}`);
   }
   ctx.stdout(`  控制台视图：${consoleUrl}`);
+  if (!readinessOk) {
+    ctx.stderr('[xkeel] 过夜就绪检查存在阻断项，请按上述建议处理后再过夜运行（退出码 3）');
+    return 3;
+  }
   return 0;
 }
 

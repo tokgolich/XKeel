@@ -110,6 +110,8 @@ describe('AC-12 cli.sock 路由白名单硬隔离与防提权', () => {
     // 1. 全部高危接口经 cli.sock 一律 403（即使恶意夹带合法老板 Cookie 也不得提权！）
     const forbiddenCases: Array<{ label: string; method: string; reqPath: string; body?: unknown; headers?: Record<string, string> }> = [
       { label: '高危审批放行 APPROVAL_ALLOWED', method: 'POST', reqPath: `/api/tasks/${taskId}/events`, body: { type: 'APPROVAL_ALLOWED' } },
+      { label: 'H1：cli.sock 往 EXECUTING 计划追加任务绕过 Plan Gate', method: 'POST', reqPath: `/api/plans/${dispatch.plan.id}/tasks`, body: { title: '注入任务', brief: '绕过 Plan Gate' } },
+      { label: 'H1：携带 Boss Cookie 经 cli.sock 往计划塞任务', method: 'POST', reqPath: `/api/plans/${dispatch.plan.id}/tasks`, body: { title: '注入任务', brief: '绕过 Plan Gate' }, headers: { cookie: boss.cookie } },
       { label: '批准 Plan Gate PLAN_APPROVED', method: 'POST', reqPath: `/api/plans/${plan.id}/events`, body: { type: 'PLAN_APPROVED' } },
       { label: '最终合并 BOSS_MERGE_CONFIRMED', method: 'POST', reqPath: `/api/plans/${plan.id}/events`, body: { type: 'BOSS_MERGE_CONFIRMED' } },
       { label: '任务验收 review', method: 'POST', reqPath: `/api/tasks/${taskId}/review`, body: { decision: 'approve', feedback: 'ok' } },
@@ -156,11 +158,46 @@ describe('AC-12 cli.sock 路由白名单硬隔离与防提权', () => {
     assert.equal(tcpBootstrap.status, 403);
     assert.equal(((await tcpBootstrap.json()) as { error: string }).error, 'cli_socket_only');
 
-    // 4. cli.sock 合法只读查询正常工作
+    // 4. cli.sock 合法只读查询正常工作，且被拒的 addTask 未向 EXECUTING 计划注入任何任务
+    assert.equal(d.store.listTasks(dispatch.plan.id).length, 1, 'H1：cli.sock 绝不能向已批准计划塞入任务');
     const trustViaSock = await requestUnixSocket<{ projectId: string; effectiveMode: string }>(sock, '/api/projects/demo/trust');
     assert.equal(trustViaSock.status, 200);
     assert.equal(trustViaSock.json.projectId, 'demo');
     assert.equal(trustViaSock.json.effectiveMode, 'guarded');
+
+    // 5. 非阻断建议：deadlineAt 钳位至 48h 上限，防止 2099 年绕过防暴走截止时间
+    const farFuture = '2099-01-01T00:00:00.000Z';
+    const beforeMs = Date.now();
+    const overnightRes = await requestUnixSocket<{ plan: { overnightEnabled: boolean; overnightDeadlineAt: string | null } }>(
+      sock,
+      `/api/plans/${dispatch.plan.id}/overnight`,
+      { method: 'POST', body: { enabled: true, deadlineAt: farFuture } },
+    );
+    assert.equal(overnightRes.status, 200);
+    assert.equal(overnightRes.json.plan.overnightEnabled, true);
+    const clampedMs = Date.parse(overnightRes.json.plan.overnightDeadlineAt ?? '');
+    assert.ok(Number.isFinite(clampedMs));
+    assert.ok(clampedMs <= beforeMs + 48 * 3600_000 + 5_000, `deadlineAt 必须钳位至 48h 内，实际：${overnightRes.json.plan.overnightDeadlineAt}`);
+    assert.ok(clampedMs >= beforeMs + 47 * 3600_000, '超大 deadlineAt 应钳位到 48h 上界');
+
+    const directOvernight = await requestUnixSocket<{ plan: { overnightEnabled: boolean; overnightDeadlineAt: string | null } }>(
+      sock,
+      '/api/direct-dispatch',
+      {
+        method: 'POST',
+        body: {
+          projectId: 'demo',
+          title: '原子过夜钳位校验',
+          brief: '验证 direct-dispatch 原子过夜与 deadlineAt 钳位',
+          employeeId: 'dev',
+          overnight: { enabled: true, deadlineAt: farFuture },
+        },
+      },
+    );
+    assert.equal(directOvernight.status, 201);
+    assert.equal(directOvernight.json.plan.overnightEnabled, true);
+    const directClampedMs = Date.parse(directOvernight.json.plan.overnightDeadlineAt ?? '');
+    assert.ok(directClampedMs <= Date.now() + 48 * 3600_000 + 5_000);
   });
 });
 
@@ -266,7 +303,49 @@ describe('AC-4 & Q1 铁律：Trust / Unfreeze API 与 last_used_at 仅由浏览�
     assert.equal(d.store.getPlan(plan.id)?.frozenReason, null);
     assert.ok(d.store.listEvents(0).some((e) => e.type === 'plan.security_unfrozen' && e.entityId === plan.id));
 
-    // 4. 浏览器 Cookie 撤销无沙箱授权 → 立即回落 guarded
+    // 4. H2 回归：已超过 14 天不活跃（revoked_at 仍为 NULL）的无沙箱授权，老板批准计划或直派时绝不能复活，必须撤销并记 trust.downgraded
+    const stale15Days = new Date(Date.now() - 15 * 24 * 3600_000).toISOString();
+    d.store.touchProjectTrustGrantUsed('demo', stale15Days);
+    assert.equal(d.store.getProjectTrustGrant('demo')?.revokedAt, null);
+
+    const plan2 = wf.createPlan({ projectId: 'demo', title: 'H2 防复活计划批准', goal: '验证 15 天不活跃不复活', inputTrust: 'trusted_local' });
+    wf.applyPlanEvent(plan2.id, { type: 'BOSS_REQUEST' });
+    wf.applyPlanEvent(plan2.id, { type: 'PLAN_PROPOSED' });
+    const seqBeforePlanApprove = d.store.lastEventSeq();
+    assert.equal((await bossPost(`/api/plans/${plan2.id}/events`, { type: 'PLAN_APPROVED' })).status, 200);
+
+    const afterStaleApproveGrant = d.store.getProjectTrustGrant('demo');
+    assert.ok(afterStaleApproveGrant?.revokedAt !== null, 'H2：15 天不活跃授权在老板批准计划时绝不能复活，必须撤销');
+    assert.equal(afterStaleApproveGrant?.revokeReason, 'idle_expired');
+    assert.equal(afterStaleApproveGrant?.lastUsedAt, stale15Days, 'H2：过期授权的 last_used_at 绝不能被刷新');
+    assert.ok(
+      d.store.listEvents(seqBeforePlanApprove).some((e) => e.type === 'trust.downgraded' && (e.payload as { reason?: string }).reason === 'idle_expired'),
+      'H2：必须记录 trust.downgraded 事件',
+    );
+    const trustAfterStale = (await (await fetch(`${boss.base}/api/projects/demo/trust`, { headers: { cookie: boss.cookie } })).json()) as any;
+    assert.equal(trustAfterStale.effectiveMode, 'guarded');
+    assert.equal(trustAfterStale.grantStatus, 'revoked');
+
+    // 重新签发后再拨回 15 天前，验证老板 Cookie 直派同样绝不复活过期授权
+    assert.equal((await bossPost('/api/projects/demo/trust/unsandboxed', {})).status, 200);
+    d.store.touchProjectTrustGrantUsed('demo', stale15Days);
+    const seqBeforeDirect = d.store.lastEventSeq();
+    assert.equal(
+      (
+        await bossPost('/api/direct-dispatch', {
+          projectId: 'demo',
+          title: 'H2 防复活直派',
+          brief: '验证直派同样不复活 15 天不活跃授权',
+          employeeId: 'dev',
+        })
+      ).status,
+      201,
+    );
+    assert.equal(d.store.getProjectTrustGrant('demo')?.revokeReason, 'idle_expired');
+    assert.ok(d.store.listEvents(seqBeforeDirect).some((e) => e.type === 'trust.downgraded'));
+
+    // 重新签发后再验证浏览器 Cookie 显式撤销无沙箱授权 → 立即回落 guarded
+    assert.equal((await bossPost('/api/projects/demo/trust/unsandboxed', {})).status, 200);
     const revokeRes = await fetch(`${boss.base}/api/projects/demo/trust/unsandboxed`, {
       method: 'DELETE',
       headers: { cookie: boss.cookie, origin: boss.origin },

@@ -283,11 +283,14 @@ describe('AC-11 极简 CLI 端到端链路（run / status / diff / approve）', 
     assert.equal(runCode, 0, runIo.errText());
     assert.ok(spawnedArgs.includes('--disable-sigusr1'), '后台拉起必须强制带 --disable-sigusr1');
     const runResult = JSON.parse(runIo.outText()) as any;
+    assert.equal(runResult.ok, true);
+    assert.equal(runResult.dispatched, true);
     assert.equal(runResult.initializedCompany, true);
     assert.equal(runResult.startedDaemon, true);
     assert.equal(runResult.project.id, 'my-app');
     assert.equal(runResult.plan.state, 'EXECUTING');
     assert.equal(runResult.plan.overnightEnabled, true);
+    assert.ok(runResult.plan.overnightDeadlineAt, '过夜派发必须原子写入 overnightDeadlineAt');
     assert.ok(runResult.readiness?.preDispatch);
     assert.ok(runResult.readiness?.preExecute);
     assert.ok(!runIo.outText().includes('nonce='), 'run 输出绝不含登录 nonce');
@@ -370,6 +373,93 @@ describe('AC-11 极简 CLI 端到端链路（run / status / diff / approve）', 
 
     // 验证 last-company-dir 已持久化
     persistCompanyPointer(dataDir, daemon.companyDir);
+  });
+
+  it('M1：xkeel run --overnight 派发前无沙箱租期不足覆盖 12h 时直接阻断（不派发、ok=false、退出码 3）；readiness 有 blocker 返回退出码 3', async () => {
+    const root = makeTmp('xkeel-cli-overnight-block-');
+    const homeDir = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const repoDir = path.join(root, 'app');
+    mkdirSync(homeDir, { recursive: true });
+    makeRepo(repoDir);
+
+    const companyDir = path.join(root, 'company');
+    await ensureCompanyInitialized({ dataDir, explicitCompanyDir: companyDir, homeDir, env: { HOME: homeDir } });
+    const d = await startDaemon({ dataDir, companyDir, port: 0, watchConfig: false, adapters: new Map(), webDir: null });
+    runningDaemons.push(d);
+
+    const env = { HOME: homeDir, XKEEL_DATA_DIR: dataDir, XKEEL_COMPANY_DIR: companyDir };
+
+    // 先跑一次普通派发把项目登记进公司
+    const initIo = captureCli();
+    assert.equal(
+      await runCli(['run', '初始化项目登记', '--project', repoDir, '--json'], { cwd: repoDir, homeDir, env, stdout: initIo.stdout, stderr: initIo.stderr }),
+      0,
+      initIo.errText(),
+    );
+    const projectId = (JSON.parse(initIo.outText()) as { project: { id: string } }).project.id;
+
+    // 老板登录控制台签发无沙箱授权，但把 last_used_at 拨回 13 天 20 小时前（仍有效，但剩余仅 ~4h，覆盖不了 12h 过夜截止）
+    const loginRes = await fetch(d.loginUrl, { redirect: 'manual' });
+    const cookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0] as string;
+    const base = `http://127.0.0.1:${d.port}`;
+    assert.equal(
+      (
+        await fetch(`${base}/api/projects/${projectId}/trust/unsandboxed`, {
+          method: 'POST',
+          headers: { cookie, origin: base, 'content-type': 'application/json' },
+          body: '{}',
+        })
+      ).status,
+      200,
+    );
+    const almostExpired = new Date(Date.now() - (13 * 24 + 20) * 3600_000).toISOString();
+    d.store.touchProjectTrustGrantUsed(projectId, almostExpired);
+
+    const plansBefore = d.store.listPlans().length;
+    const blockedIo = captureCli();
+    const blockedCode = await runCli(['run', '尝试过夜派发但租期不够', '--project', repoDir, '--overnight', '--json'], {
+      cwd: repoDir,
+      homeDir,
+      env,
+      stdout: blockedIo.stdout,
+      stderr: blockedIo.stderr,
+    });
+    assert.equal(blockedCode, 3, 'M1：派发前阻断必须返回非零退出码 3');
+    const blockedJson = JSON.parse(blockedIo.outText()) as any;
+    assert.equal(blockedJson.ok, false);
+    assert.equal(blockedJson.dispatched, false, 'M1：派发前检查失败绝不应派发任务');
+    assert.equal(blockedJson.readiness.preDispatch.blockers[0].code, 'lease_insufficient_for_overnight');
+    assert.equal(d.store.listPlans().length, plansBefore, 'M1：被派发前拦截后数据库不应新建 Plan');
+
+    // 场景 B：模拟 T006 runPlanReadiness 返回 pre_execute blocker（如基线 verify_cmd 失败），CLI 必须返回 ok:false 与退出码 3
+    (d.orchestrator as unknown as Record<string, unknown>).runPlanReadiness = async (
+      _planId: string,
+      opts: { stage: 'pre_dispatch' | 'pre_execute' },
+    ) =>
+      opts.stage === 'pre_execute'
+        ? {
+            ok: false,
+            stage: 'pre_execute',
+            blockers: [{ code: 'verify_baseline_failed', message: '基线 verify_cmd 执行失败', hint: '请先修复主分支基线测试' }],
+            warnings: [],
+            checks: {},
+          }
+        : { ok: true, stage: 'pre_dispatch', blockers: [], warnings: [], checks: {} };
+
+    const postBlockIo = captureCli();
+    const postBlockCode = await runCli(['run', '过夜开跑前探活阻断', '--project', repoDir, '--mode', 'guarded', '--overnight', '--json'], {
+      cwd: repoDir,
+      homeDir,
+      env,
+      stdout: postBlockIo.stdout,
+      stderr: postBlockIo.stderr,
+    });
+    assert.equal(postBlockCode, 3, 'M1：readiness 存在 blocker 必须返回退出码 3');
+    const postBlockJson = JSON.parse(postBlockIo.outText()) as any;
+    assert.equal(postBlockJson.ok, false);
+    assert.equal(postBlockJson.plan.overnightEnabled, true, '过夜配置应随 direct-dispatch 原子写入');
+    assert.equal(postBlockJson.readiness.preExecute.blockers[0].code, 'verify_baseline_failed');
   });
 });
 
