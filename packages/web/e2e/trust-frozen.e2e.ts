@@ -1,8 +1,8 @@
 /**
- * M1 无沙箱警示与安全冻结计划解冻浏览器端到端（Chromium + 真实 Daemon/SQLite 冻结收件箱 + Trust/Unfreeze 路由桩）：
- * - 真实 `store.freezePlan` + 真实 `GET /api/inbox` 验证收件箱高优先级区渲染安全冻结卡片、完整 frozenReason（含 XSS 纯文本校验）；
- * - 在 T007 尚未合入当前分支前，对 `/api/projects/:id/trust*`、`/api/plans/:id/unfreeze` 与 `/api/overview` 附加字段使用 Playwright `page.route` 桩验证交互（T007 合入后联调切为直连真实接口）；
- * - 覆盖后端未开启 `/trust` 优雅降级、无沙箱警示徽章与租期/续期/撤销，以及 500 报错态「权限状态未知」防假安全显示。
+ * M1 无沙箱警示与安全冻结计划解冻浏览器端到端（Chromium + 真实 T006+T007 Daemon/SQLite）：
+ * - 正常主链路完全直连真实 Daemon：真实 `POST/DELETE /api/projects/:id/trust/unsandboxed`、真实 `GET /api/projects/:id/trust`、真实 `GET /api/overview` / `GET /api/inbox` 与真实 `POST /api/plans/:id/unfreeze`（`Orchestrator.unfreezePlan`）；
+ * - 验证收件箱高优先级区渲染安全冻结卡片、完整 frozenReason（含 XSS 纯文本校验）与一键解冻；
+ * - 验证项目页开启无沙箱二次确认、30/14 天租期计算与续期、一键撤销回落受控沙箱，以及旧后端 404 优雅降级与 500 报错态「权限状态未知」防假安全显示。
  *
  * 运行：npm run build && npm run e2e。XKEEL_E2E_SHOTS=<目录> 时另存默认 Clay 主题 1440×900 截图。
  */
@@ -106,99 +106,26 @@ async function run(): Promise<void> {
   await page.goto(d.loginUrl);
   await page.getByTestId('sse-status').filter({ hasText: '实时' }).waitFor();
 
-  // ── 1. 后端暂未开启 /api/projects/:id/trust 时：项目页优雅降级不报错 ──
-  await page.route('**/api/projects/lab/trust', (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: '404 Not Found' }));
+  // ── 1. 直连真实 Daemon Trust API：默认受控沙箱 → 二次确认开启无沙箱 → 验证真实 SQLite 授权与警示徽章 ──
   await page.goto(`${base}/#/project/lab`);
   const trustPanel = page.getByTestId('project-trust-panel');
-  await trustPanel.getByTestId('project-trust-unavailable').waitFor();
-  assert.equal(await trustPanel.getByRole('alert').count(), 0, '接口未开启时优雅降级不弹红错');
-  await page.unroute('**/api/projects/lab/trust');
+  await trustPanel.getByTestId('project-mode-badge').filter({ hasText: '受控沙箱' }).waitFor();
+  await trustPanel.getByTestId('trust-enable-open-btn').click();
+  await trustPanel.getByTestId('trust-enable-confirm').waitFor();
+  await trustPanel.getByTestId('trust-enable-confirm-btn').click();
+  await trustPanel.getByTestId('project-unsandboxed-alert').waitFor();
+  await trustPanel.getByTestId('trust-remaining-lease').filter({ hasText: /1[34] 天/ }).waitFor();
 
-  // ── 2. 模拟 M1 Trust API：无沙箱生效态 → 警示徽章、租期提示、收件箱安全冻结高优先级区与一键解冻 ──
-  const now = Date.now();
-  let trustState: 'unsandboxed' | 'guarded' | 'error' = 'unsandboxed';
-  let expiresAt = new Date(now + 24 * 24 * 3600 * 1000).toISOString();
-  let lastUsedAt = new Date(now - 2 * 24 * 3600 * 1000).toISOString(); // +14d = 剩 12 天
-  let downgradedReason: string | null = null;
+  const granted = d.store.getProjectTrustGrant('lab');
+  assert.ok(granted && granted.revokedAt === null, '真实 POST /trust/unsandboxed 应写入有效 SQLite 授权');
 
-  await page.route('**/api/overview', async (route) => {
-    const res = await route.fetch();
-    const json = (await res.json()) as Record<string, unknown>;
-    const plans = Array.isArray(json.plans) ? json.plans : [];
-    const frozenCount = plans.filter((p: any) => p?.frozenReason !== null && p?.frozenReason !== undefined).length;
-    const prevCount = (json.inboxCount ?? { approvals: 0, total: 0 }) as { approvals: number; total: number };
-    const alreadyCounted = typeof json.frozenPlansCount === 'number';
-    await route.fulfill({
-      response: res,
-      json: {
-        ...json,
-        frozenPlansCount: frozenCount,
-        inboxCount: alreadyCounted ? prevCount : { ...prevCount, total: prevCount.total + frozenCount },
-      },
-    });
+  // 模拟授权已使用 2 天（14 天不活跃窗口剩约 12 天），刷新验证真实租期计算
+  const agedNow = Date.now();
+  d.store.upsertProjectTrustGrant({
+    ...granted,
+    expiresAt: new Date(agedNow + 24 * 24 * 3600 * 1000).toISOString(),
+    lastUsedAt: new Date(agedNow - 2 * 24 * 3600 * 1000).toISOString(),
   });
-
-  await page.route('**/api/projects/lab/trust', async (route) => {
-    if (trustState === 'error') {
-      await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'internal_error', message: '信任服务暂时不可用' }) });
-      return;
-    }
-    const isUnsandboxed = trustState === 'unsandboxed';
-    const idleExpiresAt = new Date(Date.parse(lastUsedAt) + 14 * 24 * 3600 * 1000).toISOString();
-    const effectiveExpiresAt = new Date(Math.min(Date.parse(expiresAt), Date.parse(idleExpiresAt))).toISOString();
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        projectId: 'lab',
-        yamlMode: 'guarded',
-        effectiveMode: isUnsandboxed ? 'unsandboxed' : 'guarded',
-        unsandboxedGrant: isUnsandboxed
-          ? {
-              projectId: 'lab',
-              repoRealpath: repo,
-              remoteOriginSafe: 'https://github.com/example/lab.git',
-              mode: 'unsandboxed',
-              grantedAt: new Date(now - 6 * 24 * 3600 * 1000).toISOString(),
-              expiresAt,
-              lastUsedAt,
-              revokedAt: null,
-              revokeReason: null,
-            }
-          : null,
-        grantStatus: isUnsandboxed ? 'active' : downgradedReason ? 'revoked' : 'none',
-        downgradedReason,
-        effectiveExpiresAt: isUnsandboxed ? effectiveExpiresAt : null,
-      }),
-    });
-  });
-
-  await page.route('**/api/projects/lab/trust/unsandboxed', async (route) => {
-    if (route.request().method() === 'DELETE') {
-      trustState = 'guarded';
-      downgradedReason = 'revoked';
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, effectiveMode: 'guarded' }) });
-      return;
-    }
-    if (route.request().method() === 'POST') {
-      trustState = 'unsandboxed';
-      downgradedReason = null;
-      const renewNow = Date.now();
-      expiresAt = new Date(renewNow + 30 * 24 * 3600 * 1000).toISOString();
-      lastUsedAt = new Date(renewNow).toISOString();
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, effectiveMode: 'unsandboxed' }) });
-      return;
-    }
-    await route.continue();
-  });
-
-  await page.route(`**/api/plans/${frozenPlan.id}/unfreeze`, async (route) => {
-    d.store.unfreezePlan(frozenPlan.id);
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, plan: d.store.getPlan(frozenPlan.id) }) });
-  });
-
-  // 重新打开项目页（触发完整无沙箱警示面板，默认 Clay 主题）
-  await page.goto(`${base}/#/project/lab`);
   await page.reload();
   await trustPanel.getByTestId('project-unsandboxed-alert').waitFor();
   await trustPanel.getByTestId('trust-remaining-lease').filter({ hasText: /1[12] 天/ }).waitFor();
@@ -206,7 +133,7 @@ async function run(): Promise<void> {
   await page.getByTestId('sidebar-unsandboxed-lab').waitFor();
   await shot('t008-project-trust');
 
-  // ── 3. 收件箱：高优先级区展示安全冻结卡片（排在普通计划审批之前）+ 顶部无沙箱警示条 + 一键解冻 ──
+  // ── 2. 收件箱（直连真实 /api/overview 与 /api/inbox）：安全冻结卡片高优先级排序 + 一键调用真实 /unfreeze ──
   await page.getByTestId('inbox-count').click();
   await page.getByTestId('unsandboxed-projects-strip').waitFor();
   const frozenCard = page.getByTestId('inbox-plan_frozen');
@@ -220,23 +147,38 @@ async function run(): Promise<void> {
   assert.equal(firstTestId, 'inbox-plan_frozen', '安全冻结卡片必须排在常规审批之前');
   await shot('t008-inbox-frozen-unsandboxed');
 
-  // 点击「确认核查并解冻」→ 卡片消失，数据库 frozenReason 置空
+  // 点击「确认核查并解冻」→ 真实 POST /api/plans/:id/unfreeze → 卡片消失、数据库解冻并留存安全解冻事件
   await frozenCard.getByTestId('unfreeze-plan-btn').click();
   await frozenCard.waitFor({ state: 'detached', timeout: 10_000 });
   assert.equal(d.store.getPlan(frozenPlan.id)?.frozenReason, null, '解冻后计划 frozenReason 应为 null');
+  assert.ok(
+    d.store.listEvents(0).some((ev) => ev.entityId === frozenPlan.id && ev.type === 'plan.security_unfrozen'),
+    '真实解冻接口应写入 plan.security_unfrozen 审计事件',
+  );
 
-  // ── 4. 续期与一键撤销，以及报错态验证 ──
+  // ── 3. 真实续期与真实一键撤销回落 ──
   await page.goto(`${base}/#/project/lab`);
   await trustPanel.getByTestId('trust-renew-btn').click();
   await trustPanel.getByTestId('trust-remaining-lease').filter({ hasText: /1[34] 天/ }).waitFor();
 
   await trustPanel.getByTestId('trust-revoke-btn').click();
   await trustPanel.getByTestId('project-mode-badge').filter({ hasText: '受控沙箱' }).waitFor();
-  await trustPanel.getByTestId('trust-downgraded-reason').waitFor();
+  await trustPanel.getByTestId('trust-downgraded-reason').filter({ hasText: '已由老板手动撤销无沙箱授权' }).waitFor();
   await page.getByTestId('statusbar-sandbox-pill').filter({ hasText: '零信任沙箱' }).waitFor();
+  const revoked = d.store.getProjectTrustGrant('lab');
+  assert.ok(revoked && revoked.revokedAt !== null && revoked.revokeReason === 'boss_revoked', '真实 DELETE /trust/unsandboxed 应在 SQLite 撤销授权');
 
-  // 报错态：后端返回 500 时如实展示 ErrorBox，且底部状态条与浮层显示「权限状态未知」（防止假安全显示）
-  trustState = 'error';
+  // ── 4. 兼容降级：模拟旧后端未注册 /api/projects/:id/trust（404 纯文本），项目页优雅降级不报错 ──
+  await page.route('**/api/projects/lab/trust', (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: '404 Not Found' }));
+  await page.reload();
+  await trustPanel.getByTestId('project-trust-unavailable').waitFor();
+  assert.equal(await trustPanel.getByRole('alert').count(), 0, '接口未开启时优雅降级不弹红错');
+  await page.unroute('**/api/projects/lab/trust');
+
+  // ── 5. 故障注入 500 报错态：如实展示 ErrorBox，底部状态条与浮层显示「权限状态未知」（防止假安全显示） ──
+  await page.route('**/api/projects/lab/trust', (route) =>
+    route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'internal_error', message: '信任服务暂时不可用' }) }),
+  );
   await page.reload();
   await trustPanel.getByRole('alert').filter({ hasText: '信任服务暂时不可用' }).waitFor();
   const unknownBadge = page.getByTestId('statusbar-trust-unknown-badge');
@@ -246,6 +188,7 @@ async function run(): Promise<void> {
   const popover = page.getByTestId('trust-statusbar-popover');
   await popover.getByTestId('trust-popover-unknown-lab').filter({ hasText: '权限状态未知' }).waitFor();
   await popover.getByTestId('trust-popover-retry-lab').waitFor();
+  await page.unroute('**/api/projects/lab/trust');
 
   assert.deepEqual(
     consoleErrors.filter((e) => !/Failed to load resource|ERR_FAILED|net::/.test(e)),

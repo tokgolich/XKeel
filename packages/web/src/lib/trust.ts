@@ -35,6 +35,7 @@ export const TRUST_STATUS_LABEL: Readonly<Record<TrustGrantStatus, string>> = {
 export const TRUST_REASON_LABEL: Readonly<Record<string, string>> = {
   no_grant: '尚未签发无沙箱授权',
   revoked: '无沙箱授权已撤销',
+  boss_revoked: '已由老板手动撤销无沙箱授权',
   machine_mismatch: '本机硬件指纹发生变化，已自动回落受控沙箱',
   repo_path_mismatch: '仓库真实路径发生变化，已自动回落受控沙箱',
   remote_changed: 'Git origin remote 发生变化，已自动回落受控沙箱',

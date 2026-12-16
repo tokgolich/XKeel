@@ -194,7 +194,8 @@ export class ProposalDesk {
       }
     }
     if (!p.plan) return { projectId: p.project_id, workspace: created };
-    const plan = await this.orchestrator.createPlan({ projectId: p.project_id, title: p.plan.title, goal: p.plan.goal });
+    // 老板已在控制台通过 HttpOnly Cookie 批准提议，归属本地受信输入（AC-4.3）
+    const plan = await this.orchestrator.createPlan({ projectId: p.project_id, title: p.plan.title, goal: p.plan.goal, inputTrust: 'trusted_local' });
     await this.orchestrator.bossPlanEvent(plan.id, 'BOSS_REQUEST');
     return { projectId: p.project_id, workspace: created, planId: plan.id };
   }

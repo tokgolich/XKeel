@@ -337,6 +337,8 @@ describe('公司模型闭环', () => {
     assert.equal(b.d.config.snapshot.projects.get('market')?.manager, 'chief');
     assert.equal(git(b.companyDir, 'status', '--porcelain'), '');
     const planId = pr.json.proposal.result.planId as string;
+    const approvedPlan = (await b.get(`/api/plans/${planId}`)).plan;
+    assert.equal(approvedPlan.inputTrust, 'trusted_local', '老板在控制台批准提议创建的计划应标记为 trusted_local');
     await b.waitFor('计划待批准', async () => (await b.get(`/api/plans/${planId}`)).plan.state === 'PLAN_PENDING');
     await b.waitFor('计划卡片', async () => (await b.chat()).some((m) => m.card?.kind === 'plan' && m.card.state === 'PLAN_PENDING'));
 
