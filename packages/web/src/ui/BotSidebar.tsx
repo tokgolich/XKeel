@@ -7,11 +7,13 @@ import { useContext, useState } from 'react';
 import { adapterLabel, isMcpAdapter } from '../lib/adapters.ts';
 import { apiPost } from '../lib/api.ts';
 import { botOf, type Route } from '../lib/route.ts';
+import { frozenPlansCountOf } from '../lib/trust.ts';
 import type { Overview, OverviewEmployee, PlanRow } from '../lib/types.ts';
 import { CanWrite, ErrorBox } from './common.tsx';
 import { go, useAction } from './hooks.tsx';
 import { HireEmployeeModal } from './HireEmployeeModal.tsx';
 import { avatarTone, IconBrand, IconChart, IconChevronLeft, IconFolder, IconInbox, IconLayers, IconPlus, IconSearch, IconZap } from './Icons.tsx';
+import { useCachedProjectTrusts } from './ProjectTrust.tsx';
 import { ProjectTree } from './SidebarProjects.tsx';
 
 type SidebarMode = 'bots' | 'projects';
@@ -35,6 +37,8 @@ export function BotSidebar(props: { overview: Overview; route: Route; onSearch: 
   const current = botOf(r, o.chief?.id ?? null);
   const chiefId = o.chief?.id ?? null;
   const employees = [...o.employees].sort((a, b) => (a.id === chiefId ? -1 : b.id === chiefId ? 1 : 0));
+  const frozenCount = frozenPlansCountOf(o);
+  const { views: trustViews } = useCachedProjectTrusts(o);
   const [newPlan, setNewPlan] = useState(false);
   const [hireOpen, setHireOpen] = useState(false);
   const [mode, setModeState] = useState<SidebarMode>(loadMode);
@@ -79,6 +83,7 @@ export function BotSidebar(props: { overview: Overview; route: Route; onSearch: 
           <span>收件箱</span>{' '}
           <span className="count">{o.inboxCount.total}</span>
           {o.inboxCount.approvals ? <span className="count hot" title="高危审批">{o.inboxCount.approvals} 审批</span> : null}
+          {frozenCount ? <span className="count hot" title="安全冻结计划待核查解冻">{frozenCount} 冻结</span> : null}
         </button>
         <button type="button" className={`nav ${r.view === 'plans' || r.view === 'plan' ? 'active' : ''}`} data-testid="nav-plans" onClick={() => go({ view: 'plans' })}>
           <IconLayers size={15} />
@@ -137,14 +142,23 @@ export function BotSidebar(props: { overview: Overview; route: Route; onSearch: 
           </div>
           {newPlan ? <NewPlanInline overview={o} onDone={() => setNewPlan(false)} /> : null}
           {o.projects.length === 0 ? <div className="muted small empty">还没有项目：和总控聊聊要做什么</div> : null}
-          {o.projects.map((p) => (
-            <button key={p.id} type="button" className={`nav ${r.view === 'project' && r.id === p.id ? 'active' : ''}`} onClick={() => go({ view: 'project', id: p.id })}>
-              <IconFolder size={14} />
-              <span className="truncate">{p.name}</span>
-              <span className="tag-mini">{p.kind === 'managed' ? '托管' : '关联'}</span>
-              {p.activePlans ? <span className="count">{p.activePlans}</span> : null}
-            </button>
-          ))}
+          {o.projects.map((p) => {
+            const trust = trustViews.get(p.id);
+            return (
+              <button key={p.id} type="button" className={`nav ${r.view === 'project' && r.id === p.id ? 'active' : ''}`} onClick={() => go({ view: 'project', id: p.id })}>
+                <IconFolder size={14} />
+                <span className="truncate">{p.name}</span>
+                {trust?.isUnsandboxed ? (
+                  <span className="tag-mini danger" data-testid={`sidebar-unsandboxed-${p.id}`} title={`无沙箱模式生效中${trust.remainingLabel ? ` · 剩 ${trust.remainingLabel}` : ''}`}>
+                    无沙箱
+                  </span>
+                ) : (
+                  <span className="tag-mini">{p.kind === 'managed' ? '托管' : '关联'}</span>
+                )}
+                {p.activePlans ? <span className="count">{p.activePlans}</span> : null}
+              </button>
+            );
+          })}
         </>
       )}
       <HireEmployeeModal open={hireOpen} overview={o} onClose={() => setHireOpen(false)} />

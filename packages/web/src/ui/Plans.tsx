@@ -2,12 +2,14 @@ import { useContext, useState } from 'react';
 
 import { adapterLabel, isMcpAdapter } from '../lib/adapters.ts';
 import { apiGet, apiPost } from '../lib/api.ts';
+import { overviewSupportsTrustApi } from '../lib/trust.ts';
 import type { Overview, PlanRow, TaskRow, UsageTotals } from '../lib/types.ts';
 import { CanWrite, ErrorBox, fmtTime, Loadable, StateBadge } from './common.tsx';
 import { go, useAction, useCache, useQuery } from './hooks.tsx';
 import { IconAlertTriangle, IconFolder, IconGitBranch, IconLayers, IconSparkles } from './Icons.tsx';
 import { PlanActionBar } from './Inbox.tsx';
 import { PlanDagGraph } from './PlanDagGraph.tsx';
+import { PlanFrozenBanner, ProjectTrustBanner, ProjectTrustPanel } from './ProjectTrust.tsx';
 import { fmtCost, fmtDuration, fmtTokens } from './Usage.tsx';
 
 interface PathConflictWarning {
@@ -49,8 +51,21 @@ export function PlanView(props: { id: string; overview: Overview }) {
               </div>
               <h2>
                 {plan.title} <StateBadge state={plan.state} />
+                {plan.frozenReason ? <span className="badge tone-bad" data-testid="plan-frozen-badge">安全冻结</span> : null}
                 {data.status === 'ok' && data.refreshing ? <span className="muted small"> 刷新中…</span> : null}
               </h2>
+              <PlanFrozenBanner plan={plan} />
+              <ProjectTrustBanner
+                projectId={plan.projectId}
+                {...(project?.name ? { projectName: project.name } : {})}
+                fallbackYamlMode={project?.executionMode === 'auto_in_sandbox' ? 'auto_in_sandbox' : 'guarded'}
+                autoQuery={overviewSupportsTrustApi(props.overview)}
+              />
+              {plan.inputTrust && plan.inputTrust !== 'trusted_local' ? (
+                <div className="warn small" data-testid="plan-untrusted-input-banner">
+                  来源信任为外部不可信（<code>{plan.inputTrust}</code>）：本计划全部任务已强制锁定受控沙箱（<code>guarded</code>），且禁止外部 MCP 员工认领。
+                </div>
+              ) : null}
               <div className="pre goal">{plan.goal}</div>
               <div className="muted small">
                 {plan.ctx.reviewer === 'boss' ? '老板直派' : `主管 ${project?.manager ?? ''} 统筹`} · 主管唤醒 {plan.managerWakes} 次 · 创建于 {fmtTime(plan.createdAt)}
@@ -160,6 +175,7 @@ export function PlanTasks(props: { planId: string; compact?: boolean; employees?
                       </td>
                       <td>
                         <StateBadge state={t.state} />
+                        {t.effectiveMode === 'unsandboxed' ? <span className="tag-mini danger" title="该任务生效档位为无沙箱">无沙箱</span> : null}
                         {mcp && t.state === 'QUEUED' ? <div className="small muted">待 IDE 认领</div> : null}
                       </td>
                       <td>
@@ -231,7 +247,9 @@ export function PlansOverview(props: { overview: Overview }) {
               {plans.map((x) => (
                 <li key={x.id}>
                   <button type="button" className="nav" onClick={() => go({ view: 'plan', id: x.id })}>
-                    <span className="truncate">{x.title}</span> <StateBadge state={x.state} /> <span className="muted small">{fmtTime(x.updatedAt)}</span>
+                    <span className="truncate">{x.title}</span> <StateBadge state={x.state} />{' '}
+                    {x.frozenReason ? <span className="badge tone-bad">安全冻结</span> : null}{' '}
+                    <span className="muted small">{fmtTime(x.updatedAt)}</span>
                   </button>
                 </li>
               ))}
@@ -253,6 +271,11 @@ export function ProjectView(props: { id: string; overview: Overview }) {
       <div className="muted small">
         {project.kind === 'external' ? '关联仓库' : '托管工作区'} <code>{project.repo}</code> · 主管 {project.manager}
       </div>
+      <ProjectTrustPanel
+        projectId={project.id}
+        projectName={project.name}
+        fallbackYamlMode={project.executionMode === 'auto_in_sandbox' ? 'auto_in_sandbox' : 'guarded'}
+      />
       <NewPlanForm projectId={project.id} />
       <h3>计划</h3>
       {plans.length === 0 ? <div className="muted empty">这个项目还没有计划</div> : null}
@@ -260,7 +283,9 @@ export function ProjectView(props: { id: string; overview: Overview }) {
         {[...plans].reverse().map((p) => (
           <li key={p.id}>
             <button type="button" className="nav" onClick={() => go({ view: 'plan', id: p.id })}>
-              {p.title} <StateBadge state={p.state} /> <span className="muted small">{fmtTime(p.updatedAt)}</span>
+              {p.title} <StateBadge state={p.state} />{' '}
+              {p.frozenReason ? <span className="badge tone-bad">安全冻结</span> : null}{' '}
+              <span className="muted small">{fmtTime(p.updatedAt)}</span>
             </button>
           </li>
         ))}

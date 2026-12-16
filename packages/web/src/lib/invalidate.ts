@@ -34,6 +34,15 @@ export function invalidationsFor(e: SseEvent): string[] {
     out.add('setup');
     // 自动化定义在公司配置里；适配器离线会影响能否触发
     out.add('automations');
+    if (t.startsWith('config.')) out.add('project-trust');
+  }
+  // 项目级无沙箱授权签发 / 续期 / 撤销 / 自动回落
+  if (t.startsWith('trust.')) {
+    const projectId = (e.payload as { projectId?: unknown } | null)?.projectId;
+    if (typeof projectId === 'string') out.add(`project-trust:${projectId}`);
+    else out.add('project-trust');
+    out.add('overview');
+    out.add('inbox');
   }
   // 员工人设与工作记忆
   if (t === 'profile.updated') {
@@ -53,10 +62,21 @@ export function invalidationsFor(e: SseEvent): string[] {
   }
   if (e.entityType === 'plan') {
     out.add(`plan:${e.entityId}`);
-    if (t === 'plan.transition' || t === 'plan.created' || t === 'notify' || t === 'plan.final_merge') {
+    if (
+      t === 'plan.transition' ||
+      t === 'plan.created' ||
+      t === 'notify' ||
+      t === 'plan.final_merge' ||
+      t === 'plan.security_frozen' ||
+      t === 'plan.security_unfrozen'
+    ) {
       out.add('overview');
       out.add('inbox');
     }
+  } else if (t === 'plan.security_frozen' || t === 'plan.security_unfrozen') {
+    out.add('overview');
+    out.add('inbox');
+    out.add('plan');
   }
   if (e.entityType === 'task') {
     out.add(`task:${e.entityId}`);

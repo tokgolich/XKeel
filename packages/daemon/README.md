@@ -1,8 +1,8 @@
 # @xkeel/daemon
 
-- **日期**：2026-12-02
-- **依据**：[RFC v1.0](../../docs/architecture-rfc.md) §2、§3、§4、§5、§6.2-1、§8.1
-- **启动**：`XKEEL_COMPANY_DIR=<公司目录> npm run daemon`（默认 `127.0.0.1:3737`；`XKEEL_PORT`、`XKEEL_DATA_DIR` 可覆盖，护栏变量见根目录 `.env.example`）。启动后终端打印一次性登录链接（10 分钟内有效，用一次即失效）。
+- **日期**：2026-12-16
+- **依据**：[RFC v1.0](../../docs/architecture-rfc.md) §2、§3、§4、§5、§6、§8.1
+- **启动**：`XKEEL_COMPANY_DIR=<公司目录> npm run daemon`（默认 `127.0.0.1:3737`；所有启动入口含 `npm run daemon`、CLI 监督进程 `xkeel-supervisor` 与桌面壳均强制启用 `--disable-sigusr1`；`XKEEL_PORT`、`XKEEL_DATA_DIR` 可覆盖，护栏变量见根目录 `.env.example`）。启动后终端打印一次性登录链接（10 分钟内有效，用一次即失效）。
 
 ## 当前实现范围
 
@@ -21,6 +21,7 @@
 | **Diff 行级批注**（`docs/20261203-Diff行级批注设计.md`）：`src/runtime/diff-review.ts`（`taskDiff` / `fileHunks` / `parseUnifiedDiff` / `resolveComments` / `formatReviewFeedback` / `outdatedFlags`，git 参数数组调用、路径放在 `--` 之后）；`Orchestrator.reviewDecision` 支持逐行批注（只开放给老板、只随 `request_changes`）、`taskDiffView`、`reviewHistory`；不改状态机、不加迁移（批注历史记在事件里，`Store.listEntityEventsOfType`） | 主管行级批注（需新原语 `task_diff`，下一期） |
 | **定时自动化**（`docs/20261203-定时自动化设计.md`）：`src/runtime/automation-schedule.ts`（cron 受限子集、预设、`Intl` 时区与夏令时、最小间隔、模板变量，纯函数）；`src/runtime/automations.ts`（`AutomationScheduler`：最长 60 秒醒一次；`(automation_id, scheduled_for)` 唯一保证幂等；错过的触发按 `catchUp` 规则补跑；护栏为不重叠 / 积压 / 每日 Token 预算（开跑前检查）/ 适配器离线 / 连续 3 次失败熔断（状态存 DB，不改 YAML）/ 单次墙钟 `tasks.wall_clock_ms`）；迁移 v7 | 交给主管拆计划的自动化、总控提议自动化（下一期） |
 | **员工人设与工作记忆**（`docs/20261203-员工人设与记忆设计.md`）：`src/company/profile.ts`（人设 `.xkeel/employees/<id>.md`、记忆 `memory/<id>.md`；`profileBlock` 每轮现读注入员工任务 / 自由咨询 / 总控对话 / 主管四处 Prompt，位于岗位职责之后、公司规矩之前，人设 2000 字 / 记忆 4000 字超限截断并注明，文件不存在时 Prompt 逐字节不变；写入只提交这一个文件，`baseSha` 过期或文件有未提交修改返回 409；历史读 `git log -n10`，恢复作为新提交写回）。**只有老板能写**：员工 / 主管 / 总控没有任何写入途径 | 员工「建议记忆」（Q2 本期不做） |
+| **M1 过夜续航、三档权限与极简 CLI**：迁移 v9（`project_trust_grants`、`daemon_git_writes`、计划级 `input_trust`/`overnight_*`/`frozen_reason`、任务 `effective_mode`/`session_adapter`/`active_pgid`/`pre_run_git_snapshot_json`/分离限流与崩溃计数器/`sandbox_denials_json`）；Seatbelt 信号/Mach/Unix Socket 加固与全入口 `--disable-sigusr1`；三档权限（`guarded`/`auto_in_sandbox`/`unsandboxed`）与 3×3 适配器逐轮矩阵；`trust-grants.ts` 四项防护与 5 处冻结检查点；`SleepGuard`（macOS `caffeinate`）与两阶段就绪检查；全链路限流冷却与进程身份校验崩溃恢复；`cli.sock` 隔离路由、`xkeel-supervisor` 监督保活与 `xkeel run/status/diff/approve` | M2 交付证据卡 / PR 导出；v0.3 跨引擎接力 / 出网域名代理 |
 
 ## 真实适配器（`src/adapters/`）
 
@@ -31,7 +32,10 @@
 | `codex` | Codex CLI（`codex app-server`） | thread config 注入 xkeel MCP（Bearer 只走 stdin）；纯读取命令拆成 Read / Glob / Grep 判定；其他命令只放行仓库内只读白名单（RFC §3.4 判定 25） | `approvalPolicy: untrusted`；外层沙箱启用时内层 `danger-full-access` | 命令 / 文件修改审批 → `RiskPolicyEngine` / 老板（多个子审批全放行才 accept，不用 `acceptForSession`）；被拒后带原因续跑（≤ 3 次） | 从最终文本提取 JSON 块，缺失时追问 1 次 |
 
 - 启动 Daemon 时自动探测，只注册“已安装且已登录”的工具；`XKEEL_ADAPTERS=claude` 可只启用部分工具。
-- **Agent 进程 OS 沙箱（默认开启，`XKEEL_AGENT_SANDBOX=off` 关闭）**：员工只能写本任务 Worktree 和本任务分支；读不到 `~/.ssh`、`~/.aws`、Daemon 运行态目录、其他任务的 Worktree；不能改老板的 `main`、计划集成分支、仓库 hooks / config，也不能改工具自身的 settings / hooks。主管连业务仓库都不能写。规则详见 RFC §6.4，边界测试见 `test/agent-sandbox.test.ts`。
+- **Agent 进程 OS 沙箱与三档权限（默认 `guarded`，`XKEEL_AGENT_SANDBOX=off` 关闭；无 OS 沙箱环境拒绝 `auto_in_sandbox`）**：
+  - `guarded`（默认）：外层 Seatbelt 加固（`(deny signal)` + 仅放行 `self`/`children`，禁 `launchctl`/`open`/`osascript` 及 LaunchServices/launchd/AppleEvents Mach 服务，默认全拒 `remote unix-socket` 仅放行最小系统白名单如 `/private/var/run/mDNSResponder`，阻断 `docker.sock`、`$SSH_AUTH_SOCK` 与 `cli.sock`）；员工只能写本任务 Worktree、本任务分支与按项目+信任档位隔离的独立缓存目录（`<dataDir>/project-caches/<projectId>/<sandboxed|unsandboxed>/`）；触发 EPERM 时结构化回传给 Agent 告知禁止绕过重试；
+  - `auto_in_sandbox`：保持外层 OS 沙箱开启，仅当无 `HARD_DENY`、无项目附加 `ASK_BOSS` 且全部命中规则均属于安全降噪项（单段 Worktree 内无符号链接/无变量/无花括号的 `rm` 或显式命中 `sandbox.extraRead` 正向白名单的外部只读）时免审批；
+  - `unsandboxed`（仅限 `claude`/`codex`/`agy` 员工轮次；主管/自由咨询恒定物理只读 + OS 沙箱，5 款国产 ACP 锁定 `guarded`）：关闭外层沙箱但保留审批桥仅拦 `HARD_DENY`，强制配套硬件指纹/路径/脱敏 remote 绑定、30 天绝对租期 + 14 天不活跃回落（仅控制台 `HttpOnly` Cookie 批准计划或显式续期刷新）、本地发布 tag/部署文件变更回落、计划级不可信输入锁定 `guarded`，以及运行前后主仓关键 `.git/config`/hooks/`packed-refs`/受保护分支事后核对异常冻结。规则与边界测试见 `test/agent-sandbox.test.ts`、`test/trust-grants.test.ts`、`test/adapter-mode-matrix.test.ts`。
 - 员工配置的 `model` 会传给工具（Claude `--model`，agy `session/set_model`，codex `thread/start.model`）。
 - Codex 只加载 XKeel 注入的 MCP：老板 `~/.codex/config.toml` 里的 MCP 服务器逐个禁用（只读名字），插件 / 应用 / 浏览器 / 电脑控制功能关闭；可用性用 app-server 的 `model/list` 判定（自定义上游渠道下 `codex login status` 不准）。
 - 真实总控试跑（会消耗额度，默认跳过）：`XKEEL_LIVE_CHIEF=claude|agy|codex node --test --test-name-pattern=真实总控 packages/daemon/test/live-adapters.test.ts`，向导 → 对话 → 提议 → 批准 → 拆解，2026-12-02 实测：Claude 约 33 秒、折算约 $0.12；Codex 约 114 秒、约 5.6 万输入 Token。
@@ -60,6 +64,10 @@ repo: /Users/me/code/web      # 绝对路径
 targetBranch: main
 manager: lead                 # 主管员工 id；不填由总控担任
 kind: external                # external：关联已有仓库；managed：<公司目录>/workspaces/<id> 托管工作区
+executionMode: guarded        # guarded（默认）| auto_in_sandbox；unsandboxed 绝不写入 YAML，仅存 Daemon SQLite
+sandbox:
+  extraRead: []               # 正向外部只读白名单（禁止与受保护目录、凭据目录、.xkeel 或 dataDir 重叠）
+  extraWrite: []              # 正向外部写入白名单（同上严格防越界校验）
 verify_cmd: npm test          # 在沙箱内执行（只允许本机回环网络）
 worktree:
   setup: npm ci               # 在沙箱内执行（允许联网，包管理器缓存可写）
@@ -141,7 +149,14 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | GET | `/api/tasks/:id` | read | 任务详情（含 Daemon 实测 `diffStat` 文本与逐文件 `diffFiles: [{ path, added, deleted }]`，v6 前的旧任务 `diffFiles` 为 null）+ 待审批请求 + 老板指示 + Daemon 疑点 `suspicions` + 该任务的事件流 `events` |
 | GET | `/api/setup` | boss（向导）/ read | 向导模式：默认公司目录 + 本机工具检测（能否当总控、安装 / 登录命令）；正常模式返回 `{ mode: 'running' }` |
 | POST | `/api/setup` | boss（仅向导模式） | `{ dir?, name, mission, chief: { adapter, name?, model? } }`：建公司并任命总控，原地切到正常模式；向导模式下其余 `/api/*` 返回 409 `setup_required` |
-| GET | `/api/inbox` | read | Boss Inbox：待老板拍板的计划、任务（主管统筹任务的问题升级后才出现）与待批提议 |
+| GET | `/api/inbox` | read / `cli.sock` | Boss Inbox：待老板拍板的计划、高危审批与任务、安全冻结计划列表 `frozenPlans`（排在高危审批之后、常规审批之前）与待批提议 |
+| GET | `/api/projects/:id/trust` | read / `cli.sock` | 返回项目执行模式与无沙箱信任状态：`{ projectId, yamlMode, effectiveMode, unsandboxedGrant, grantStatus, downgradedReason, evaluation, effectiveExpiresAt }` |
+| POST | `/api/projects/:id/trust/unsandboxed` | **仅 boss Cookie** | 签发或续期项目级无沙箱授权（30 天绝对租期并刷新 `last_used_at`），发 `trust.granted` 事件 |
+| DELETE | `/api/projects/:id/trust/unsandboxed` | **仅 boss Cookie** | 立即撤销项目无沙箱授权并回落 `guarded`，发 `trust.revoked` 事件 |
+| POST | `/api/plans/:id/unfreeze` | **仅 boss Cookie** | 老板核查主仓事后核对差异后显式解冻计划，发 `plan.security_unfrozen` 事件并恢复调度 |
+| POST | `/api/plans/:id/readiness` | boss Cookie / `cli.sock` | 两阶段睡前就绪检查：`{ stage: 'pre_dispatch' \| 'pre_execute', skipVerifyProbe?: boolean }` → `{ ok, stage, blockers[], warnings[], checks }`（`pre_execute` 基线 `verify_cmd` 固定在 `guarded` 沙箱 + 临时 Worktree 试跑，永不碰主工作区） |
+| POST | `/api/plans/:id/overnight` | boss Cookie / `cli.sock` | 开启 / 关闭过夜续航：`{ enabled, deadlineAt?, maxOvernightMs?, maxCrashResumes? }`，联动 macOS `caffeinate` 防休眠守护 |
+| POST | `/api/cli/bootstrap-project` | **仅 `cli.sock`** | 在当前 Git 仓库隐式登记项目与默认员工（已存在则复用）；拒绝 HTTP TCP 来源 |
 | GET | `/api/chat?after=N` | read | 和总控的对话（老板 / 总控 / 系统卡片），以及总控是否正在回复 |
 | POST | `/api/chat` | boss | `{ text }`：发消息，202；触发总控轮次（进行中则排队合并）。v5 起两个 `/api/chat` 接口都是总控主聊天线程的兼容代理 |
 | GET | `/api/employees/:id/threads` | read | 员工（含总控）的会话线程：主聊天在前（没有就自动建），每项带 `busy` / `messageCount` / `lastPreview`；已归档或不存在 404 |
@@ -181,7 +196,16 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | POST | `/mcp` | 主管 / 总控 / 员工咨询轮次 | 按凭据分流到公司 MCP、员工咨询 MCP 或主管 MCP（Streamable HTTP，无状态） |
 | GET | `/`、其余非 `/api` `/mcp` `/auth` 路径 | none | Web 控制台静态文件（不含数据）：严格 CSP + nosniff + 禁止嵌入；无扩展名路径回退 `index.html`；未构建时 503 提示 `npm run build` |
 
-**错误码**：400 请求不合法；401 未鉴权；403 Host / Origin 不符或缺少老板会话；404 不存在；409 非法状态转移、并发冲突或当前状态下不可执行（如目标分支被检出、需手动合并）；413 请求体过大。
+**错误码**：400 请求不合法；401 未鉴权；403 Host / Origin 不符、缺少老板会话或 `cli.sock` 越权调用高危写接口；404 不存在；409 非法状态转移、计划已安全冻结、并发冲突或当前状态下不可执行（如目标分支被检出、需手动合并）；413 请求体过大。
+
+## 本地 `cli.sock` 与极简 `xkeel` CLI（M1）
+
+- **Unix Socket 通道（`src/http/cli-socket.ts`）**：权限严格 `0600`，默认路径 `<dataDir>/cli.sock`；若路径超过 96 字节（规避 macOS 104 字节上限），自动回落到 `/tmp/xkeel-<uid>-<sha8(dataDir)>.sock`（目录权限 `0700`，启动时清理陈旧 socket）。沙箱内进程连接任意 `cli.sock` 路径均被 Seatbelt 以 `EPERM` 拦截。
+- **路由白名单硬隔离**：`cli.sock` 仅允许只读查询（`/api/overview`、`/api/plans*`、`/api/tasks*`、`/api/projects/:id/trust`、`/api/inbox`、`diff`）与普通沙箱派活（`/api/cli/bootstrap-project`、普通建计划/直派、`/api/plans/:id/readiness`、`/api/plans/:id/overnight`）。**严禁通过 `cli.sock` 放行高危审批（`APPROVAL_ALLOWED`）、批准 Plan Gate（`PLAN_APPROVED`）、无沙箱授权（`/trust/unsandboxed`）、合并主分支（`BOSS_MERGE_CONFIRMED`）、计划解冻（`/unfreeze`）或获取登录链接/nonce**，一律返回 `403`；且 CLI 派活绝不刷新无沙箱授权的 `last_used_at`。
+- **隐式初始化与监督守护（`src/cli/`）**：
+  - 公司目录发现顺序：`XKEEL_COMPANY_DIR` → `<dataDir>/last-company-dir`（失效自动回落）→ `~/XKeel/company`（非空非公司目录或与运行中 Daemon 公司冲突时明确报错中止）；
+  - 后台拉起经 `xkeel-supervisor` 守护（强制带 `--disable-sigusr1`，10 分钟内最多重启 2 次，重启窗口期不丢防休眠，耗尽后写入 `<dataDir>/supervisor-fatal.log` 并释放 `caffeinate` 告警）；
+  - 命令集：`xkeel run "<brief>" [--project <path>] [--mode guarded|auto] [--adapter claude|codex|agy] [--overnight] [--skip-verify-probe]`（拒绝 `--mode unsandboxed` 与 `--auto-approve-plan`）、`xkeel status [planId] [--json]`、`xkeel diff <taskId> [--stat]`、`xkeel approve [id]`（只读，输出纯锚点链接 `http://127.0.0.1:<port>/#/inbox?task=<id>`）。
 
 ## 主管 MCP 原语（RFC §3.3）
 
