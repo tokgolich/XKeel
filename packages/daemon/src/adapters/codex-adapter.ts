@@ -28,7 +28,7 @@ import type {
   TurnSpec,
 } from '@xkeel/core';
 
-import { wrapInSandbox } from './agent-sandbox.ts';
+import { isOsSandboxConfiguredAndAvailable, resolveTurnSandboxPlan, wrapInSandbox, type OsSandboxConfig } from './agent-sandbox.ts';
 import { agentEnv, EventQueue, onLines, runQuick, spawnAgent, type AgentProcess } from './process.ts';
 import type { RawLog } from '../runtime/raw-log.ts';
 import { extractTaskResult } from './task-result.ts';
@@ -205,21 +205,22 @@ export interface CodexAdapterOptions {
   readonly codexHome?: string;
   readonly rpcTimeoutMs?: number;
   /** 用 OS 沙箱包裹 app-server 进程（null 表示不包裹，此时用 Codex 原生沙箱） */
-  readonly osSandbox?: { readonly protectDirs: readonly string[] } | null;
+  readonly osSandbox?: OsSandboxConfig | null;
   /** 排错用：原始协议收发（含 MCP 凭据，严禁在生产中接到日志） */
   readonly debugRaw?: (direction: 'in' | 'out', line: string) => void;
   /** 原始事件日志（第 7 批）：每轮一个脱敏后的 JSONL 文件；不传则不记录 */
   readonly rawLog?: RawLog | null;
 }
 
-const RATE_LIMIT_ERRORS = new Set(['usageLimitExceeded', 'rateLimitExceeded', 'apiKeySpendLimitExceeded', 'projectSpendLimitExceeded', 'organizationSpendLimitExceeded', 'sessionBudgetExceeded']);
+const RATE_LIMIT_ERRORS = new Set(['usageLimitExceeded', 'rateLimitExceeded']);
+const BILLING_FATAL_ERRORS = new Set(['apiKeySpendLimitExceeded', 'projectSpendLimitExceeded', 'organizationSpendLimitExceeded', 'sessionBudgetExceeded']);
 
 export class CodexAdapter implements AgentRuntimeAdapter {
   readonly adapterType = 'codex';
   private readonly bin: string;
   private readonly codexHome: string;
   private readonly rpcTimeoutMs: number;
-  private readonly osSandbox: { readonly protectDirs: readonly string[] } | null;
+  private readonly osSandbox: OsSandboxConfig | null;
   private readonly debugRaw: ((direction: 'in' | 'out', line: string) => void) | undefined;
   private readonly rawLog: RawLog | null;
   private readonly turns = new Map<string, CodexTurn>();
@@ -234,7 +235,7 @@ export class CodexAdapter implements AgentRuntimeAdapter {
   }
 
   private get capabilities(): AdapterCapabilities {
-    return { ...CODEX_CAPABILITIES, sandbox: this.osSandbox !== null };
+    return { ...CODEX_CAPABILITIES, sandbox: isOsSandboxConfiguredAndAvailable(this.osSandbox) };
   }
 
   private cachedModels: readonly AdapterModelOption[] | null = null;
@@ -346,17 +347,27 @@ export class CodexAdapter implements AgentRuntimeAdapter {
   }
 
   async startTurn(spec: TurnSpec): Promise<TurnHandle> {
+    const sbxPlan = resolveTurnSandboxPlan({ tool: 'codex', spec, osSandbox: this.osSandbox, supportsMultiMode: true });
     const queue = new EventQueue<AgentEvent>();
     const mcpNames = (spec.mcpServers ?? []).map((s) => s.name);
     const ownMcp = configuredMcpServers(this.codexHome).filter((n) => !mcpNames.includes(n));
     const args = codexServerArgs(ownMcp);
-    const sbx = this.osSandbox
-      ? wrapInSandbox(this.bin, args, { tool: 'codex', cwd: spec.cwd, readOnly: spec.mode === 'manager', protectDirs: this.osSandbox.protectDirs })
-      : null;
+    const sbx =
+      sbxPlan.useOsSandbox && sbxPlan.sandboxConfig
+        ? wrapInSandbox(this.bin, args, {
+            tool: 'codex',
+            cwd: spec.cwd,
+            readOnly: sbxPlan.readOnly,
+            protectDirs: sbxPlan.sandboxConfig.protectDirs,
+            ...(sbxPlan.sandboxConfig.dataDir ? { dataDir: sbxPlan.sandboxConfig.dataDir } : {}),
+            ...(sbxPlan.projectCacheDir ? { projectCacheDir: sbxPlan.projectCacheDir } : {}),
+            ...(sbxPlan.extraReadPaths ? { extraReadPaths: sbxPlan.extraReadPaths } : {}),
+            ...(sbxPlan.extraWritePaths ? { extraWritePaths: sbxPlan.extraWritePaths } : {}),
+          })
+        : null;
     const raw = this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null;
-    const proc = sbx
-      ? spawnAgent(sbx.bin, sbx.args, { cwd: spec.cwd, env: this.env({ ...spec.env, TMPDIR: sbx.tmpDir }), raw })
-      : spawnAgent(this.bin, args, { cwd: spec.cwd, env: this.env(spec.env), raw });
+    const env = this.env({ ...spec.env, ...sbxPlan.cacheEnv, ...(sbx ? { TMPDIR: sbx.tmpDir } : {}) });
+    const proc = sbx ? spawnAgent(sbx.bin, sbx.args, { cwd: spec.cwd, env, raw }) : spawnAgent(this.bin, args, { cwd: spec.cwd, env, raw });
     const rpc = rpcClient(proc, this.debugRaw);
 
     const turn: CodexTurn = {
@@ -418,8 +429,14 @@ export class CodexAdapter implements AgentRuntimeAdapter {
         }
         case 'error': {
           const info = p.error?.codexErrorInfo;
-          if (!p.willRetry && typeof info === 'string' && RATE_LIMIT_ERRORS.has(info)) queue.push({ type: 'rate_limited', retryAfterMs: null });
-          if (!p.willRetry) lastError = String(p.error?.message ?? '未知错误');
+          if (!p.willRetry && typeof info === 'string' && BILLING_FATAL_ERRORS.has(info)) {
+            lastError = `[billing_fatal] codex 消费上限/账单错误（${info}）：${String(p.error?.message ?? '消费上限已达到')}`;
+          } else if (!p.willRetry && typeof info === 'string' && RATE_LIMIT_ERRORS.has(info)) {
+            queue.push({ type: 'rate_limited', retryAfterMs: null });
+            lastError = String(p.error?.message ?? info);
+          } else if (!p.willRetry) {
+            lastError = String(p.error?.message ?? '未知错误');
+          }
           return;
         }
         case 'turn/completed': {
@@ -491,10 +508,19 @@ export class CodexAdapter implements AgentRuntimeAdapter {
       const mcpServers = Object.fromEntries(
         (spec.mcpServers ?? []).map((s) => [s.name, { url: s.url, http_headers: { Authorization: `Bearer ${s.bearer}` }, default_tools_approval_mode: 'approve' }]),
       );
+      // 外层 OS 沙箱开时内层 danger-full-access 防嵌套；unsandboxed 档（仅员工）关闭外层且内层 danger-full-access，
+      // 但 approvalPolicy 始终维持 untrusted 以完整保留宿主风控回调（HARD_DENY 不可跳过）
+      const codexSandbox = sbx
+        ? 'danger-full-access'
+        : spec.mode === 'manager'
+          ? 'read-only'
+          : sbxPlan.effectiveMode === 'unsandboxed'
+            ? 'danger-full-access'
+            : 'workspace-write';
       const threadParams = {
         cwd: spec.cwd,
         approvalPolicy: 'untrusted',
-        sandbox: sbx ? 'danger-full-access' : spec.mode === 'manager' ? 'read-only' : 'workspace-write',
+        sandbox: codexSandbox,
         config: { mcp_servers: mcpServers, ...(spec.effort ? { model_reasoning_effort: spec.effort } : {}) },
         ...(spec.model ? { model: spec.model } : {}),
       };
@@ -524,7 +550,10 @@ export class CodexAdapter implements AgentRuntimeAdapter {
         const ended = early ?? (await new Promise<Record<string, any>>((resolve, reject) => (turnWaiter = { id, resolve, reject })));
         turn.activeTurnId = null;
         queue.push({ type: 'usage', inputTokens: usage.input, outputTokens: usage.output });
-        if (ended.status === 'failed') lastError = String(ended.error?.message ?? lastError ?? '未知错误');
+        const currentError = lastError as string | null;
+        if (ended.status === 'failed' && !currentError?.startsWith('[billing_fatal]')) {
+          lastError = String(ended.error?.message ?? currentError ?? '未知错误');
+        }
         return String(ended.status ?? '');
       };
 

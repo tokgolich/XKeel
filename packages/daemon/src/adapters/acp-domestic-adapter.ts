@@ -24,7 +24,7 @@ import type {
   TurnSpec,
 } from '@xkeel/core';
 
-import { wrapInSandbox, type AgentTool } from './agent-sandbox.ts';
+import { isOsSandboxConfiguredAndAvailable, resolveTurnSandboxPlan, wrapInSandbox, type AgentTool, type OsSandboxConfig } from './agent-sandbox.ts';
 import { normalizeAcpToolCall } from './agy-acp-adapter.ts';
 import { agentEnv, EventQueue, onLines, runQuick, spawnAgent, type AgentProcess } from './process.ts';
 import type { RawLog } from '../runtime/raw-log.ts';
@@ -163,7 +163,7 @@ export interface GenericAcpAdapterOptions {
   readonly bin?: string;
   readonly acpArgs?: readonly string[];
   readonly rpcTimeoutMs?: number;
-  readonly osSandbox?: { readonly protectDirs: readonly string[] } | null;
+  readonly osSandbox?: OsSandboxConfig | null;
   readonly rawLog?: RawLog | null;
   /** 排错用：原始协议收发 */
   readonly debugRaw?: (direction: 'in' | 'out', line: string) => void;
@@ -175,7 +175,7 @@ export class GenericAcpAdapter implements AgentRuntimeAdapter {
   private readonly bin: string;
   private readonly acpArgs: readonly string[];
   private readonly rpcTimeoutMs: number;
-  private readonly osSandbox: { readonly protectDirs: readonly string[] } | null;
+  private readonly osSandbox: OsSandboxConfig | null;
   private readonly rawLog: RawLog | null;
   private readonly debugRaw: ((direction: 'in' | 'out', line: string) => void) | undefined;
   private readonly turns = new Map<string, AcpTurn>();
@@ -196,7 +196,7 @@ export class GenericAcpAdapter implements AgentRuntimeAdapter {
   private cachedModels: readonly AdapterModelOption[] | null = null;
 
   private get capabilities(): AdapterCapabilities {
-    return { ...GENERIC_ACP_CAPABILITIES, sandbox: this.osSandbox !== null };
+    return { ...GENERIC_ACP_CAPABILITIES, sandbox: isOsSandboxConfiguredAndAvailable(this.osSandbox) };
   }
 
   async listModels(refresh = false): Promise<readonly AdapterModelOption[]> {
@@ -281,16 +281,32 @@ export class GenericAcpAdapter implements AgentRuntimeAdapter {
   }
 
   async startTurn(spec: TurnSpec): Promise<TurnHandle> {
+    // 5 款国产 ACP 适配器强制锁定 guarded：收到 auto_in_sandbox 或 unsandboxed 直接抛错拒绝，绝不静默降级
+    const sbxPlan = resolveTurnSandboxPlan({
+      tool: this.spec.key,
+      spec,
+      osSandbox: this.osSandbox,
+      supportsMultiMode: false,
+    });
     const queue = new EventQueue<AgentEvent>();
     const mcpNames = (spec.mcpServers ?? []).map((s) => s.name);
     const args = [...this.acpArgs];
-    const sbx = this.osSandbox
-      ? wrapInSandbox(this.bin, args, { tool: this.spec.key, cwd: spec.cwd, readOnly: spec.mode === 'manager', protectDirs: this.osSandbox.protectDirs })
-      : null;
+    const sbx =
+      sbxPlan.useOsSandbox && sbxPlan.sandboxConfig
+        ? wrapInSandbox(this.bin, args, {
+            tool: this.spec.key,
+            cwd: spec.cwd,
+            readOnly: sbxPlan.readOnly,
+            protectDirs: sbxPlan.sandboxConfig.protectDirs,
+            ...(sbxPlan.sandboxConfig.dataDir ? { dataDir: sbxPlan.sandboxConfig.dataDir } : {}),
+            ...(sbxPlan.projectCacheDir ? { projectCacheDir: sbxPlan.projectCacheDir } : {}),
+            ...(sbxPlan.extraReadPaths ? { extraReadPaths: sbxPlan.extraReadPaths } : {}),
+            ...(sbxPlan.extraWritePaths ? { extraWritePaths: sbxPlan.extraWritePaths } : {}),
+          })
+        : null;
     const raw = this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null;
-    const proc = sbx
-      ? spawnAgent(sbx.bin, sbx.args, { cwd: spec.cwd, env: agentEnv({ ...spec.env, TMPDIR: sbx.tmpDir }), raw })
-      : spawnAgent(this.bin, args, { cwd: spec.cwd, env: agentEnv(spec.env), raw });
+    const env = agentEnv({ ...spec.env, ...sbxPlan.cacheEnv, ...(sbx ? { TMPDIR: sbx.tmpDir } : {}) });
+    const proc = sbx ? spawnAgent(sbx.bin, sbx.args, { cwd: spec.cwd, env, raw }) : spawnAgent(this.bin, args, { cwd: spec.cwd, env, raw });
 
     const pending = new Map<number, { resolve: (r: Record<string, unknown>) => void; reject: (e: Error) => void }>();
     let nextId = 0;

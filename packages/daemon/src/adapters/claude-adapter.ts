@@ -27,7 +27,7 @@ import type {
   TurnSpec,
 } from '@xkeel/core';
 
-import { wrapInSandbox } from './agent-sandbox.ts';
+import { isOsSandboxConfiguredAndAvailable, resolveTurnSandboxPlan, wrapInSandbox, type OsSandboxConfig } from './agent-sandbox.ts';
 import { HookBridge, type HookVerdict } from './hook-bridge.ts';
 import { agentEnv, EventQueue, makeTurnDir, onLines, runQuick, spawnAgent, type AgentProcess } from './process.ts';
 import type { RawLog } from '../runtime/raw-log.ts';
@@ -65,7 +65,7 @@ export interface ClaudeAdapterOptions {
   readonly hookTimeoutSec: number;
   readonly bridge?: HookBridge;
   /** 用 OS 沙箱包裹 claude 进程（null 表示不包裹）；protectDirs 为额外禁读目录（Daemon 运行态目录等） */
-  readonly osSandbox?: { readonly protectDirs: readonly string[] } | null;
+  readonly osSandbox?: OsSandboxConfig | null;
   /** 原始事件日志（第 7 批）：每轮一个脱敏后的 JSONL 文件；不传则不记录 */
   readonly rawLog?: RawLog | null;
   /** PreToolUse Hook 脚本；默认 CLAUDE_HOOK_SCRIPT（测试可替换） */
@@ -85,7 +85,7 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
   private readonly hookTimeoutSec: number;
   private readonly bridge: HookBridge;
   private readonly ownsBridge: boolean;
-  private readonly osSandbox: { readonly protectDirs: readonly string[] } | null;
+  private readonly osSandbox: OsSandboxConfig | null;
   private readonly rawLog: RawLog | null;
   private readonly hookScript: string;
   private readonly turns = new Map<string, ClaudeTurn>();
@@ -106,7 +106,7 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
   }
 
   private get capabilities(): AdapterCapabilities {
-    return { ...CLAUDE_CAPABILITIES, sandbox: this.osSandbox !== null };
+    return { ...CLAUDE_CAPABILITIES, sandbox: isOsSandboxConfiguredAndAvailable(this.osSandbox) };
   }
 
   private cachedApiProvider: string | null = null;
@@ -261,6 +261,7 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
   async startTurn(spec: TurnSpec): Promise<TurnHandle> {
     const unusable = this.unusableReason();
     if (unusable) throw new Error(unusable);
+    const sbxPlan = resolveTurnSandboxPlan({ tool: 'claude', spec, osSandbox: this.osSandbox, supportsMultiMode: true });
     const queue = new EventQueue<AgentEvent>();
     const approvals = new Map<string, (d: ApprovalDecision) => void>();
     const tmp = makeTurnDir('claude');
@@ -281,54 +282,74 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
       chmodSync(file, 0o600);
       return file;
     };
-    const tokenFile = secret('hook.token', hook.token);
-    const hookCommand = [process.execPath, this.hookScript, hook.url, tokenFile].map((a) => JSON.stringify(a)).join(' ');
-    const settingsFile = secret(
-      'settings.json',
-      JSON.stringify({
-        hooks: {
-          PreToolUse: [
-            {
-              matcher: spec.mode === 'manager' ? MANAGER_TOOLS.join('|') : EMPLOYEE_HOOK_MATCHER,
-              hooks: [{ type: 'command', command: hookCommand, timeout: this.hookTimeoutSec }],
-            },
-          ],
-        },
-      }),
-    );
+    let sbx: ReturnType<typeof wrapInSandbox> | null = null;
+    let args: string[];
+    try {
+      const tokenFile = secret('hook.token', hook.token);
+      const hookCommand = [process.execPath, this.hookScript, hook.url, tokenFile].map((a) => JSON.stringify(a)).join(' ');
+      const settingsFile = secret(
+        'settings.json',
+        JSON.stringify({
+          hooks: {
+            PreToolUse: [
+              {
+                matcher: spec.mode === 'manager' ? MANAGER_TOOLS.join('|') : EMPLOYEE_HOOK_MATCHER,
+                hooks: [{ type: 'command', command: hookCommand, timeout: this.hookTimeoutSec }],
+              },
+            ],
+          },
+        }),
+      );
 
-    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--setting-sources', '', '--settings', settingsFile];
-    if (spec.model) args.push('--model', spec.model);
-    if (spec.effort) args.push('--effort', spec.effort);
-    if (spec.sessionId) args.push('--resume', spec.sessionId);
-    args.push('--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--strict-mcp-config');
-    if (spec.mode === 'manager') {
-      const servers: Record<string, unknown> = {};
-      for (const s of spec.mcpServers ?? []) servers[s.name] = { type: 'http', url: s.url, headers: { Authorization: `Bearer ${s.bearer}` } };
-      const mcpFile = secret('mcp.json', JSON.stringify({ mcpServers: servers }));
-      args.push('--tools', MANAGER_TOOLS.join(','), '--mcp-config', mcpFile);
-      args.push('--allowedTools', ...MANAGER_TOOLS, ...(spec.mcpServers ?? []).map((s) => `mcp__${s.name}__*`));
-    } else {
-      args.push('--tools', CLAUDE_EMPLOYEE_TOOLS.join(','), '--json-schema', TASK_RESULT_JSON_SCHEMA);
+      args = ['-p', '--output-format', 'stream-json', '--verbose', '--setting-sources', '', '--settings', settingsFile];
+      if (spec.model) args.push('--model', spec.model);
+      if (spec.effort) args.push('--effort', spec.effort);
+      if (spec.sessionId) args.push('--resume', spec.sessionId);
+      // 全档（含 unsandboxed）均保留 PreToolUse Hook 审批桥与 dontAsk，绝不传 --dangerously-skip-permissions
+      args.push('--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--strict-mcp-config');
+      if (spec.mode === 'manager') {
+        const servers: Record<string, unknown> = {};
+        for (const s of spec.mcpServers ?? []) servers[s.name] = { type: 'http', url: s.url, headers: { Authorization: `Bearer ${s.bearer}` } };
+        const mcpFile = secret('mcp.json', JSON.stringify({ mcpServers: servers }));
+        args.push('--tools', MANAGER_TOOLS.join(','), '--mcp-config', mcpFile);
+        args.push('--allowedTools', ...MANAGER_TOOLS, ...(spec.mcpServers ?? []).map((s) => `mcp__${s.name}__*`));
+      } else {
+        args.push('--tools', CLAUDE_EMPLOYEE_TOOLS.join(','), '--json-schema', TASK_RESULT_JSON_SCHEMA);
+      }
+      // `--allowedTools` 是可变长参数，prompt 前必须加 `--`
+      args.push('--', spec.prompt);
+
+      sbx =
+        sbxPlan.useOsSandbox && sbxPlan.sandboxConfig
+          ? wrapInSandbox(this.bin, args, {
+              tool: 'claude',
+              cwd: spec.cwd,
+              readOnly: sbxPlan.readOnly,
+              protectDirs: sbxPlan.sandboxConfig.protectDirs,
+              ...(sbxPlan.sandboxConfig.dataDir ? { dataDir: sbxPlan.sandboxConfig.dataDir } : {}),
+              ...(sbxPlan.projectCacheDir ? { projectCacheDir: sbxPlan.projectCacheDir } : {}),
+              ...(sbxPlan.extraReadPaths ? { extraReadPaths: sbxPlan.extraReadPaths } : {}),
+              ...(sbxPlan.extraWritePaths ? { extraWritePaths: sbxPlan.extraWritePaths } : {}),
+            })
+          : null;
+    } catch (e) {
+      hook.unregister();
+      tmp.dispose();
+      sbx?.dispose();
+      throw e;
     }
-    // `--allowedTools` 是可变长参数，prompt 前必须加 `--`
-    args.push('--', spec.prompt);
-
-    const sbx = this.osSandbox
-      ? wrapInSandbox(this.bin, args, { tool: 'claude', cwd: spec.cwd, readOnly: spec.mode === 'manager', protectDirs: this.osSandbox.protectDirs })
-      : null;
     // Claude 的 prompt 走命令行参数、MCP 凭据在 0600 配置文件里：原始日志只记 stdout / stderr
     const raw = this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null;
     // CLAUDE_CODE_TMPDIR：Claude 的 Bash 工具把 cwd 跟踪文件写到 `$CLAUDE_CODE_TMPDIR/claude-<id>-cwd`（缺省 /tmp），
     // 指向本轮临时目录后沙箱里不再报 operation not permitted（2026-12-03 实测，见 Web 控制台设计 §7）
     // CLAUDE_CODE_DISABLE_AUTO_MEMORY：员工 / 主管的上下文由 XKeel 管，不让 Claude 往 ~/.claude/projects/*/memory 写记忆（2026-12-03）
-    const proc = sbx
-      ? spawnAgent(sbx.bin, sbx.args, {
-          cwd: spec.cwd,
-          env: agentEnv({ ...spec.env, TMPDIR: sbx.tmpDir, CLAUDE_CODE_TMPDIR: sbx.tmpDir, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }),
-          raw,
-        })
-      : spawnAgent(this.bin, args, { cwd: spec.cwd, env: agentEnv({ ...spec.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }), raw });
+    const env = agentEnv({
+      ...spec.env,
+      ...sbxPlan.cacheEnv,
+      ...(sbx ? { TMPDIR: sbx.tmpDir, CLAUDE_CODE_TMPDIR: sbx.tmpDir } : {}),
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+    });
+    const proc = sbx ? spawnAgent(sbx.bin, sbx.args, { cwd: spec.cwd, env, raw }) : spawnAgent(this.bin, args, { cwd: spec.cwd, env, raw });
     proc.child.stdin.end();
     const turn: ClaudeTurn = { proc, queue, approvals, cancelled: false };
     this.turns.set(spec.turnId, turn);

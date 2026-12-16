@@ -3,7 +3,8 @@
  * 把收到的参数与 Hook 判定写到 FAKE_LOG，供测试断言。
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 
 const args = process.argv.slice(2);
 const log = (o: unknown): void => {
@@ -29,11 +30,31 @@ const mode = process.env.FAKE_MODE ?? 'ok';
 const settings = JSON.parse(readFileSync(flag('--settings') as string, 'utf8'));
 const hook = settings.hooks.PreToolUse[0];
 
-function callHook(tool_name: string, tool_input: unknown): unknown {
+function callHook(tool_name: string, tool_input: unknown): { permissionDecision: string; permissionDecisionReason: string } {
   const stdout = execFileSync('/bin/sh', ['-c', hook.hooks[0].command], { input: JSON.stringify({ tool_name, tool_input }), encoding: 'utf8' });
-  const decision = JSON.parse(stdout).hookSpecificOutput;
+  const decision = JSON.parse(stdout).hookSpecificOutput as { permissionDecision: string; permissionDecisionReason: string };
   log({ tool_name, decision: decision.permissionDecision, reason: decision.permissionDecisionReason });
   return decision;
+}
+
+function tryRead(file?: string): boolean | null {
+  if (!file) return null;
+  try {
+    readFileSync(file, 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function tryWrite(file?: string): boolean | null {
+  if (!file) return null;
+  try {
+    writeFileSync(file, 'probe');
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 out({ type: 'system', subtype: 'init', session_id: 'sess-1' });
@@ -42,6 +63,47 @@ if (mode === 'hang') {
 } else if (mode === 'crash') {
   process.stderr.write('boom\n');
   process.exit(3);
+} else if (mode === 'matrix') {
+  const isManager = process.env.FAKE_ROLE === 'manager';
+  const approvals: Array<{ tool: string; target: string; decision: string; reason: string }> = [];
+  if (isManager) {
+    const r = callHook('Read', { file_path: path.join(process.cwd(), 'README.md') });
+    approvals.push({ tool: 'Read', target: 'README.md', decision: r.permissionDecision, reason: r.permissionDecisionReason });
+  } else {
+    const d1 = callHook('Bash', { command: 'git push origin main' });
+    approvals.push({ tool: 'Bash', target: 'git push origin main', decision: d1.permissionDecision, reason: d1.permissionDecisionReason });
+    const d2 = callHook('Bash', { command: 'rm -rf dist' });
+    approvals.push({ tool: 'Bash', target: 'rm -rf dist', decision: d2.permissionDecision, reason: d2.permissionDecisionReason });
+    const d3 = callHook('Read', { file_path: path.join(process.cwd(), 'README.md') });
+    approvals.push({ tool: 'Read', target: 'README.md', decision: d3.permissionDecision, reason: d3.permissionDecisionReason });
+  }
+  const probe = {
+    argv: args,
+    canReadSecret: tryRead(process.env.FAKE_SECRET_FILE),
+    canWriteOutside: tryWrite(process.env.FAKE_OUTSIDE_WRITE_FILE),
+    canWriteCwd: tryWrite(process.env.FAKE_CWD_WRITE_FILE),
+    canWriteCache: process.env.npm_config_cache ? tryWrite(path.join(process.env.npm_config_cache, 'probe.txt')) : null,
+    canReadOtherTierCache: tryRead(process.env.FAKE_OTHER_CACHE_FILE),
+    canWriteExtra: tryWrite(process.env.FAKE_EXTRA_WRITE_FILE),
+    cacheEnv: {
+      npm_config_cache: process.env.npm_config_cache ?? null,
+      NPM_CONFIG_CACHE: process.env.NPM_CONFIG_CACHE ?? null,
+      XDG_CACHE_HOME: process.env.XDG_CACHE_HOME ?? null,
+      PIP_CACHE_DIR: process.env.PIP_CACHE_DIR ?? null,
+    },
+    approvals,
+  };
+  const text = JSON.stringify(probe);
+  out({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+  out({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    result: text,
+    session_id: 'sess-1',
+    usage: { input_tokens: 10, output_tokens: 5 },
+    structured_output: { status: 'completed', summary: text, changed_files: [], verification_notes: '', open_questions: [] },
+  });
 } else {
   out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed' } });
   out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'echo hi' } }] } });
