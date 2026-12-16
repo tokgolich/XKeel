@@ -116,6 +116,41 @@ async function handle(m: { id?: string | number; method?: string; params?: any; 
           },
         });
       }
+      if (process.env.FAKE_MODE === 'gemini_real_429') {
+        return send({
+          id: m.id,
+          error: {
+            code: 429,
+            message: 'RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details.',
+            data: { details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '300s' }] },
+          },
+        });
+      }
+      if (process.env.FAKE_MODE === 'max_tokens_billing_code') {
+        const codeText =
+          'export function handleBillingErrors() {\n' +
+          '  // Handle HTTP 429 RESOURCE_EXHAUSTED, billing_hard_limit, spending limit, payment required, insufficient credits\n' +
+          '  return { code: 402, reason: "account suspended" };\n';
+        update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: codeText } });
+        return send({ id: m.id, result: { stopReason: 'max_tokens', usage: { inputTokens: 120, outputTokens: 800 } } });
+      }
+      if (process.env.FAKE_MODE === 'mid_turn_rate_limit_recovered') {
+        // 中途发一次 rate_limit 通知，但随后 ACP 内部重试成功并返回正常结果与真实用量
+        update(sid, { sessionUpdate: 'rate_limit', message: 'Too many requests', retryAfterSec: 45 });
+        const text =
+          '内部重试后已顺利完成。\n```json\n' +
+          '{"status":"completed","summary":"recovered after mid-turn rate limit","changed_files":["src/ok.ts"],"verification_notes":"ok","open_questions":[]}\n```';
+        update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+        return send({ id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 30, outputTokens: 15 } } });
+      }
+      if (process.env.FAKE_MODE === 'ignored_status_notification') {
+        send({ method: 'session/error_metrics', params: { message: 'HTTP 429 count: 0, payment required: false' } });
+        const text =
+          '完成。\n```json\n' +
+          '{"status":"completed","summary":"metrics ignored","changed_files":[],"verification_notes":"ok","open_questions":[]}\n```';
+        update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+        return send({ id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5 } } });
+      }
       if (process.env.FAKE_MODE === 'rate_limit_notify') {
         update(sid, { sessionUpdate: 'rate_limit', message: 'Too many requests', retryAfterSec: 45 });
         return send({ id: m.id, result: { stopReason: 'rate_limited' } });

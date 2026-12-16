@@ -15,11 +15,18 @@
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { buildSeatbeltProfile, SANDBOX_EXEC, type ExecutionMode, type TurnSpec } from '@xkeel/core';
+import {
+  AGENT_CREDENTIAL_PATHS,
+  buildSeatbeltProfile,
+  PROTECTED_HOME_DIRS,
+  SANDBOX_EXEC,
+  type ExecutionMode,
+  type TurnSpec,
+} from '@xkeel/core';
 
 export type AgentTool = 'claude' | 'agy' | 'codex' | 'codebuddy' | 'qoder' | 'qwen' | 'kimi' | 'madao';
 
@@ -156,17 +163,25 @@ export interface AgentSandboxOptions {
   readonly readOnly: boolean;
   /** 额外禁读目录（Daemon 运行态目录等） */
   readonly protectDirs: readonly string[];
+  /** 可选：显式声明 Daemon 运行态目录，用于精确锁定 projectCacheDir 归属 */
+  readonly dataDir?: string;
   readonly homeDir?: string;
   /** 本项目按信任档位隔离的独立缓存目录（经 isolatedReadWriteDirs 放行，不得放进 extraWritableDirs） */
   readonly projectCacheDir?: string;
-  /** 项目手动配置的额外可读路径（来自 TurnSpec.sandboxExtraPaths.read，支持 ~/ 展开；不放宽受保护目录禁读） */
+  /**
+   * 项目手动配置的额外可读路径（来自 TurnSpec.sandboxExtraPaths.read，支持 ~/ 展开）。
+   * 注意：该字段为策略层（`RiskPolicyEngine.allowedOutsideReadDirs`）在 `auto_in_sandbox` 下的正向白名单；
+   * macOS Seatbelt 沙箱本身默认允许读取非受保护路径，此处仅做路径形态校验，绝不借此放宽 `deniedRead`。
+   */
   readonly extraReadPaths?: readonly string[];
-  /** 项目手动配置的额外可写路径（来自 TurnSpec.sandboxExtraPaths.write，支持 ~/ 展开；仅非只读模式接入 extraWritableDirs） */
+  /** 项目手动配置的额外可写路径（来自 TurnSpec.sandboxExtraPaths.write，支持 ~/ 展开；仅非只读模式经深度防御校验后接入 extraWritableDirs） */
   readonly extraWritePaths?: readonly string[];
 }
 
 export interface OsSandboxConfig {
   readonly protectDirs: readonly string[];
+  /** 可选：显式传入 Daemon 运行态目录，供适配器层锁定 projectCacheDir 归属 */
+  readonly dataDir?: string;
 }
 
 export class ExecutionModeRejectedError extends Error {
@@ -211,6 +226,8 @@ export function projectCacheDirFor(dataDir: string, projectId: string, tier: Pro
 
 /**
  * 为隔离项目缓存目录构造常用工具链缓存环境变量，并自动创建对应子目录（权限 0700）。
+ * 覆盖 npm / pnpm / yarn / XDG / pip / uv / Go / Cargo / Gradle / Bun / Corepack / Playwright，
+ * 防止沙箱或 unsandboxed 任务回落污染老板全局缓存目录。
  */
 export function buildProjectCacheEnv(cacheDir: string): Record<string, string> {
   if (!cacheDir || !path.isAbsolute(cacheDir)) {
@@ -230,9 +247,15 @@ export function buildProjectCacheEnv(cacheDir: string): Record<string, string> {
   const uvDir = sub('uv');
   const goModDir = sub('go-mod');
   const goBuildDir = sub('go-build');
+  const cargoDir = sub('cargo');
+  const gradleDir = sub('gradle');
+  const bunDir = sub('bun');
+  const corepackDir = sub('corepack');
+  const playwrightDir = sub('playwright');
   return {
     npm_config_cache: npmDir,
     NPM_CONFIG_CACHE: npmDir,
+    npm_config_store_dir: pnpmDir,
     PNPM_STORE_DIR: pnpmDir,
     YARN_CACHE_FOLDER: yarnDir,
     XDG_CACHE_HOME: xdgDir,
@@ -240,7 +263,51 @@ export function buildProjectCacheEnv(cacheDir: string): Record<string, string> {
     UV_CACHE_DIR: uvDir,
     GOMODCACHE: goModDir,
     GOCACHE: goBuildDir,
+    CARGO_HOME: cargoDir,
+    GRADLE_USER_HOME: gradleDir,
+    BUN_INSTALL_CACHE_DIR: bunDir,
+    COREPACK_HOME: corepackDir,
+    PLAYWRIGHT_BROWSERS_PATH: playwrightDir,
   };
+}
+
+/** 剥离 macOS APFS firmlink 前缀 `/System/Volumes/Data` */
+function stripDarwinFirmlink(p: string): string {
+  if (process.platform === 'darwin' && (p === '/System/Volumes/Data' || p.startsWith('/System/Volumes/Data/'))) {
+    const stripped = p.slice('/System/Volumes/Data'.length);
+    return stripped || '/';
+  }
+  return p;
+}
+
+/**
+ * 展开 `~` / `~/` 并对最长已存在祖先执行 `realpathSync.native`，同时剥离 macOS firmlink 前缀。
+ * 用于防御通过符号链接或未创建子路径逃逸至受保护目录。
+ */
+function canonicalPath(raw: string, home: string): string {
+  const expanded = resolveSandboxPath(raw, home);
+  let cur = expanded;
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      const resolved = stripDarwinFirmlink(realpathSync.native(cur));
+      return tail.length ? path.join(resolved, ...tail.reverse()) : resolved;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return stripDarwinFirmlink(expanded);
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+function isSameOrInside(child: string, parent: string): boolean {
+  const rel = path.relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function overlapsPath(a: string, b: string): boolean {
+  return isSameOrInside(a, b) || isSameOrInside(b, a);
 }
 
 /** 展开 `~` / `~/` 为指定 homeDir 下的绝对路径，拒绝空串或相对路径 */
@@ -251,6 +318,160 @@ function resolveSandboxPath(raw: string, home: string): string {
   if (trimmed.startsWith('~/')) return path.resolve(home, trimmed.slice(2));
   if (!path.isAbsolute(trimmed)) throw new Error(`沙箱路径白名单必须是绝对路径或 ~/ 路径：${raw}`);
   return path.resolve(trimmed);
+}
+
+const SYSTEM_SENSITIVE_WRITE_DIRS: readonly string[] = [
+  '/Library/LaunchAgents',
+  '/Library/LaunchDaemons',
+  '/System/Library/LaunchAgents',
+  '/System/Library/LaunchDaemons',
+];
+
+const GLOBAL_CACHE_HOME_DIRS: readonly string[] = ['.npm', '.cache', 'Library/Caches'];
+
+/**
+ * 适配器层深度防御：校验 `extraWritePaths`（不依赖上游配置校验自觉）。
+ * 拒绝 `/`、`homeDir` 自身、`PROTECTED_HOME_DIRS`、`AGENT_CREDENTIAL_PATHS`、`protectDirs`（含 `dataDir` 与 `<companyDir>/.xkeel`）、
+ * 老板 shell 启动文件、`BOSS_AGENT_CONFIG`、`~/Library/LaunchAgents` 及指向上述任意位置的符号链接。
+ */
+export function validateExtraWritePath(
+  rawPath: string,
+  opts: {
+    readonly homeDir: string;
+    readonly protectDirs: readonly string[];
+    readonly dataDir?: string;
+    readonly tool?: AgentTool;
+  },
+): string {
+  const home = opts.homeDir;
+  const homeCanon = canonicalPath(home, home);
+  const resolved = canonicalPath(rawPath, home);
+
+  if (resolved === '/') {
+    throw new Error(`extraWritePaths 禁止授权根目录：${rawPath}`);
+  }
+  if (resolved === homeCanon) {
+    throw new Error(`extraWritePaths 禁止授权用户主目录自身：${rawPath}`);
+  }
+
+  const forbidden: Array<{ readonly label: string; readonly target: string }> = [
+    ...PROTECTED_HOME_DIRS.map((d) => ({ label: `受保护目录 ~/${d}`, target: canonicalPath(path.join(home, d), home) })),
+    ...AGENT_CREDENTIAL_PATHS.map((d) => ({ label: `Agent 凭据 ~/${d}`, target: canonicalPath(path.join(home, d), home) })),
+    ...SHELL_RC_FILES.map((d) => ({ label: `Shell 启动文件 ~/${d}`, target: canonicalPath(path.join(home, d), home) })),
+    ...BOSS_AGENT_CONFIG.map((d) => ({ label: `老板 Agent 配置 ~/${d}`, target: canonicalPath(path.join(home, d), home) })),
+    { label: '开机自启目录 ~/Library/LaunchAgents', target: canonicalPath(path.join(home, 'Library', 'LaunchAgents'), home) },
+    ...SYSTEM_SENSITIVE_WRITE_DIRS.map((d) => ({ label: `系统受保护目录 ${d}`, target: canonicalPath(d, home) })),
+    ...opts.protectDirs.map((d) => ({ label: `运行态/受保护目录 ${d}`, target: canonicalPath(d, home) })),
+    ...(opts.dataDir ? [{ label: `Daemon 运行态目录 ${opts.dataDir}`, target: canonicalPath(opts.dataDir, home) }] : []),
+    ...(opts.tool ? TOOL_DIRS[opts.tool].deniedWrite.map((d) => ({ label: `工具禁写配置 ~/${d}`, target: canonicalPath(path.join(home, d), home) })) : []),
+  ];
+
+  for (const item of forbidden) {
+    if (overlapsPath(resolved, item.target)) {
+      throw new Error(`extraWritePaths 命中禁写区域（${item.label}），已拒绝：${rawPath}`);
+    }
+  }
+  return resolved;
+}
+
+/** 校验原始路径在 `project-caches` 及以下 3 层中不存在符号链接 */
+function assertNoCacheTailSymlinks(expandedPath: string): void {
+  const tierPath = path.resolve(expandedPath);
+  const projPath = path.dirname(tierPath);
+  const cachesRoot = path.dirname(projPath);
+  for (const p of [cachesRoot, projPath, tierPath]) {
+    try {
+      if (lstatSync(p).isSymbolicLink()) {
+        throw new Error(`projectCacheDir 路径段不得为符号链接：${p}`);
+      }
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw e;
+    }
+  }
+}
+
+/**
+ * 适配器层深度防御：校验 `projectCacheDir` 形态、无符号链接逃逸、归属与信任档位隔离（AC-5）。
+ * 1. 使用 `realpathSync.native`（剥离 firmlink）解析，拒绝任何祖先/叶子符号链接逃逸至受保护目录或跨档目录；
+ * 2. 强制形态为 `.../project-caches/<safeId>/<expectedTier>`，叶子目录名严格等于本轮期望档位；
+ * 3. 拒绝 `/`、`homeDir`、受保护凭据目录、老板全局缓存（`~/.npm` / `~/.cache` / `~/Library/Caches`）、`~/Library/LaunchAgents` 及公司配置目录 `.xkeel`；
+ * 4. 当提供了 `dataDir`（或非空 `protectDirs`）时，强制要求位于 `<dataDir>/project-caches/<safeId>/<expectedTier>` 下。
+ */
+export function validateProjectCacheDir(
+  rawCacheDir: string,
+  opts: {
+    readonly expectedTier: ProjectCacheTier;
+    readonly homeDir: string;
+    readonly protectDirs?: readonly string[];
+    readonly dataDir?: string;
+  },
+): string {
+  const home = opts.homeDir;
+  const expanded = resolveSandboxPath(rawCacheDir, home);
+  assertNoCacheTailSymlinks(expanded);
+  const resolved = canonicalPath(rawCacheDir, home);
+  const homeCanon = canonicalPath(home, home);
+  const xkeelCanon = canonicalPath(path.join(home, '.xkeel'), home);
+
+  if (resolved === '/' || resolved === homeCanon || resolved === xkeelCanon) {
+    throw new Error(`projectCacheDir 禁止指向根目录、主目录或 ~/.xkeel 自身：${rawCacheDir}`);
+  }
+
+  const parts = resolved.split(path.sep).filter(Boolean);
+  const tierName = parts.at(-1);
+  const projSeg = parts.at(-2);
+  const containerSeg = parts.at(-3);
+  if (parts.length < 3 || containerSeg !== 'project-caches' || !projSeg || projSeg === '.' || projSeg === '..') {
+    throw new Error(`projectCacheDir 必须严格符合 <dataDir>/project-caches/<projectId>/<tier> 形态：${rawCacheDir}`);
+  }
+  if (tierName !== opts.expectedTier) {
+    throw new Error(`projectCacheDir 档位不匹配：期望 ${opts.expectedTier}，实际为 ${tierName ?? '(空)'}（禁止跨档共用缓存）：${rawCacheDir}`);
+  }
+
+  // 禁止涉及任何受保护凭据目录、老板全局缓存或开机自启目录
+  const forbidden: Array<{ readonly label: string; readonly target: string }> = [
+    ...PROTECTED_HOME_DIRS.filter((d) => d !== '.xkeel').map((d) => ({
+      label: `受保护目录 ~/${d}`,
+      target: canonicalPath(path.join(home, d), home),
+    })),
+    ...AGENT_CREDENTIAL_PATHS.map((d) => ({ label: `Agent 凭据 ~/${d}`, target: canonicalPath(path.join(home, d), home) })),
+    ...GLOBAL_CACHE_HOME_DIRS.map((d) => ({ label: `老板全局缓存 ~/${d}`, target: canonicalPath(path.join(home, d), home) })),
+    ...SHELL_RC_FILES.map((d) => ({ label: `Shell 启动文件 ~/${d}`, target: canonicalPath(path.join(home, d), home) })),
+    ...BOSS_AGENT_CONFIG.map((d) => ({ label: `老板 Agent 配置 ~/${d}`, target: canonicalPath(path.join(home, d), home) })),
+    { label: '开机自启目录 ~/Library/LaunchAgents', target: canonicalPath(path.join(home, 'Library', 'LaunchAgents'), home) },
+    ...SYSTEM_SENSITIVE_WRITE_DIRS.map((d) => ({ label: `系统受保护目录 ${d}`, target: canonicalPath(d, home) })),
+  ];
+  for (const item of forbidden) {
+    if (overlapsPath(resolved, item.target)) {
+      throw new Error(`projectCacheDir 命中禁区（${item.label}），已拒绝：${rawCacheDir}`);
+    }
+  }
+
+  // 若父根是公司配置目录（含 company.yaml 的 .xkeel），绝不允许在其下挂载缓存
+  const cacheParentRoot = path.dirname(path.dirname(path.dirname(resolved)));
+  if (existsSync(path.join(cacheParentRoot, 'company.yaml'))) {
+    throw new Error(`projectCacheDir 禁止位于公司配置目录 .xkeel 下：${rawCacheDir}`);
+  }
+
+  const checkUnderRuntimeRoot = (runtimeRoot: string): boolean => {
+    const rtCanon = canonicalPath(runtimeRoot, home);
+    if (existsSync(path.join(rtCanon, 'company.yaml'))) return false;
+    const rel = path.relative(rtCanon, resolved).split(path.sep).filter(Boolean);
+    return rel.length === 3 && rel[0] === 'project-caches' && rel[2] === opts.expectedTier;
+  };
+
+  if (opts.dataDir) {
+    if (!checkUnderRuntimeRoot(opts.dataDir)) {
+      throw new Error(`projectCacheDir 必须严格位于运行态目录 ${opts.dataDir}/project-caches/<projectId>/${opts.expectedTier} 下：${rawCacheDir}`);
+    }
+  } else if (opts.protectDirs && opts.protectDirs.length > 0) {
+    const matched = opts.protectDirs.some((pd) => checkUnderRuntimeRoot(pd));
+    if (!matched) {
+      throw new Error(`projectCacheDir 必须位于当前运行态保护目录的 project-caches/<projectId>/${opts.expectedTier} 下：${rawCacheDir}`);
+    }
+  }
+
+  return resolved;
 }
 
 const DENIAL_LINE_RE = /\b(?:EPERM|EACCES|EROFS)\b|operation not permitted|read-only file system|permission denied/i;
@@ -333,6 +554,7 @@ export interface TurnSandboxPlan {
   readonly cacheEnv: Readonly<Record<string, string>>;
   /** 经 isolatedReadWriteDirs 放行的项目缓存目录（仅员工 + 启沙箱 + 配置了 projectCacheDir 时非空） */
   readonly projectCacheDir?: string;
+  /** 策略层（RiskPolicyEngine.allowedOutsideReadDirs）正向只读白名单；Seatbelt 默认可读非受保护路径 */
   readonly extraReadPaths?: readonly string[];
   readonly extraWritePaths?: readonly string[];
 }
@@ -390,25 +612,37 @@ export function resolveTurnSandboxPlan(opts: {
     );
   }
 
+  const home = env.HOME || homedir();
+  const expectedTier = projectCacheTierFor(requestedMode);
+  let validatedCacheDir: string | undefined;
   if (spec.projectCacheDir) {
-    const tierDir = path.basename(path.resolve(spec.projectCacheDir));
-    if (requestedMode === 'unsandboxed' && tierDir === 'sandboxed') {
-      throw new Error(`unsandboxed 轮次禁止共用 sandboxed 档项目缓存目录：${spec.projectCacheDir}`);
-    }
-    if (requestedMode !== 'unsandboxed' && tierDir === 'unsandboxed') {
-      throw new Error(`${requestedMode} 轮次禁止共用 unsandboxed 档项目缓存目录：${spec.projectCacheDir}`);
-    }
+    validatedCacheDir = validateProjectCacheDir(spec.projectCacheDir, {
+      expectedTier,
+      homeDir: home,
+      ...(osSandbox?.dataDir ? { dataDir: osSandbox.dataDir } : {}),
+      ...(osSandbox?.protectDirs?.length ? { protectDirs: osSandbox.protectDirs } : {}),
+    });
   }
 
   const useOsSandbox = requestedMode !== 'unsandboxed' && availableSandbox !== null;
-  const cacheEnv = spec.projectCacheDir ? buildProjectCacheEnv(spec.projectCacheDir) : {};
+  if (useOsSandbox && spec.sandboxExtraPaths?.write?.length) {
+    for (const p of spec.sandboxExtraPaths.write) {
+      validateExtraWritePath(p, {
+        homeDir: home,
+        protectDirs: availableSandbox?.protectDirs ?? [],
+        ...(availableSandbox?.dataDir ? { dataDir: availableSandbox.dataDir } : {}),
+        tool,
+      });
+    }
+  }
+  const cacheEnv = validatedCacheDir ? buildProjectCacheEnv(validatedCacheDir) : {};
   return {
     effectiveMode: requestedMode,
     useOsSandbox,
     sandboxConfig: useOsSandbox ? availableSandbox : null,
     readOnly: false,
     cacheEnv,
-    ...(useOsSandbox && spec.projectCacheDir ? { projectCacheDir: spec.projectCacheDir } : {}),
+    ...(useOsSandbox && validatedCacheDir ? { projectCacheDir: validatedCacheDir } : {}),
     ...(useOsSandbox && spec.sandboxExtraPaths?.read?.length ? { extraReadPaths: spec.sandboxExtraPaths.read } : {}),
     ...(useOsSandbox && spec.sandboxExtraPaths?.write?.length ? { extraWritePaths: spec.sandboxExtraPaths.write } : {}),
   };
@@ -462,17 +696,31 @@ export function wrapInSandbox(
   const dirs = TOOL_DIRS[o.tool];
   const claudeProject = o.tool === 'claude' ? claudeProjectWrites(home, o.cwd) : { dirs: [], regexes: [] };
 
-  // 校验 extraReadPaths（保留非空与绝对/~/形态检查，绝不借此放宽 deniedRead）
+  // extraReadPaths 为策略层（RiskPolicyEngine.allowedOutsideReadDirs）正向白名单；
+  // Seatbelt 默认允许读非受保护路径，此处仅校验路径形态，绝不借此放宽 deniedRead。
   for (const p of o.extraReadPaths ?? []) resolveSandboxPath(p, home);
-  const extraWriteDirs = o.readOnly ? [] : (o.extraWritePaths ?? []).map((p) => resolveSandboxPath(p, home));
 
-  // 分档隔离项目缓存：仅非只读模式经 isolatedReadWriteDirs 放行（严禁放进 extraWritableDirs，严禁把 unsandboxed 档挂载给沙箱进程）
+  // 适配器层深度防御兜底：严格校验 extraWritePaths，拒绝敏感目录、运行态目录、开机自启项与符号链接逃逸
+  const extraWriteDirs = o.readOnly
+    ? []
+    : (o.extraWritePaths ?? []).map((p) =>
+        validateExtraWritePath(p, {
+          homeDir: home,
+          protectDirs: o.protectDirs,
+          ...(o.dataDir ? { dataDir: o.dataDir } : {}),
+          tool: o.tool,
+        }),
+      );
+
+  // 分档隔离项目缓存：仅非只读模式经深度防御校验后送入 isolatedReadWriteDirs（严禁放进 extraWritableDirs，严禁把 unsandboxed 档挂载给沙箱进程）
   const isolatedReadWriteDirs: string[] = [];
   if (!o.readOnly && o.projectCacheDir) {
-    const resolvedCache = resolveSandboxPath(o.projectCacheDir, home);
-    if (path.basename(resolvedCache) === 'unsandboxed') {
-      throw new Error(`OS 沙箱进程禁止挂载 unsandboxed 档项目缓存目录：${resolvedCache}`);
-    }
+    const resolvedCache = validateProjectCacheDir(o.projectCacheDir, {
+      expectedTier: 'sandboxed',
+      homeDir: home,
+      protectDirs: o.protectDirs,
+      ...(o.dataDir ? { dataDir: o.dataDir } : {}),
+    });
     mkdirSync(resolvedCache, { recursive: true, mode: 0o700 });
     isolatedReadWriteDirs.push(resolvedCache);
   }

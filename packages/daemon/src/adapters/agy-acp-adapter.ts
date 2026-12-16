@@ -19,7 +19,7 @@ import type {
   TurnSpec,
 } from '@xkeel/core';
 
-import { isOsSandboxConfiguredAndAvailable, resolveTurnSandboxPlan, wrapInSandbox } from './agent-sandbox.ts';
+import { isOsSandboxConfiguredAndAvailable, resolveTurnSandboxPlan, wrapInSandbox, type OsSandboxConfig } from './agent-sandbox.ts';
 import { agentEnv, EventQueue, onLines, runQuick, spawnAgent, type AgentProcess } from './process.ts';
 import type { RawLog } from '../runtime/raw-log.ts';
 import { extractTaskResult } from './task-result.ts';
@@ -50,15 +50,22 @@ const UPSTREAM_ERROR = /^\s*⚠/;
 const CANCEL_GRACE_MS = 1000;
 
 /**
- * 账单 / 消费上限类致命错误（AC-9.1 / AC-9.2）：
- * 命中后绝不可判定为可自动重试的瞬时限流，必须直接失败并转人工处理。
+ * 强账单 / 消费上限类致命错误信号（AC-9.1 / AC-9.2）：
+ * 严格限定为明确账单/余额/消费上限/账号停用信号，绝不匹配宽泛的单独 `billing`（避免误杀 Gemini 429
+ * "You exceeded your current quota, please check your plan and billing details" 真实限流报文）。
  */
-const BILLING_FATAL_RE =
-  /\b(?:billing(?:[ _-]?(?:error|limit|disabled|required|account|hard[ _-]?limit|quota))?|spend(?:ing)?[ _-]?limit|budget[ _-]?exceeded|insufficient[ _-]?(?:credits?|funds?|balance)|out[ _-]+of[ _-]+credits?|no[ _-]+credits?[ _-]+remaining|credits?[ _-]+exhausted|payment[ _-]?required|account[ _-]?(?:suspended|disabled|deactivated|banned|terminated)|subscription[ _-]?(?:expired|inactive|cancell?ed|required)|hard[ _-]?limit(?:[ _-]?reached)?|monthly[ _-]?limit|usage[ _-]?cap)\b|(?:http|status|code|error)\s*[:=]?\s*402\b|消费上限|余额不足|账单|欠费|账号已停用/i;
+const STRONG_BILLING_FATAL_RE =
+  /\b(?:payment[ _-]?required|insufficient[ _-]?(?:credits?|funds?|balance)|out[ _-]+of[ _-]+credits?|no[ _-]+credits?[ _-]+remaining|credits?[ _-]+exhausted|credit[ _-]+balance[ _-]+is[ _-]+too[ _-]+low|spend(?:ing)?[ _-]?limit|budget[ _-]?exceeded|billing[ _-]?hard[ _-]?limit|billing[ _-]?account(?:[ _-]?is)?[ _-]?(?:disabled|delinquent|suspended|closed|inactive|not[ _-]?found|required)|billing[ _-]+(?:disabled|suspended|delinquent|not[ _-]+enabled)|enable[ _-]+billing|account[ _-]?(?:suspended|disabled|deactivated|banned|terminated)|subscription[ _-]?(?:expired|inactive|cancell?ed|required))\b|(?:http|status|code|error)\s*[:=]?\s*402\b|消费上限|余额不足|欠费|账号已停用|账单停用/i;
 
-/** 瞬时限流信号（仅在未命中账单致命错误时启用） */
+const INSUFFICIENT_QUOTA_RE = /\binsufficient[ _-]?quota\b/i;
+
+/** 瞬时限流信号（仅在未命中强账单致命错误时启用） */
 const RATE_LIMIT_RE =
   /(?:^|[\s(:=\[/])429(?=$|[\s):,\]/])|\b(?:resource_exhausted|rate[ _-]?limit(?:ed|ing|s)?|too[ _-]?many[ _-]?requests|quota[ _-]?exceeded|exceeded\s+(?:your\s+)?(?:current\s+)?quota|retry[ _-]?after|throttl(?:ed|ing)|capacity[ _-]?exhausted)\b|请求过于频繁|频率超限|触发限流|限流/i;
+
+/** 仅匹配明确的结构化错误/限流 JSON-RPC 通知方法名，排除普通状态更新 */
+const ERROR_NOTIFICATION_METHOD_RE =
+  /^(?:error|rate_limit|quota_exceeded|session\/(?:error|rate_limit|quota_exceeded)|notifications?\/(?:error|rate_limit|quota_exceeded))$/i;
 
 export type AgyErrorKind = 'billing_fatal' | 'rate_limited' | 'other';
 
@@ -68,13 +75,10 @@ export interface AgyErrorClassification {
   readonly summary: string;
 }
 
-/** 判定错误是否属于消费上限 / 账单类致命错误（绝不可自动重试） */
-export function isBillingFatalError(text: string, code?: number): boolean {
-  if (code === 402) return true;
-  return BILLING_FATAL_RE.test(text);
-}
-
-const DURATION_TOKEN_RE = /(\d+(?:\.\d+)?)\s*(ms|milliseconds?|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s|小时|分钟|分|秒)/gi;
+const EN_DURATION_UNIT = '(?:milliseconds?|ms|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s)(?![a-zA-Z])';
+const CN_DURATION_UNIT = '(?:小时|分钟|分|秒)';
+const DURATION_UNIT_PART = `(?:${EN_DURATION_UNIT}|${CN_DURATION_UNIT})`;
+const DURATION_TOKEN_RE = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*(${DURATION_UNIT_PART})`, 'gi');
 
 function parseDurationExpressionMs(expr: string): number | null {
   let totalMs = 0;
@@ -143,10 +147,12 @@ function extractRetryAfterFromData(data: unknown, nowMs: number, depth = 0): num
   return null;
 }
 
-const CONTEXT_DURATION_RE =
-  /(?:retry[\s_-]*after|try\s+again\s+in|retry\s+in|wait(?:\s+for)?|reset[s]?\s+in|available\s+in|backoff\s*(?:of)?|请(?:在|于)?)\s*[:=]?\s*((?:\d+(?:\.\d+)?\s*(?:ms|milliseconds?|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s|小时|分钟|分|秒)\s*)+)/i;
+const CONTEXT_DURATION_RE = new RegExp(
+  `(?:retry[\\s_-]*after|try\\s+again\\s+in|retry\\s+in|wait(?:\\s+for)?|reset[s]?\\s+in|available\\s+in|backoff\\s*(?:of)?|请(?:在|于)?)\\s*[:=]?\\s*((?:\\d+(?:\\.\\d+)?\\s*${DURATION_UNIT_PART}\\s*)+)`,
+  'i',
+);
 const RETRY_AFTER_HEADER_SEC_RE = /retry[\s_-]*after\s*[:=]\s*(\d+(?:\.\d+)?)(?=$|[\s,;)\r\n])/i;
-const RETRY_DELAY_FIELD_RE = /"?retry[_-]?delay"?\s*[:=]\s*"?(\d+(?:\.\d+)?\s*(?:ms|s|m|h))"?/i;
+const RETRY_DELAY_FIELD_RE = /"?retry[_-]?delay"?\s*[:=]\s*"?(\d+(?:\.\d+)?\s*(?:ms|s|m|h)(?![a-zA-Z]))"?/i;
 const RETRY_DATE_RE =
   /(?:retry[\s_-]*after|reset[s]?\s+at|available\s+at)\s*[:=]?\s*([A-Z][a-z]{2},\s+\d{1,2}\s+[A-Z][a-z]{2}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))/i;
 
@@ -179,10 +185,20 @@ export function parseRetryAfterMs(text: string, data?: unknown, nowMs = Date.now
   return null;
 }
 
+/** 判定错误是否属于强账单 / 消费上限类致命错误（绝不可自动重试） */
+export function isBillingFatalError(text: string, code?: number, data?: unknown): boolean {
+  if (code === 402) return true;
+  if (STRONG_BILLING_FATAL_RE.test(text)) return true;
+  if (INSUFFICIENT_QUOTA_RE.test(text) && parseRetryAfterMs(text, data) === null && !/\bresource_exhausted\b/i.test(text)) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * 统一对 agy 的 RPC 错误、通知、零用量上游报错或 stderr 做分类：
- * 1. 先判定账单/消费上限致命错误（优先级最高，绝不误判为限流）；
- * 2. 再判定瞬时限流并解析可选 retryAfterMs；
+ * 统一对 agy 的结构化 RPC 错误、结构化通知、stderr 或零用量简短错误正文做分类：
+ * 1. 先判定明确强账单/消费上限致命错误（如 402 / payment required / insufficient credits / spend limit / account suspended / 无 retryDelay 的 insufficient_quota）；
+ * 2. 当错误码为 429 或 gRPC 8、含 RESOURCE_EXHAUSTED、带 retryDelay/retryAfter 或命中限流模式时，判为 rate_limited 并返回 retryAfterMs；
  * 3. 其余按普通错误返回。
  */
 export function classifyAgyError(
@@ -190,20 +206,27 @@ export function classifyAgyError(
   opts: { readonly code?: number; readonly data?: unknown; readonly nowMs?: number } = {},
 ): AgyErrorClassification {
   const summary = text.trim().replace(/\s+/g, ' ').slice(0, 300);
-  const dataText = opts.data !== undefined ? (() => {
-    try {
-      return typeof opts.data === 'string' ? opts.data : JSON.stringify(opts.data);
-    } catch {
-      return '';
-    }
-  })() : '';
+  const dataText =
+    opts.data !== undefined
+      ? (() => {
+          try {
+            return typeof opts.data === 'string' ? opts.data : JSON.stringify(opts.data);
+          } catch {
+            return '';
+          }
+        })()
+      : '';
   const combined = dataText ? `${text}\n${dataText}` : text;
+  const retryAfterMs = parseRetryAfterMs(combined, opts.data, opts.nowMs);
 
-  if (isBillingFatalError(combined, opts.code)) {
+  if (opts.code === 402 || STRONG_BILLING_FATAL_RE.test(combined)) {
     return { kind: 'billing_fatal', retryAfterMs: null, summary };
   }
-  if (opts.code === 429 || opts.code === 8 || RATE_LIMIT_RE.test(combined)) {
-    return { kind: 'rate_limited', retryAfterMs: parseRetryAfterMs(combined, opts.data, opts.nowMs), summary };
+  if (INSUFFICIENT_QUOTA_RE.test(combined) && retryAfterMs === null && !/\bresource_exhausted\b/i.test(combined)) {
+    return { kind: 'billing_fatal', retryAfterMs: null, summary };
+  }
+  if (opts.code === 429 || opts.code === 8 || retryAfterMs !== null || RATE_LIMIT_RE.test(combined)) {
+    return { kind: 'rate_limited', retryAfterMs, summary };
   }
   return { kind: 'other', retryAfterMs: null, summary };
 }
@@ -306,7 +329,7 @@ export interface AgyAdapterOptions {
   /** 单个 RPC 请求（握手类）的超时，默认 60 秒；session/prompt 不受此限，由 Daemon 墙钟控制 */
   readonly rpcTimeoutMs?: number;
   /** 用 OS 沙箱包裹 agy 进程（null 表示不包裹）；启用时不再叠加 agy 原生 --sandbox（macOS 不允许嵌套沙箱） */
-  readonly osSandbox?: { readonly protectDirs: readonly string[] } | null;
+  readonly osSandbox?: OsSandboxConfig | null;
   /** 排错用：原始协议收发（含 MCP 凭据，严禁在生产中接到日志） */
   readonly debugRaw?: (direction: 'in' | 'out', line: string) => void;
   /** 原始事件日志（第 7 批）：每轮一个脱敏后的 JSONL 文件；不传则不记录 */
@@ -318,7 +341,7 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
   private readonly bin: string;
   private readonly nativeSandbox: boolean;
   private readonly rpcTimeoutMs: number;
-  private readonly osSandbox: { readonly protectDirs: readonly string[] } | null;
+  private readonly osSandbox: OsSandboxConfig | null;
   private readonly debugRaw: ((direction: 'in' | 'out', line: string) => void) | undefined;
   private readonly rawLog: RawLog | null;
   private readonly turns = new Map<string, AgyTurn>();
@@ -440,6 +463,7 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
             cwd: spec.cwd,
             readOnly: sbxPlan.readOnly,
             protectDirs: sbxPlan.sandboxConfig.protectDirs,
+            ...(sbxPlan.sandboxConfig.dataDir ? { dataDir: sbxPlan.sandboxConfig.dataDir } : {}),
             ...(sbxPlan.projectCacheDir ? { projectCacheDir: sbxPlan.projectCacheDir } : {}),
             ...(sbxPlan.extraReadPaths ? { extraReadPaths: sbxPlan.extraReadPaths } : {}),
             ...(sbxPlan.extraWritePaths ? { extraWritePaths: sbxPlan.extraWritePaths } : {}),
@@ -476,17 +500,17 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
     };
 
     let rateLimitEmitted = false;
-    let notifiedRateLimitSummary: string | null = null;
-    let notifiedBillingSummary: string | null = null;
-    const emitRateLimited = (retryAfterMs: number | null, summary?: string): void => {
-      if (summary) notifiedRateLimitSummary = summary;
+    /** 中途收到的结构化限流/账单通知仅先暂存，避免 ACP 内部自动重试成功后被误判死或丢弃产出 */
+    let pendingRateLimit: { readonly retryAfterMs: number | null; readonly summary: string } | null = null;
+    let pendingBillingFatal: string | null = null;
+    const emitRateLimited = (retryAfterMs: number | null): void => {
       if (rateLimitEmitted || queue.isClosed || turn.cancelled) return;
       rateLimitEmitted = true;
       queue.push({ type: 'rate_limited', retryAfterMs });
     };
 
     const inspectPayloadForError = (payload: Record<string, unknown>): void => {
-      const errObj = (payload.error && typeof payload.error === 'object' ? (payload.error as Record<string, unknown>) : null);
+      const errObj = payload.error && typeof payload.error === 'object' ? (payload.error as Record<string, unknown>) : null;
       const code = typeof errObj?.code === 'number' ? errObj.code : typeof payload.code === 'number' ? payload.code : undefined;
       const msgText = [
         typeof errObj?.message === 'string' ? errObj.message : '',
@@ -498,9 +522,9 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
         .join(' ');
       const cls = classifyAgyError(msgText || JSON.stringify(payload), { ...(code !== undefined ? { code } : {}), data: payload });
       if (cls.kind === 'billing_fatal') {
-        notifiedBillingSummary = cls.summary;
+        pendingBillingFatal = cls.summary;
       } else if (cls.kind === 'rate_limited') {
-        emitRateLimited(cls.retryAfterMs, cls.summary);
+        pendingRateLimit = { retryAfterMs: cls.retryAfterMs, summary: cls.summary };
       }
     };
 
@@ -546,7 +570,7 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
       }
       if (msg.method === 'session/update') {
         const update = (msg.params?.update ?? {}) as Record<string, unknown>;
-        if (update.sessionUpdate === 'error' || update.sessionUpdate === 'rate_limit' || update.error !== undefined) {
+        if (update.sessionUpdate === 'error' || update.sessionUpdate === 'rate_limit' || update.sessionUpdate === 'quota_exceeded' || update.error !== undefined) {
           inspectPayloadForError(update);
         }
         const ev = translateUpdate(update, mcpNames);
@@ -576,8 +600,8 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
         return;
       }
       if (msg.id === undefined && msg.method !== undefined) {
-        // 独立通知（如 error / session/error / rate_limit / session/rate_limit）
-        if (/error|rate_?limit|quota/i.test(msg.method) && msg.params) {
+        // 仅拦截明确结构化错误/限流通知方法名，排除普通状态更新通知
+        if (ERROR_NOTIFICATION_METHOD_RE.test(msg.method) && msg.params) {
           inspectPayloadForError(msg.params);
         }
         return;
@@ -596,18 +620,19 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
       if (!queue.isClosed) {
         if (turn.cancelled) {
           finish({ type: 'failed', error: '轮次已取消' });
-        } else if (notifiedBillingSummary) {
-          finish({ type: 'failed', error: `[billing_fatal] agy 账单/消费上限致命错误（不可自动重试）：${notifiedBillingSummary}` });
         } else {
           const stderr = proc.stderrTail();
           const cls = classifyAgyError(stderr);
           if (cls.kind === 'billing_fatal') {
             finish({ type: 'failed', error: `[billing_fatal] agy 账单/消费上限致命错误（不可自动重试）：${cls.summary}` });
+          } else if (pendingBillingFatal) {
+            finish({ type: 'failed', error: `[billing_fatal] agy 账单/消费上限致命错误（不可自动重试）：${pendingBillingFatal}` });
           } else if (cls.kind === 'rate_limited') {
-            emitRateLimited(cls.retryAfterMs, cls.summary);
+            emitRateLimited(cls.retryAfterMs);
             finish({ type: 'failed', error: `agy 触发限流（code=${code ?? 'null'}）：${cls.summary}` });
-          } else if (rateLimitEmitted) {
-            finish({ type: 'failed', error: `agy 触发限流：${notifiedRateLimitSummary ?? stderr.slice(-500)}` });
+          } else if (pendingRateLimit) {
+            emitRateLimited(pendingRateLimit.retryAfterMs);
+            finish({ type: 'failed', error: `agy 触发限流（code=${code ?? 'null'}）：${pendingRateLimit.summary}` });
           } else {
             finish({
               type: 'failed',
@@ -659,30 +684,84 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
         return String(r.stopReason ?? '');
       };
       const checkPromptFatalOrRateLimit = (stopReason: string): boolean => {
-        if (notifiedBillingSummary) {
-          finish({ type: 'failed', error: `[billing_fatal] agy 账单/消费上限致命错误（不可自动重试）：${notifiedBillingSummary}` });
-          return true;
-        }
-        // 零用量、异常 stopReason 或响应自带 error 字段时，优先识别账单致命错误与瞬时限流（绝不在正常有 token 用量回复中误判）
-        const hasResultError = lastPromptResult.error !== undefined;
-        if (lastTokens === 0 || stopReason !== 'end_turn' || hasResultError || rateLimitEmitted) {
-          const candidateText = [
-            promptText,
-            stopReason !== 'end_turn' ? stopReason : '',
-            hasResultError ? JSON.stringify(lastPromptResult.error) : '',
-            proc.stderrTail(),
-          ]
-            .filter(Boolean)
-            .join('\n');
-          const cls = classifyAgyError(candidateText, { data: hasResultError ? lastPromptResult.error : lastPromptResult });
+        // 1. 优先检查 session/prompt 响应自带的结构化 error 字段（绝不扫描模型正文）
+        if (lastPromptResult.error !== undefined) {
+          const errRaw =
+            typeof lastPromptResult.error === 'string' ? lastPromptResult.error : JSON.stringify(lastPromptResult.error);
+          const errCode =
+            typeof lastPromptResult.error === 'object' && lastPromptResult.error !== null && typeof (lastPromptResult.error as { code?: unknown }).code === 'number'
+              ? ((lastPromptResult.error as { code: number }).code)
+              : undefined;
+          const cls = classifyAgyError(errRaw, { ...(errCode !== undefined ? { code: errCode } : {}), data: lastPromptResult.error });
           if (cls.kind === 'billing_fatal') {
             finish({ type: 'failed', error: `[billing_fatal] agy 账单/消费上限致命错误（不可自动重试）：${cls.summary}` });
             return true;
           }
-          if (cls.kind === 'rate_limited' || rateLimitEmitted) {
-            emitRateLimited(cls.retryAfterMs, cls.summary);
-            finish({ type: 'failed', error: `agy 触发限流：${notifiedRateLimitSummary ?? cls.summary}` });
+          if (cls.kind === 'rate_limited') {
+            emitRateLimited(cls.retryAfterMs);
+            finish({ type: 'failed', error: `agy 触发限流：${cls.summary}` });
             return true;
+          }
+        }
+
+        // 2. 明确的限流 stopReason：消费暂存通知或结构化响应的 retryAfterMs
+        if (stopReason === 'rate_limited' || stopReason === 'quota_exceeded') {
+          const retryMs = pendingRateLimit?.retryAfterMs ?? parseRetryAfterMs('', lastPromptResult);
+          emitRateLimited(retryMs);
+          finish({ type: 'failed', error: `agy 触发限流：${pendingRateLimit?.summary ?? `stopReason=${stopReason}`}` });
+          return true;
+        }
+
+        // 3. 正常有真实 token 产出：
+        //    - end_turn 说明中途即便有过限流通知，ACP 内部也已重试成功 → 清空暂存通知，绝不丢弃产出；
+        //    - max_tokens / max_turn_requests 等截断带真实代码正文 → 严禁扫描 promptText（防止把员工写的账单/429 代码误判为报错）
+        if (lastTokens > 0) {
+          if (stopReason === 'end_turn') {
+            pendingRateLimit = null;
+            pendingBillingFatal = null;
+          }
+          return false;
+        }
+
+        // 4. 零 token 产出时：先消费中途收到的结构化错误/限流通知
+        if (pendingBillingFatal) {
+          finish({ type: 'failed', error: `[billing_fatal] agy 账单/消费上限致命错误（不可自动重试）：${pendingBillingFatal}` });
+          return true;
+        }
+        if (pendingRateLimit) {
+          emitRateLimited(pendingRateLimit.retryAfterMs);
+          finish({ type: 'failed', error: `agy 触发限流：${pendingRateLimit.summary}` });
+          return true;
+        }
+
+        // 5. 仅在 end_turn + 零 token 产出 + 无合法 TaskResult 时，兜底扫描简短错误正文与 stderr
+        const trimmed = promptText.trim();
+        if (stopReason === 'end_turn' && trimmed.length > 0 && trimmed.length <= 1000 && extractTaskResult(trimmed) === null) {
+          const candidateText = [trimmed, proc.stderrTail()].filter(Boolean).join('\n');
+          const cls = classifyAgyError(candidateText, { data: lastPromptResult });
+          if (cls.kind === 'billing_fatal') {
+            finish({ type: 'failed', error: `[billing_fatal] agy 账单/消费上限致命错误（不可自动重试）：${cls.summary}` });
+            return true;
+          }
+          if (cls.kind === 'rate_limited') {
+            emitRateLimited(cls.retryAfterMs);
+            finish({ type: 'failed', error: `agy 触发限流：${cls.summary}` });
+            return true;
+          }
+        } else if (stopReason !== 'end_turn') {
+          // 非 end_turn 且零产出时只查 stderr（结构化通道），不扫描 promptText
+          const stderr = proc.stderrTail();
+          if (stderr) {
+            const cls = classifyAgyError(stderr, { data: lastPromptResult });
+            if (cls.kind === 'billing_fatal') {
+              finish({ type: 'failed', error: `[billing_fatal] agy 账单/消费上限致命错误（不可自动重试）：${cls.summary}` });
+              return true;
+            }
+            if (cls.kind === 'rate_limited') {
+              emitRateLimited(cls.retryAfterMs);
+              finish({ type: 'failed', error: `agy 触发限流：${cls.summary}` });
+              return true;
+            }
           }
         }
         return false;
@@ -725,10 +804,6 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
           finish({ type: 'failed', error: '轮次已取消' });
           return;
         }
-        if (notifiedBillingSummary) {
-          finish({ type: 'failed', error: `[billing_fatal] agy 账单/消费上限致命错误（不可自动重试）：${notifiedBillingSummary}` });
-          return;
-        }
         const errMsg = e instanceof Error ? e.message : String(e);
         const code = e instanceof AcpRpcError ? e.code : undefined;
         const data = e instanceof AcpRpcError ? e.data : undefined;
@@ -736,9 +811,14 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
         const cls = classifyAgyError(combined, { ...(code !== undefined ? { code } : {}), data });
         if (cls.kind === 'billing_fatal') {
           finish({ type: 'failed', error: `[billing_fatal] agy 账单/消费上限致命错误（不可自动重试）：${cls.summary}` });
-        } else if (cls.kind === 'rate_limited' || rateLimitEmitted) {
-          emitRateLimited(cls.retryAfterMs, cls.summary);
-          finish({ type: 'failed', error: `agy 触发限流：${notifiedRateLimitSummary ?? cls.summary}` });
+        } else if (pendingBillingFatal) {
+          finish({ type: 'failed', error: `[billing_fatal] agy 账单/消费上限致命错误（不可自动重试）：${pendingBillingFatal}` });
+        } else if (cls.kind === 'rate_limited') {
+          emitRateLimited(cls.retryAfterMs);
+          finish({ type: 'failed', error: `agy 触发限流：${cls.summary}` });
+        } else if (pendingRateLimit) {
+          emitRateLimited(pendingRateLimit.retryAfterMs);
+          finish({ type: 'failed', error: `agy 触发限流：${pendingRateLimit.summary}` });
         } else {
           finish({ type: 'failed', error: errMsg });
         }

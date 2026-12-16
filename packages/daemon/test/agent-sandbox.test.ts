@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -16,6 +16,8 @@ import {
   extractSandboxDenials,
   projectCacheDirFor,
   projectCacheTierFor,
+  validateExtraWritePath,
+  validateProjectCacheDir,
   wrapInSandbox,
   type AgentSandboxOptions,
 } from '../src/adapters/agent-sandbox.ts';
@@ -310,18 +312,28 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
     assert.equal(existsSync(path.join(home, '.cache', 'poison.dat')), false, '老板全局 ~/.cache 不可写');
   });
 
-  it('手动白名单 extraWritePaths 仅对非只读员工生效，且受保护目录仍被 deniedWrite 拦截', () => {
+  it('手动白名单 extraWritePaths 仅对非只读员工生效，受保护路径在适配器层即直接拒绝（B3）', () => {
     const allowedDir = path.join(home, 'shared-out');
     mkdirSync(allowedDir, { recursive: true });
-    // 员工模式：~/shared-out 展开并放行；~/.ssh 即便误传仍被 deniedWrite 拦住
+    // 1. 合法白名单 ~/shared-out 正常展开并允许员工写入
     const rEmp = sh(
-      `echo ok > ${JSON.stringify(path.join(allowedDir, 'a.txt'))} && echo WRITE_OK; echo bad > ${JSON.stringify(path.join(home, '.ssh', 'planted'))}; true`,
-      { extraWritePaths: ['~/shared-out', path.join(home, '.ssh')], extraReadPaths: ['~/shared-out'] },
+      `echo ok > ${JSON.stringify(path.join(allowedDir, 'a.txt'))} && echo WRITE_OK; true`,
+      { extraWritePaths: ['~/shared-out'], extraReadPaths: ['~/shared-out'] },
     );
     assert.match(rEmp.out, /WRITE_OK/, rEmp.out);
-    assert.equal(existsSync(path.join(home, '.ssh', 'planted')), false, '受保护目录绝不能被 extraWritePaths 放开写');
 
-    // 主管只读模式：忽略 projectCacheDir 与 extraWritePaths，保持物理只读
+    // 2. 适配器层 B3 深度防御：受保护路径 / 主目录 / 启动文件 / LaunchAgents / symlink 均在 wrapInSandbox 直接抛错拒绝
+    const sshSymlink = path.join(home, 'link-to-ssh');
+    if (!existsSync(sshSymlink)) symlinkSync(path.join(home, '.ssh'), sshSymlink);
+    for (const bad of ['/', '~', '~/.ssh', '~/.xkeel', '~/.zshrc', '~/Library/LaunchAgents', dataDir, sshSymlink, path.join(sshSymlink, 'sub')]) {
+      assert.throws(
+        () => wrapInSandbox('/bin/sh', ['-c', 'true'], { tool: 'claude', cwd: wt, readOnly: false, protectDirs: [dataDir], homeDir: home, extraWritePaths: [bad] }),
+        /禁写|禁止|受保护/,
+        `extraWritePaths 必须直接拒绝：${bad}`,
+      );
+    }
+
+    // 3. 主管只读模式：忽略 projectCacheDir 与 extraWritePaths，保持物理只读
     const sbxCache = projectCacheDirFor(dataDir, 'proj-ro', 'sandboxed');
     const rMgr = sh(
       `echo bad > ${JSON.stringify(path.join(allowedDir, 'mgr.txt'))}; echo bad > ${JSON.stringify(path.join(sbxCache, 'mgr.txt'))}; true`,
@@ -333,7 +345,7 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
   });
 });
 
-describe('分档项目缓存工具与 EPERM 拒绝提取（全平台纯函数）', () => {
+describe('分档项目缓存工具、B3 深度防御校验与 EPERM 拒绝提取（全平台纯函数）', () => {
   it('projectCacheDirFor 按项目与档位确定性隔离，清洗特殊字符防路径穿越', () => {
     const base = path.join(root, 'cache-data');
     const sbx = projectCacheDirFor(base, 'demo-app', 'sandboxed');
@@ -354,16 +366,122 @@ describe('分档项目缓存工具与 EPERM 拒绝提取（全平台纯函数）
     assert.throws(() => projectCacheDirFor(base, '   ', 'sandboxed'));
   });
 
-  it('buildProjectCacheEnv 为所有常用工具链构造并自动创建独立子目录，绝不指向全局缓存', () => {
+  it('buildProjectCacheEnv（M2）覆盖全量常用工具链缓存并自动创建子目录，绝不指向全局缓存', () => {
     const dir = projectCacheDirFor(path.join(root, 'env-data'), 'p1', 'sandboxed');
     const env = buildProjectCacheEnv(dir);
-    for (const key of ['npm_config_cache', 'NPM_CONFIG_CACHE', 'PNPM_STORE_DIR', 'YARN_CACHE_FOLDER', 'XDG_CACHE_HOME', 'PIP_CACHE_DIR', 'UV_CACHE_DIR', 'GOMODCACHE', 'GOCACHE'] as const) {
+    for (const key of [
+      'npm_config_cache',
+      'NPM_CONFIG_CACHE',
+      'npm_config_store_dir',
+      'PNPM_STORE_DIR',
+      'YARN_CACHE_FOLDER',
+      'XDG_CACHE_HOME',
+      'PIP_CACHE_DIR',
+      'UV_CACHE_DIR',
+      'GOMODCACHE',
+      'GOCACHE',
+      'CARGO_HOME',
+      'GRADLE_USER_HOME',
+      'BUN_INSTALL_CACHE_DIR',
+      'COREPACK_HOME',
+      'PLAYWRIGHT_BROWSERS_PATH',
+    ] as const) {
       const val = env[key];
       assert.ok(val && val.startsWith(dir + path.sep), `${key} 必须位于隔离缓存目录内：${val}`);
       assert.equal(existsSync(val), true, `${key} 对应目录必须已自动创建`);
     }
     assert.equal(env.npm_config_cache, env.NPM_CONFIG_CACHE);
+    assert.equal(env.npm_config_store_dir, env.PNPM_STORE_DIR);
     assert.throws(() => buildProjectCacheEnv('relative/cache'), /绝对路径/);
+  });
+
+  it('B3 深度防御：validateProjectCacheDir 与 validateExtraWritePath 拒绝全局缓存、敏感目录、开机自启与符号链接逃逸', () => {
+    const fakeHome = path.join(root, 'b3-home');
+    const fakeDataDir = path.join(fakeHome, '.xkeel');
+    const fakeCompanyXkeel = path.join(root, 'b3-company', '.xkeel');
+    mkdirSync(path.join(fakeHome, '.ssh'), { recursive: true });
+    mkdirSync(path.join(fakeHome, '.npm'), { recursive: true });
+    mkdirSync(path.join(fakeHome, '.cache'), { recursive: true });
+    mkdirSync(path.join(fakeHome, 'Library', 'LaunchAgents'), { recursive: true });
+    mkdirSync(path.join(fakeDataDir, 'project-caches', 'demo'), { recursive: true });
+    mkdirSync(fakeCompanyXkeel, { recursive: true });
+    writeFileSync(path.join(fakeCompanyXkeel, 'company.yaml'), 'name: demo\n');
+
+    const sshLink = path.join(fakeHome, 'sym-ssh');
+    symlinkSync(path.join(fakeHome, '.ssh'), sshLink);
+    const cacheTierLink = path.join(fakeDataDir, 'project-caches', 'demo', 'sandboxed');
+    symlinkSync(path.join(fakeHome, '.ssh'), cacheTierLink);
+
+    // 1. projectCacheDir 合法通过
+    const validSbx = projectCacheDirFor(fakeDataDir, 'valid-proj', 'sandboxed');
+    const validUnsbx = projectCacheDirFor(fakeDataDir, 'valid-proj', 'unsandboxed');
+    assert.equal(
+      validateProjectCacheDir(validSbx, { expectedTier: 'sandboxed', homeDir: fakeHome, protectDirs: [fakeDataDir] }),
+      validSbx,
+    );
+    assert.equal(
+      validateProjectCacheDir(validUnsbx, { expectedTier: 'unsandboxed', homeDir: fakeHome, dataDir: fakeDataDir }),
+      validUnsbx,
+    );
+
+    // 2. projectCacheDir 拒绝全部非法路径、全局缓存、跨档、公司配置目录与符号链接逃逸
+    for (const bad of [
+      '/',
+      '~',
+      fakeHome,
+      fakeDataDir,
+      path.join(fakeHome, '.npm'),
+      path.join(fakeHome, '.cache'),
+      path.join(fakeHome, 'Library', 'LaunchAgents'),
+      path.join(fakeHome, '.ssh'),
+      sshLink,
+      cacheTierLink,
+      path.join(fakeDataDir, 'project-caches', 'valid-proj', 'unsandboxed'),
+      path.join(fakeHome, '.npm', 'project-caches', 'p1', 'sandboxed'),
+      path.join(fakeCompanyXkeel, 'project-caches', 'p1', 'sandboxed'),
+      path.join(root, 'stranger', 'project-caches', 'p1', 'sandboxed'),
+    ]) {
+      assert.throws(
+        () => validateProjectCacheDir(bad, { expectedTier: 'sandboxed', homeDir: fakeHome, protectDirs: [fakeDataDir, fakeCompanyXkeel] }),
+        `validateProjectCacheDir 必须拒绝：${bad}`,
+      );
+    }
+
+    // 3. extraWritePaths 拒绝根目录、homeDir、受保护目录、Agent 凭据、公司 .xkeel、shell rc、LaunchAgents、父目录覆盖与 symlink 逃逸
+    for (const bad of [
+      '/',
+      '~',
+      fakeHome,
+      '~/.xkeel',
+      '~/.ssh',
+      '~/.aws',
+      '~/.config/gh',
+      '~/.config',
+      '~/.codex',
+      '~/.claude.json',
+      '~/.zshrc',
+      '~/.zshenv',
+      '~/.zprofile',
+      '~/.bashrc',
+      '~/.bash_profile',
+      '~/.profile',
+      '~/Library/LaunchAgents',
+      '~/Library/LaunchAgents/com.evil.plist',
+      '~/Library',
+      fakeDataDir,
+      fakeCompanyXkeel,
+      sshLink,
+      path.join(sshLink, 'nonexistent-sub'),
+    ]) {
+      assert.throws(
+        () => validateExtraWritePath(bad, { homeDir: fakeHome, protectDirs: [fakeDataDir, fakeCompanyXkeel], tool: 'claude' }),
+        `validateExtraWritePath 必须拒绝：${bad}`,
+      );
+    }
+
+    // 合法白名单路径放行
+    const okExtra = path.join(fakeHome, 'safe-output');
+    assert.equal(validateExtraWritePath('~/safe-output', { homeDir: fakeHome, protectDirs: [fakeDataDir, fakeCompanyXkeel], tool: 'claude' }), okExtra);
   });
 
   it('extractSandboxDenials 准确识别并去重 EPERM / EACCES / Operation not permitted / Read-only file system', () => {

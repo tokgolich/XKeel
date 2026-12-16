@@ -306,9 +306,10 @@ describe('AgyAcpAdapter（假 ACP Server）', () => {
     assert.equal(normalizeAcpToolCall({ name: 'mcp_other_x', kind: 'other', title: 't' }, ['xkeel']).toolName, 'agy:t', '只归一本轮注入的 MCP');
   });
 
-  it('限流与账单致命错误分类工具（AC-9.1）：准确解析 retryAfterMs，账单错误优先级高于限流', () => {
+  it('限流与账单致命错误分类工具（AC-9.1 / B1 / L1）：精确时长边界、不误杀 Gemini 真实 429，强账单信号优先', () => {
     const now = Date.parse('2026-12-16T12:00:00Z');
     assert.equal(parseRetryAfterMs('Try again in 2m 30s', undefined, now), 150_000);
+    assert.equal(parseRetryAfterMs('Try again in 2m30s', undefined, now), 150_000);
     assert.equal(parseRetryAfterMs('Please retry after 45s', undefined, now), 45_000);
     assert.equal(parseRetryAfterMs('Quota resets in 1h 15m', undefined, now), 4_500_000);
     assert.equal(parseRetryAfterMs('HTTP 429; Retry-After: 120', undefined, now), 120_000);
@@ -317,22 +318,47 @@ describe('AgyAcpAdapter（假 ACP Server）', () => {
     assert.equal(parseRetryAfterMs('RESOURCE_EXHAUSTED', { details: [{ retryDelay: '75s' }] }, now), 75_000);
     assert.equal(parseRetryAfterMs('rate_limit', { retryAfterMs: 65_000 }, now), 65_000);
     assert.equal(parseRetryAfterMs('429 Too Many Requests', undefined, now), null);
+    // L1：英文单位必须带词边界，绝不把 "3 messages" / "3 steps" / "2 helpers" 误解析为分钟/秒/小时
+    assert.equal(parseRetryAfterMs('try again in 3 messages', undefined, now), null);
+    assert.equal(parseRetryAfterMs('try again in 3 steps', undefined, now), null);
+    assert.equal(parseRetryAfterMs('retry in 2 helpers', undefined, now), null);
 
+    // B1：真实 Gemini 429 报文（含 "check your plan and billing details" + RetryInfo.retryDelay）必须判 rate_limited，绝不误杀为 billing_fatal
+    const geminiMsg = 'RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details.';
+    const geminiData = { details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '300s' }] };
+    assert.equal(isBillingFatalError(geminiMsg, 429, geminiData), false);
+    const geminiCls = classifyAgyError(geminiMsg, { code: 429, data: geminiData, nowMs: now });
+    assert.equal(geminiCls.kind, 'rate_limited');
+    assert.equal(geminiCls.retryAfterMs, 300_000);
+    assert.equal(classifyAgyError(geminiMsg, { code: 429, nowMs: now }).kind, 'rate_limited');
     assert.equal(classifyAgyError('HTTP 429 RESOURCE_EXHAUSTED: try again in 5m').kind, 'rate_limited');
     assert.equal(classifyAgyError('HTTP 429 RESOURCE_EXHAUSTED: try again in 5m').retryAfterMs, 300_000);
     assert.equal(classifyAgyError('Too many requests, rate_limit exceeded').kind, 'rate_limited');
     assert.equal(classifyAgyError('Quota exceeded for model').kind, 'rate_limited');
-    assert.equal(isBillingFatalError('Payment Required: spending limit reached'), true);
+    assert.equal(classifyAgyError('RESOURCE_EXHAUSTED: insufficient_quota, retry after 60s').kind, 'rate_limited');
+
+    // 强账单 / 消费上限致命信号
+    for (const fatal of [
+      'Payment Required: spending limit reached',
+      'credit balance is too low',
+      'billing_hard_limit reached',
+      'billing account is disabled',
+      'billing account is delinquent',
+      'Account suspended: quota exceeded',
+      'Account disabled by administrator',
+      'Spending limit exceeded, quota exceeded, retry after 60s',
+      'Error: insufficient_quota',
+    ]) {
+      assert.equal(classifyAgyError(fatal).kind, 'billing_fatal', `应判为 billing_fatal：${fatal}`);
+    }
     assert.equal(isBillingFatalError('insufficient credits', 402), true);
-    // 同时包含 billing / account suspended 与 quota exceeded 时，必须判为 billing_fatal 而非可重试限流
-    assert.equal(classifyAgyError('Account suspended: billing hard limit reached, quota exceeded').kind, 'billing_fatal');
-    assert.equal(classifyAgyError('Spending limit exceeded, quota exceeded, retry after 60s').kind, 'billing_fatal');
   });
 
-  it('限流识别（RPC 429 / gRPC RetryInfo / 通知 / 零用量文本 / stderr）：发出 rate_limited 并解析 retryAfterMs', async () => {
+  it('限流识别（RPC 429 / Gemini 真实 429 / gRPC RetryInfo / 通知 / 零用量文本 / stderr）：发出 rate_limited 并解析 retryAfterMs', async () => {
     const cases: Array<{ fakeMode: string; expectedMs: number }> = [
       { fakeMode: 'rate_limit_rpc', expectedMs: 150_000 },
       { fakeMode: 'rate_limit_rpc_data', expectedMs: 75_000 },
+      { fakeMode: 'gemini_real_429', expectedMs: 300_000 },
       { fakeMode: 'rate_limit_notify', expectedMs: 45_000 },
       { fakeMode: 'rate_limit_text', expectedMs: 90_000 },
       { fakeMode: 'rate_limit_stderr', expectedMs: 30_000 },
@@ -345,7 +371,9 @@ describe('AgyAcpAdapter（假 ACP Server）', () => {
       const rl = events.filter((e) => e.type === 'rate_limited');
       assert.equal(rl.length, 1, `${c.fakeMode} 必须发出一次 rate_limited，实际：${JSON.stringify(events)}`);
       assert.equal(rl[0]?.type === 'rate_limited' ? rl[0].retryAfterMs : null, c.expectedMs, c.fakeMode);
-      assert.equal(events.at(-1)?.type, 'failed', `${c.fakeMode} 应以 failed 结束事件流`);
+      const last = events.at(-1);
+      assert.equal(last?.type, 'failed', `${c.fakeMode} 应以 failed 结束事件流`);
+      assert.doesNotMatch(last?.type === 'failed' ? last.error : '', /\[billing_fatal\]/, `${c.fakeMode} 绝不能标为 [billing_fatal]`);
     }
   });
 
@@ -362,15 +390,44 @@ describe('AgyAcpAdapter（假 ACP Server）', () => {
     }
   });
 
-  it('正常有 token 用量的回复提及 429 / rate_limit / billing 时不误判为限流或失败', async () => {
-    const dir = sandboxDir();
-    const adapter = new AgyAcpAdapter({ bin: fakeBin('fake-agy.ts') });
-    closers.push(() => adapter.close());
-    const events = await drive(adapter, spec({ cwd: dir, env: { FAKE_MODE: 'normal_mentions_429' } }), () => true);
-    assert.equal(events.some((e) => e.type === 'rate_limited'), false);
-    const last = events.at(-1);
-    assert.equal(last?.type, 'completed');
-    assert.equal(last?.type === 'completed' ? last.result?.summary : null, 'handled 429 and billing');
+  it('B2 / L2 防误判：max_tokens 代码正文不触发限流/账单错；中途限流通知内部重试成功后正常交付；普通状态通知不误触', async () => {
+    // 1. 正常有 token 回复提及 429/billing → 正常完成
+    const d1 = sandboxDir();
+    const a1 = new AgyAcpAdapter({ bin: fakeBin('fake-agy.ts') });
+    closers.push(() => a1.close());
+    const ev1 = await drive(a1, spec({ cwd: d1, env: { FAKE_MODE: 'normal_mentions_429' } }), () => true);
+    assert.equal(ev1.some((e) => e.type === 'rate_limited'), false);
+    assert.equal(ev1.at(-1)?.type, 'completed');
+    assert.equal(ev1.at(-1)?.type === 'completed' ? (ev1.at(-1) as Extract<AgentEvent, { type: 'completed' }>).result?.summary : null, 'handled 429 and billing');
+
+    // 2. B2-①：max_tokens 截断且代码正文包含 billing_hard_limit / 429 / account suspended → 禁止扫描正文，绝不误判限流或账单致命错
+    const d2 = sandboxDir();
+    const a2 = new AgyAcpAdapter({ bin: fakeBin('fake-agy.ts') });
+    closers.push(() => a2.close());
+    const ev2 = await drive(a2, spec({ cwd: d2, env: { FAKE_MODE: 'max_tokens_billing_code' } }), () => true);
+    assert.equal(ev2.some((e) => e.type === 'rate_limited'), false, 'max_tokens 代码正文不得误判为 rate_limited');
+    const last2 = ev2.at(-1);
+    assert.equal(last2?.type, 'failed');
+    assert.doesNotMatch(last2?.type === 'failed' ? last2.error : '', /\[billing_fatal\]/, 'max_tokens 代码正文不得误判为 [billing_fatal]');
+    assert.match(last2?.type === 'failed' ? last2.error : '', /stopReason=max_tokens/);
+
+    // 3. B2-②：中途收到 rate_limit 通知但随后内部重试成功产出正常结果与用量 → 正常完成，不发 rate_limited
+    const d3 = sandboxDir();
+    const a3 = new AgyAcpAdapter({ bin: fakeBin('fake-agy.ts') });
+    closers.push(() => a3.close());
+    const ev3 = await drive(a3, spec({ cwd: d3, env: { FAKE_MODE: 'mid_turn_rate_limit_recovered' } }), () => true);
+    assert.equal(ev3.some((e) => e.type === 'rate_limited'), false, '内部重试成功后不得发出 rate_limited 丢弃正常产出');
+    const last3 = ev3.at(-1);
+    assert.equal(last3?.type, 'completed');
+    assert.equal(last3?.type === 'completed' ? last3.result?.summary : null, 'recovered after mid-turn rate limit');
+
+    // 4. L2：非错误通知方法名（如 session/error_metrics）不误触限流或账单错
+    const d4 = sandboxDir();
+    const a4 = new AgyAcpAdapter({ bin: fakeBin('fake-agy.ts') });
+    closers.push(() => a4.close());
+    const ev4 = await drive(a4, spec({ cwd: d4, env: { FAKE_MODE: 'ignored_status_notification' } }), () => true);
+    assert.equal(ev4.some((e) => e.type === 'rate_limited'), false);
+    assert.equal(ev4.at(-1)?.type, 'completed');
   });
 });
 

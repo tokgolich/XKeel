@@ -24,7 +24,7 @@ import type {
   TurnSpec,
 } from '@xkeel/core';
 
-import { isOsSandboxConfiguredAndAvailable, resolveTurnSandboxPlan, wrapInSandbox, type AgentTool } from './agent-sandbox.ts';
+import { isOsSandboxConfiguredAndAvailable, resolveTurnSandboxPlan, wrapInSandbox, type AgentTool, type OsSandboxConfig } from './agent-sandbox.ts';
 import { normalizeAcpToolCall } from './agy-acp-adapter.ts';
 import { agentEnv, EventQueue, onLines, runQuick, spawnAgent, type AgentProcess } from './process.ts';
 import type { RawLog } from '../runtime/raw-log.ts';
@@ -163,7 +163,7 @@ export interface GenericAcpAdapterOptions {
   readonly bin?: string;
   readonly acpArgs?: readonly string[];
   readonly rpcTimeoutMs?: number;
-  readonly osSandbox?: { readonly protectDirs: readonly string[] } | null;
+  readonly osSandbox?: OsSandboxConfig | null;
   readonly rawLog?: RawLog | null;
   /** 排错用：原始协议收发 */
   readonly debugRaw?: (direction: 'in' | 'out', line: string) => void;
@@ -175,7 +175,7 @@ export class GenericAcpAdapter implements AgentRuntimeAdapter {
   private readonly bin: string;
   private readonly acpArgs: readonly string[];
   private readonly rpcTimeoutMs: number;
-  private readonly osSandbox: { readonly protectDirs: readonly string[] } | null;
+  private readonly osSandbox: OsSandboxConfig | null;
   private readonly rawLog: RawLog | null;
   private readonly debugRaw: ((direction: 'in' | 'out', line: string) => void) | undefined;
   private readonly turns = new Map<string, AcpTurn>();
@@ -298,6 +298,7 @@ export class GenericAcpAdapter implements AgentRuntimeAdapter {
             cwd: spec.cwd,
             readOnly: sbxPlan.readOnly,
             protectDirs: sbxPlan.sandboxConfig.protectDirs,
+            ...(sbxPlan.sandboxConfig.dataDir ? { dataDir: sbxPlan.sandboxConfig.dataDir } : {}),
             ...(sbxPlan.projectCacheDir ? { projectCacheDir: sbxPlan.projectCacheDir } : {}),
             ...(sbxPlan.extraReadPaths ? { extraReadPaths: sbxPlan.extraReadPaths } : {}),
             ...(sbxPlan.extraWritePaths ? { extraWritePaths: sbxPlan.extraWritePaths } : {}),

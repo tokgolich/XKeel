@@ -5,7 +5,7 @@
 import type { AgentRuntimeAdapter, ExecutionMode, ProbeResult } from '@xkeel/core';
 
 import { DOMESTIC_ACP_SPECS, GenericAcpAdapter } from './acp-domestic-adapter.ts';
-import { agentSandboxAvailable, agentSandboxDisabledByEnv, MULTI_MODE_TOOLS } from './agent-sandbox.ts';
+import { agentSandboxAvailable, agentSandboxDisabledByEnv, MULTI_MODE_TOOLS, type OsSandboxConfig } from './agent-sandbox.ts';
 import { AgyAcpAdapter } from './agy-acp-adapter.ts';
 import { ClaudeAdapter } from './claude-adapter.ts';
 import { CodexAdapter } from './codex-adapter.ts';
@@ -38,8 +38,8 @@ export async function detectAdapters(opts: {
   approvalWaitMs: number;
   /** 只启用这些键（来自 XKEEL_ADAPTERS），不传则全部探测 */
   only?: readonly string[];
-  /** Agent 进程 OS 沙箱：传额外禁读目录（Daemon 运行态目录）启用；null 关闭（XKEEL_AGENT_SANDBOX=off） */
-  osSandbox: { protectDirs: readonly string[] } | null;
+  /** Agent 进程 OS 沙箱：传额外禁读目录（Daemon 运行态目录等）启用；null 关闭（XKEEL_AGENT_SANDBOX=off） */
+  osSandbox: OsSandboxConfig | null;
   /** 原始事件日志（XKEEL_RAW_LOG=off 时传 null） */
   rawLog?: RawLog | null;
 }): Promise<{ adapters: Map<string, ManagedAdapter>; tools: DetectedTool[]; sandboxed: boolean }> {

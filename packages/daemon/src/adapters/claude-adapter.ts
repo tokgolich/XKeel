@@ -27,7 +27,7 @@ import type {
   TurnSpec,
 } from '@xkeel/core';
 
-import { isOsSandboxConfiguredAndAvailable, resolveTurnSandboxPlan, wrapInSandbox } from './agent-sandbox.ts';
+import { isOsSandboxConfiguredAndAvailable, resolveTurnSandboxPlan, wrapInSandbox, type OsSandboxConfig } from './agent-sandbox.ts';
 import { HookBridge, type HookVerdict } from './hook-bridge.ts';
 import { agentEnv, EventQueue, makeTurnDir, onLines, runQuick, spawnAgent, type AgentProcess } from './process.ts';
 import type { RawLog } from '../runtime/raw-log.ts';
@@ -65,7 +65,7 @@ export interface ClaudeAdapterOptions {
   readonly hookTimeoutSec: number;
   readonly bridge?: HookBridge;
   /** 用 OS 沙箱包裹 claude 进程（null 表示不包裹）；protectDirs 为额外禁读目录（Daemon 运行态目录等） */
-  readonly osSandbox?: { readonly protectDirs: readonly string[] } | null;
+  readonly osSandbox?: OsSandboxConfig | null;
   /** 原始事件日志（第 7 批）：每轮一个脱敏后的 JSONL 文件；不传则不记录 */
   readonly rawLog?: RawLog | null;
   /** PreToolUse Hook 脚本；默认 CLAUDE_HOOK_SCRIPT（测试可替换） */
@@ -85,7 +85,7 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
   private readonly hookTimeoutSec: number;
   private readonly bridge: HookBridge;
   private readonly ownsBridge: boolean;
-  private readonly osSandbox: { readonly protectDirs: readonly string[] } | null;
+  private readonly osSandbox: OsSandboxConfig | null;
   private readonly rawLog: RawLog | null;
   private readonly hookScript: string;
   private readonly turns = new Map<string, ClaudeTurn>();
@@ -326,6 +326,7 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
               cwd: spec.cwd,
               readOnly: sbxPlan.readOnly,
               protectDirs: sbxPlan.sandboxConfig.protectDirs,
+              ...(sbxPlan.sandboxConfig.dataDir ? { dataDir: sbxPlan.sandboxConfig.dataDir } : {}),
               ...(sbxPlan.projectCacheDir ? { projectCacheDir: sbxPlan.projectCacheDir } : {}),
               ...(sbxPlan.extraReadPaths ? { extraReadPaths: sbxPlan.extraReadPaths } : {}),
               ...(sbxPlan.extraWritePaths ? { extraWritePaths: sbxPlan.extraWritePaths } : {}),
