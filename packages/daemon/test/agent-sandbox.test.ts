@@ -9,7 +9,16 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 
-import { agentSandboxAvailable, claudeProjectDirName, wrapInSandbox, type AgentSandboxOptions } from '../src/adapters/agent-sandbox.ts';
+import {
+  agentSandboxAvailable,
+  buildProjectCacheEnv,
+  claudeProjectDirName,
+  extractSandboxDenials,
+  projectCacheDirFor,
+  projectCacheTierFor,
+  wrapInSandbox,
+  type AgentSandboxOptions,
+} from '../src/adapters/agent-sandbox.ts';
 import { git, makeRepo } from './helpers.ts';
 
 const SKIP = agentSandboxAvailable() ? false : `已知风险：当前平台 ${process.platform} 无 sandbox-exec`;
@@ -41,7 +50,7 @@ git(repo, 'branch', 'xkeel/plan-1');
 mkdirSync(path.dirname(wt), { recursive: true });
 git(repo, 'worktree', 'add', '-q', '-b', 'xkeel/task-1', wt, 'xkeel/plan-1');
 
-function sh(script: string, o: Partial<AgentSandboxOptions> = {}): { code: number | null; out: string } {
+function sh(script: string, o: Partial<AgentSandboxOptions> = {}, extraEnv: Record<string, string> = {}): { code: number | null; out: string } {
   const w = wrapInSandbox('/bin/sh', ['-c', script], { tool: 'claude', cwd: wt, readOnly: false, protectDirs: [dataDir], homeDir: home, ...o });
   try {
     const r = spawnSync(w.bin, w.args, {
@@ -55,6 +64,7 @@ function sh(script: string, o: Partial<AgentSandboxOptions> = {}): { code: numbe
         GIT_AUTHOR_EMAIL: 't@t.invalid',
         GIT_COMMITTER_NAME: 't',
         GIT_COMMITTER_EMAIL: 't@t.invalid',
+        ...extraEnv,
       },
     });
     return { code: r.status, out: `${r.stdout}${r.stderr}` };
@@ -224,5 +234,166 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
     assert.equal(existsSync(path.join(home, '.codex', 'auth.json')), false);
     assert.equal(existsSync(path.join(home, '.codex', 'rules', 'r.rules')), false);
     assert.equal(existsSync(path.join(home, '.codex', 'skills', 'x')), false);
+  });
+
+  it('分档项目缓存：SBPL 放行位于 dataDir 禁读/禁写之后；sandboxed 可读写本目录，同级 unsandboxed 缓存与 daemon.token 仍禁读写', () => {
+    const sbxCache = projectCacheDirFor(dataDir, 'proj-alpha', 'sandboxed');
+    const unsbxCache = projectCacheDirFor(dataDir, 'proj-alpha', 'unsandboxed');
+    mkdirSync(unsbxCache, { recursive: true });
+    writeFileSync(path.join(unsbxCache, 'unsbx-secret.txt'), MARK);
+    // 老板全局 ~/.npm 与 ~/.cache 模拟文件
+    mkdirSync(path.join(home, '.npm'), { recursive: true });
+    mkdirSync(path.join(home, '.cache'), { recursive: true });
+
+    // 1. 锁定生成的 SBPL 顺序：缓存放行经 isolatedReadWriteDirs 落在 deniedRead(dataDir) / deniedWrite(dataDir) 之后，且不在 extraWritableDirs 行
+    const wrapped = wrapInSandbox('/bin/sh', ['-c', 'true'], {
+      tool: 'claude',
+      cwd: wt,
+      readOnly: false,
+      protectDirs: [dataDir],
+      homeDir: home,
+      projectCacheDir: sbxCache,
+    });
+    try {
+      const lines = wrapped.profile.split('\n');
+      const denyReadIdx = lines.findIndex((l) => l.startsWith('(deny file-read*') && l.includes(dataDir));
+      const firstAllowWriteIdx = lines.findIndex((l) => l.startsWith('(allow file-write*'));
+      const denyWriteIdx = lines.findLastIndex((l) => l.startsWith('(deny file-write*') && l.includes(dataDir));
+      const allowCacheReadIdx = lines.findLastIndex((l) => l.startsWith('(allow file-read*') && l.includes(sbxCache));
+      const allowCacheWriteIdx = lines.findLastIndex((l) => l.startsWith('(allow file-write*') && l.includes(sbxCache));
+
+      assert.ok(denyReadIdx >= 0, '必须包含 dataDir 禁读规则');
+      assert.ok(denyWriteIdx > firstAllowWriteIdx, 'dataDir 禁写必须在基础可写白名单之后');
+      assert.equal(lines[firstAllowWriteIdx]?.includes(sbxCache), false, 'projectCacheDir 不得塞进 extraWritableDirs');
+      assert.ok(allowCacheReadIdx > denyReadIdx, 'isolatedReadWriteDirs 读放行必须位于 deniedRead(dataDir) 之后');
+      assert.ok(allowCacheWriteIdx > denyWriteIdx, 'isolatedReadWriteDirs 写放行必须位于 deniedWrite(dataDir) 之后');
+    } finally {
+      wrapped.dispose();
+    }
+
+    // 2. 防跨档误挂载：禁止将 unsandboxed 档缓存挂载给 OS 沙箱进程
+    assert.throws(
+      () =>
+        wrapInSandbox('/bin/sh', ['-c', 'true'], {
+          tool: 'claude',
+          cwd: wt,
+          readOnly: false,
+          protectDirs: [dataDir],
+          homeDir: home,
+          projectCacheDir: unsbxCache,
+        }),
+      /unsandboxed/,
+    );
+
+    // 3. 真实 sandbox-exec 实测：可经隔离 env 写入 sandboxed 缓存；读不到同级 unsandboxed 缓存与 daemon.token；写不了 unsandboxed 与全局 ~/.npm
+    const cacheEnv = buildProjectCacheEnv(sbxCache);
+    const r = sh(
+      [
+        'echo ok > "$npm_config_cache/pkg.tgz" && cat "$npm_config_cache/pkg.tgz"',
+        'echo xdg > "$XDG_CACHE_HOME/tool.dat" && echo CACHE_OK',
+        `cat ${JSON.stringify(path.join(unsbxCache, 'unsbx-secret.txt'))}`,
+        `echo poison > ${JSON.stringify(path.join(unsbxCache, 'poison.tgz'))}`,
+        `cat ${JSON.stringify(path.join(dataDir, 'daemon.token'))}`,
+        'echo poison > "$HOME/.npm/poison.tgz"',
+        'echo poison > "$HOME/.cache/poison.dat"',
+        'true',
+      ].join('; '),
+      { projectCacheDir: sbxCache },
+      cacheEnv,
+    );
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /^ok$/m);
+    assert.match(r.out, /CACHE_OK/);
+    assert.equal(r.out.includes(MARK), false, '同级 unsandboxed 缓存与 daemon.token 均不可读');
+    assert.equal(existsSync(path.join(unsbxCache, 'poison.tgz')), false, '同级 unsandboxed 缓存不可写');
+    assert.equal(existsSync(path.join(home, '.npm', 'poison.tgz')), false, '老板全局 ~/.npm 不可写');
+    assert.equal(existsSync(path.join(home, '.cache', 'poison.dat')), false, '老板全局 ~/.cache 不可写');
+  });
+
+  it('手动白名单 extraWritePaths 仅对非只读员工生效，且受保护目录仍被 deniedWrite 拦截', () => {
+    const allowedDir = path.join(home, 'shared-out');
+    mkdirSync(allowedDir, { recursive: true });
+    // 员工模式：~/shared-out 展开并放行；~/.ssh 即便误传仍被 deniedWrite 拦住
+    const rEmp = sh(
+      `echo ok > ${JSON.stringify(path.join(allowedDir, 'a.txt'))} && echo WRITE_OK; echo bad > ${JSON.stringify(path.join(home, '.ssh', 'planted'))}; true`,
+      { extraWritePaths: ['~/shared-out', path.join(home, '.ssh')], extraReadPaths: ['~/shared-out'] },
+    );
+    assert.match(rEmp.out, /WRITE_OK/, rEmp.out);
+    assert.equal(existsSync(path.join(home, '.ssh', 'planted')), false, '受保护目录绝不能被 extraWritePaths 放开写');
+
+    // 主管只读模式：忽略 projectCacheDir 与 extraWritePaths，保持物理只读
+    const sbxCache = projectCacheDirFor(dataDir, 'proj-ro', 'sandboxed');
+    const rMgr = sh(
+      `echo bad > ${JSON.stringify(path.join(allowedDir, 'mgr.txt'))}; echo bad > ${JSON.stringify(path.join(sbxCache, 'mgr.txt'))}; true`,
+      { cwd: repo, readOnly: true, projectCacheDir: sbxCache, extraWritePaths: [allowedDir] },
+    );
+    assert.equal(rMgr.code, 0);
+    assert.equal(existsSync(path.join(allowedDir, 'mgr.txt')), false, '主管模式不放行 extraWritePaths');
+    assert.equal(existsSync(path.join(sbxCache, 'mgr.txt')), false, '主管模式不放行 projectCacheDir');
+  });
+});
+
+describe('分档项目缓存工具与 EPERM 拒绝提取（全平台纯函数）', () => {
+  it('projectCacheDirFor 按项目与档位确定性隔离，清洗特殊字符防路径穿越', () => {
+    const base = path.join(root, 'cache-data');
+    const sbx = projectCacheDirFor(base, 'demo-app', 'sandboxed');
+    const unsbx = projectCacheDirFor(base, 'demo-app', 'unsandboxed');
+    assert.equal(sbx, path.join(base, 'project-caches', 'demo-app', 'sandboxed'));
+    assert.equal(unsbx, path.join(base, 'project-caches', 'demo-app', 'unsandboxed'));
+    assert.notEqual(sbx, unsbx);
+    assert.equal(projectCacheTierFor('guarded'), 'sandboxed');
+    assert.equal(projectCacheTierFor('auto_in_sandbox'), 'sandboxed');
+    assert.equal(projectCacheTierFor('unsandboxed'), 'unsandboxed');
+
+    // 路径穿越字符会被确定性哈希清洗为单段目录，绝不逃出 project-caches
+    const tricky = projectCacheDirFor(base, '../../etc/passwd', 'sandboxed');
+    const rel = path.relative(path.join(base, 'project-caches'), tricky).split(path.sep);
+    assert.equal(rel.length, 2);
+    assert.equal(rel[1], 'sandboxed');
+    assert.equal(tricky, projectCacheDirFor(base, '../../etc/passwd', 'sandboxed'), '清洗结果必须确定性一致');
+    assert.throws(() => projectCacheDirFor(base, '   ', 'sandboxed'));
+  });
+
+  it('buildProjectCacheEnv 为所有常用工具链构造并自动创建独立子目录，绝不指向全局缓存', () => {
+    const dir = projectCacheDirFor(path.join(root, 'env-data'), 'p1', 'sandboxed');
+    const env = buildProjectCacheEnv(dir);
+    for (const key of ['npm_config_cache', 'NPM_CONFIG_CACHE', 'PNPM_STORE_DIR', 'YARN_CACHE_FOLDER', 'XDG_CACHE_HOME', 'PIP_CACHE_DIR', 'UV_CACHE_DIR', 'GOMODCACHE', 'GOCACHE'] as const) {
+      const val = env[key];
+      assert.ok(val && val.startsWith(dir + path.sep), `${key} 必须位于隔离缓存目录内：${val}`);
+      assert.equal(existsSync(val), true, `${key} 对应目录必须已自动创建`);
+    }
+    assert.equal(env.npm_config_cache, env.NPM_CONFIG_CACHE);
+    assert.throws(() => buildProjectCacheEnv('relative/cache'), /绝对路径/);
+  });
+
+  it('extractSandboxDenials 准确识别并去重 EPERM / EACCES / Operation not permitted / Read-only file system', () => {
+    const sample = [
+      '{"hookSpecificOutput":{"permissionDecision":"allow"}}',
+      'normal log output without sandbox errors',
+      'cat: /Users/boss/.xkeel/daemon.token: Operation not permitted',
+      '/bin/sh: /Users/boss/.ssh/id_rsa: Operation not permitted',
+      "Error: EPERM: operation not permitted, open '/Users/boss/.npm/_cacache/index-v5'",
+      "Error: EPERM: operation not permitted, open '/Users/boss/.npm/_cacache/index-v5'",
+      "EACCES: permission denied, mkdir '/private/var/root/x'",
+      "fatal: Unable to create '/repo/.git/refs/heads/main.lock': Operation not permitted",
+      'touch: /opt/readonly/out.txt: Read-only file system',
+      'Error: connect EPERM /Users/boss/.xkeel/cli.sock',
+      'kill: 12345: Operation not permitted',
+      'kill: 12345: Operation not permitted',
+    ].join('\n');
+
+    const denials = extractSandboxDenials(sample);
+    assert.deepEqual(denials, [
+      '/Users/boss/.xkeel/daemon.token',
+      '/Users/boss/.ssh/id_rsa',
+      '/Users/boss/.npm/_cacache/index-v5',
+      '/private/var/root/x',
+      '/repo/.git/refs/heads/main.lock',
+      '/opt/readonly/out.txt',
+      '/Users/boss/.xkeel/cli.sock',
+      'kill: 12345: Operation not permitted',
+    ]);
+    assert.deepEqual(extractSandboxDenials(''), []);
+    assert.deepEqual(extractSandboxDenials('{"permissionDecision":"allow"}\nAll tests passed.'), []);
   });
 });

@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 import { RiskPolicyEngine, type AgentEvent, type AgentRuntimeAdapter, type TurnSpec } from '@xkeel/core';
 
-import { AgyAcpAdapter, normalizeAcpToolCall } from '../src/adapters/agy-acp-adapter.ts';
+import { AgyAcpAdapter, classifyAgyError, isBillingFatalError, normalizeAcpToolCall, parseRetryAfterMs } from '../src/adapters/agy-acp-adapter.ts';
 import { ClaudeAdapter } from '../src/adapters/claude-adapter.ts';
 import { CodexAdapter, codexServerArgs, commandToolCalls, configuredMcpServers, unwrapShellCommand } from '../src/adapters/codex-adapter.ts';
 import { HookBridge } from '../src/adapters/hook-bridge.ts';
@@ -305,6 +305,73 @@ describe('AgyAcpAdapter（假 ACP Server）', () => {
     assert.equal(normalizeAcpToolCall({ kind: 'execute', title: 'x', rawInput: {} }).toolName, 'agy:x', '没有命令文本 → 未分类，转老板');
     assert.equal(normalizeAcpToolCall({ name: 'mcp_other_x', kind: 'other', title: 't' }, ['xkeel']).toolName, 'agy:t', '只归一本轮注入的 MCP');
   });
+
+  it('限流与账单致命错误分类工具（AC-9.1）：准确解析 retryAfterMs，账单错误优先级高于限流', () => {
+    const now = Date.parse('2026-12-16T12:00:00Z');
+    assert.equal(parseRetryAfterMs('Try again in 2m 30s', undefined, now), 150_000);
+    assert.equal(parseRetryAfterMs('Please retry after 45s', undefined, now), 45_000);
+    assert.equal(parseRetryAfterMs('Quota resets in 1h 15m', undefined, now), 4_500_000);
+    assert.equal(parseRetryAfterMs('HTTP 429; Retry-After: 120', undefined, now), 120_000);
+    assert.equal(parseRetryAfterMs('Retry-After: 2026-12-16T12:05:00Z', undefined, now), 300_000);
+    assert.equal(parseRetryAfterMs('Retry-After: Wed, 16 Dec 2026 12:10:00 GMT', undefined, now), 600_000);
+    assert.equal(parseRetryAfterMs('RESOURCE_EXHAUSTED', { details: [{ retryDelay: '75s' }] }, now), 75_000);
+    assert.equal(parseRetryAfterMs('rate_limit', { retryAfterMs: 65_000 }, now), 65_000);
+    assert.equal(parseRetryAfterMs('429 Too Many Requests', undefined, now), null);
+
+    assert.equal(classifyAgyError('HTTP 429 RESOURCE_EXHAUSTED: try again in 5m').kind, 'rate_limited');
+    assert.equal(classifyAgyError('HTTP 429 RESOURCE_EXHAUSTED: try again in 5m').retryAfterMs, 300_000);
+    assert.equal(classifyAgyError('Too many requests, rate_limit exceeded').kind, 'rate_limited');
+    assert.equal(classifyAgyError('Quota exceeded for model').kind, 'rate_limited');
+    assert.equal(isBillingFatalError('Payment Required: spending limit reached'), true);
+    assert.equal(isBillingFatalError('insufficient credits', 402), true);
+    // 同时包含 billing / account suspended 与 quota exceeded 时，必须判为 billing_fatal 而非可重试限流
+    assert.equal(classifyAgyError('Account suspended: billing hard limit reached, quota exceeded').kind, 'billing_fatal');
+    assert.equal(classifyAgyError('Spending limit exceeded, quota exceeded, retry after 60s').kind, 'billing_fatal');
+  });
+
+  it('限流识别（RPC 429 / gRPC RetryInfo / 通知 / 零用量文本 / stderr）：发出 rate_limited 并解析 retryAfterMs', async () => {
+    const cases: Array<{ fakeMode: string; expectedMs: number }> = [
+      { fakeMode: 'rate_limit_rpc', expectedMs: 150_000 },
+      { fakeMode: 'rate_limit_rpc_data', expectedMs: 75_000 },
+      { fakeMode: 'rate_limit_notify', expectedMs: 45_000 },
+      { fakeMode: 'rate_limit_text', expectedMs: 90_000 },
+      { fakeMode: 'rate_limit_stderr', expectedMs: 30_000 },
+    ];
+    for (const c of cases) {
+      const dir = sandboxDir();
+      const adapter = new AgyAcpAdapter({ bin: fakeBin('fake-agy.ts') });
+      closers.push(() => adapter.close());
+      const events = await drive(adapter, spec({ cwd: dir, env: { FAKE_MODE: c.fakeMode } }), () => true);
+      const rl = events.filter((e) => e.type === 'rate_limited');
+      assert.equal(rl.length, 1, `${c.fakeMode} 必须发出一次 rate_limited，实际：${JSON.stringify(events)}`);
+      assert.equal(rl[0]?.type === 'rate_limited' ? rl[0].retryAfterMs : null, c.expectedMs, c.fakeMode);
+      assert.equal(events.at(-1)?.type, 'failed', `${c.fakeMode} 应以 failed 结束事件流`);
+    }
+  });
+
+  it('账单/消费上限致命错误：绝不误判为 rate_limited，并在 failed 中明确标识 [billing_fatal]', async () => {
+    for (const fakeMode of ['billing_fatal_rpc', 'billing_fatal_text']) {
+      const dir = sandboxDir();
+      const adapter = new AgyAcpAdapter({ bin: fakeBin('fake-agy.ts') });
+      closers.push(() => adapter.close());
+      const events = await drive(adapter, spec({ cwd: dir, env: { FAKE_MODE: fakeMode } }), () => true);
+      assert.equal(events.some((e) => e.type === 'rate_limited'), false, `${fakeMode} 不得发出 rate_limited`);
+      const last = events.at(-1);
+      assert.equal(last?.type, 'failed', fakeMode);
+      assert.match(last?.type === 'failed' ? last.error : '', /\[billing_fatal\]/, fakeMode);
+    }
+  });
+
+  it('正常有 token 用量的回复提及 429 / rate_limit / billing 时不误判为限流或失败', async () => {
+    const dir = sandboxDir();
+    const adapter = new AgyAcpAdapter({ bin: fakeBin('fake-agy.ts') });
+    closers.push(() => adapter.close());
+    const events = await drive(adapter, spec({ cwd: dir, env: { FAKE_MODE: 'normal_mentions_429' } }), () => true);
+    assert.equal(events.some((e) => e.type === 'rate_limited'), false);
+    const last = events.at(-1);
+    assert.equal(last?.type, 'completed');
+    assert.equal(last?.type === 'completed' ? last.result?.summary : null, 'handled 429 and billing');
+  });
 });
 
 describe('CodexAdapter（假 app-server，按 Spike 实测协议回放）', () => {
@@ -399,6 +466,17 @@ describe('CodexAdapter（假 app-server，按 Spike 实测协议回放）', () =
     const last = events.at(-1);
     assert.equal(last?.type, 'failed');
     assert.match(last?.type === 'failed' ? last.error : '', /额度用完/);
+  });
+
+  it('消费上限错误（apiKeySpendLimitExceeded）→ 不发 rate_limited，标 [billing_fatal] 失败', async () => {
+    const dir = sandboxDir();
+    const adapter = new CodexAdapter({ bin: fakeBin('fake-codex.ts'), codexHome: codexHome() });
+    closers.push(() => adapter.close());
+    const events = await drive(adapter, spec({ cwd: dir, env: { FAKE_MODE: 'billing_fatal' } }), () => true);
+    assert.equal(events.some((e) => e.type === 'rate_limited'), false, '消费上限错误不得误判为可重试限流');
+    const last = events.at(-1);
+    assert.equal(last?.type, 'failed');
+    assert.match(last?.type === 'failed' ? last.error : '', /\[billing_fatal\]/);
   });
 
   it('probe：版本 + model/list 判定可用', async () => {

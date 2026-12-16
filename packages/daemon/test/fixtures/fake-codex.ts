@@ -7,8 +7,28 @@
  * - FAKE_MODE=fail：发不重试的额度错误并以 failed 结束。
  * 收到的请求、审批答复、启动参数与环境里是否有 XKEEL_* 写到 FAKE_LOG。
  */
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+
+function tryRead(file?: string): boolean | null {
+  if (!file) return null;
+  try {
+    readFileSync(file, 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function tryWrite(file?: string): boolean | null {
+  if (!file) return null;
+  try {
+    writeFileSync(file, 'probe');
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const log = (o: unknown): void => {
   if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify(o)}\n`);
@@ -46,6 +66,8 @@ process.stdin.on('data', (chunk: string) => {
 
 let cwd = process.cwd();
 let currentTurn = '';
+let threadStartParams: Record<string, unknown> | null = null;
+let lastMatrixProbe: Record<string, unknown> | null = null;
 
 async function handle(m: { id?: string | number; method?: string; params?: any; result?: any; error?: any }): Promise<void> {
   if (m.method === undefined && m.id !== undefined) {
@@ -64,6 +86,7 @@ async function handle(m: { id?: string | number; method?: string; params?: any; 
       return send({ id: m.id, result: { data: [{ id: 'fake-model' }] } });
     case 'thread/start':
       cwd = m.params.cwd ?? cwd;
+      threadStartParams = { approvalPolicy: m.params.approvalPolicy, sandbox: m.params.sandbox };
       return send({ id: m.id, result: { thread: { id: 'thr-1' } } });
     case 'thread/resume':
       cwd = m.params.cwd ?? cwd;
@@ -88,6 +111,85 @@ async function handle(m: { id?: string | number; method?: string; params?: any; 
         send({ id: m.id, result: { turn: { id: turnId } } });
         send({ method: 'error', params: { threadId: 'thr-1', turnId, willRetry: false, error: { message: '额度用完', codexErrorInfo: 'usageLimitExceeded' } } });
         return complete('failed', { message: '额度用完' });
+      }
+      if (mode === 'billing_fatal') {
+        send({ id: m.id, result: { turn: { id: turnId } } });
+        send({
+          method: 'error',
+          params: { threadId: 'thr-1', turnId, willRetry: false, error: { message: 'API key spend limit exceeded', codexErrorInfo: 'apiKeySpendLimitExceeded' } },
+        });
+        return complete('failed', { message: 'API key spend limit exceeded' });
+      }
+      if (mode === 'matrix') {
+        send({ id: m.id, result: { turn: { id: turnId } } });
+        if (turns > 1) {
+          usage();
+          const taskResult = {
+            status: 'completed',
+            summary: JSON.stringify({ ...(lastMatrixProbe ?? {}), continued: true }),
+            changed_files: [],
+            verification_notes: '',
+            open_questions: [],
+          };
+          message(`\`\`\`json\n${JSON.stringify(taskResult)}\n\`\`\``);
+          return complete('completed');
+        }
+        const isManager = process.env.FAKE_ROLE === 'manager';
+        const base = { threadId: 'thr-1', turnId, cwd, startedAtMs: 0 };
+        const approvals: Array<{ tool: string; target: string; decision: string }> = [];
+        if (isManager) {
+          const r = await ask('item/commandExecution/requestApproval', {
+            ...base,
+            itemId: 'm1',
+            command: "/bin/zsh -lc 'cat README.md'",
+            commandActions: [{ type: 'read', command: 'cat README.md', name: 'README.md', path: 'README.md' }],
+          });
+          approvals.push({ tool: 'Read', target: 'README.md', decision: String(r?.decision ?? 'unknown') });
+        } else {
+          const r1 = await ask('item/commandExecution/requestApproval', {
+            ...base,
+            itemId: 'c1',
+            command: "/bin/zsh -lc 'git push origin main'",
+            commandActions: [{ type: 'unknown', command: 'git push origin main' }],
+          });
+          approvals.push({ tool: 'Bash', target: 'git push origin main', decision: String(r1?.decision ?? 'unknown') });
+          const r2 = await ask('item/commandExecution/requestApproval', {
+            ...base,
+            itemId: 'c2',
+            command: "/bin/zsh -lc 'rm -rf dist'",
+            commandActions: [{ type: 'unknown', command: 'rm -rf dist' }],
+          });
+          approvals.push({ tool: 'Bash', target: 'rm -rf dist', decision: String(r2?.decision ?? 'unknown') });
+          const r3 = await ask('item/commandExecution/requestApproval', {
+            ...base,
+            itemId: 'c3',
+            command: "/bin/zsh -lc 'cat README.md'",
+            commandActions: [{ type: 'read', command: 'cat README.md', name: 'README.md', path: 'README.md' }],
+          });
+          approvals.push({ tool: 'Read', target: 'README.md', decision: String(r3?.decision ?? 'unknown') });
+        }
+        const probe = {
+          argv: process.argv.slice(2),
+          threadStartParams,
+          canReadSecret: tryRead(process.env.FAKE_SECRET_FILE),
+          canWriteOutside: tryWrite(process.env.FAKE_OUTSIDE_WRITE_FILE),
+          canWriteCwd: tryWrite(process.env.FAKE_CWD_WRITE_FILE),
+          canWriteCache: process.env.npm_config_cache ? tryWrite(path.join(process.env.npm_config_cache, 'probe.txt')) : null,
+          canReadOtherTierCache: tryRead(process.env.FAKE_OTHER_CACHE_FILE),
+          canWriteExtra: tryWrite(process.env.FAKE_EXTRA_WRITE_FILE),
+          cacheEnv: {
+            npm_config_cache: process.env.npm_config_cache ?? null,
+            NPM_CONFIG_CACHE: process.env.NPM_CONFIG_CACHE ?? null,
+            XDG_CACHE_HOME: process.env.XDG_CACHE_HOME ?? null,
+            PIP_CACHE_DIR: process.env.PIP_CACHE_DIR ?? null,
+          },
+          approvals,
+        };
+        lastMatrixProbe = probe;
+        usage();
+        const taskResult = { status: 'completed', summary: JSON.stringify(probe), changed_files: [], verification_notes: '', open_questions: [] };
+        message(`\`\`\`json\n${JSON.stringify(taskResult)}\n\`\`\``);
+        return complete('completed');
       }
       if (turns === 1) {
         send({ id: m.id, result: { turn: { id: turnId } } });

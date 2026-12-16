@@ -19,7 +19,7 @@ import type {
   TurnSpec,
 } from '@xkeel/core';
 
-import { wrapInSandbox } from './agent-sandbox.ts';
+import { isOsSandboxConfiguredAndAvailable, resolveTurnSandboxPlan, wrapInSandbox } from './agent-sandbox.ts';
 import { agentEnv, EventQueue, onLines, runQuick, spawnAgent, type AgentProcess } from './process.ts';
 import type { RawLog } from '../runtime/raw-log.ts';
 import { extractTaskResult } from './task-result.ts';
@@ -49,6 +49,176 @@ const ACCOUNT_ERROR = /verification required|not eligible|verify your account|si
 const UPSTREAM_ERROR = /^\s*⚠/;
 const CANCEL_GRACE_MS = 1000;
 
+/**
+ * 账单 / 消费上限类致命错误（AC-9.1 / AC-9.2）：
+ * 命中后绝不可判定为可自动重试的瞬时限流，必须直接失败并转人工处理。
+ */
+const BILLING_FATAL_RE =
+  /\b(?:billing(?:[ _-]?(?:error|limit|disabled|required|account|hard[ _-]?limit|quota))?|spend(?:ing)?[ _-]?limit|budget[ _-]?exceeded|insufficient[ _-]?(?:credits?|funds?|balance)|out[ _-]+of[ _-]+credits?|no[ _-]+credits?[ _-]+remaining|credits?[ _-]+exhausted|payment[ _-]?required|account[ _-]?(?:suspended|disabled|deactivated|banned|terminated)|subscription[ _-]?(?:expired|inactive|cancell?ed|required)|hard[ _-]?limit(?:[ _-]?reached)?|monthly[ _-]?limit|usage[ _-]?cap)\b|(?:http|status|code|error)\s*[:=]?\s*402\b|消费上限|余额不足|账单|欠费|账号已停用/i;
+
+/** 瞬时限流信号（仅在未命中账单致命错误时启用） */
+const RATE_LIMIT_RE =
+  /(?:^|[\s(:=\[/])429(?=$|[\s):,\]/])|\b(?:resource_exhausted|rate[ _-]?limit(?:ed|ing|s)?|too[ _-]?many[ _-]?requests|quota[ _-]?exceeded|exceeded\s+(?:your\s+)?(?:current\s+)?quota|retry[ _-]?after|throttl(?:ed|ing)|capacity[ _-]?exhausted)\b|请求过于频繁|频率超限|触发限流|限流/i;
+
+export type AgyErrorKind = 'billing_fatal' | 'rate_limited' | 'other';
+
+export interface AgyErrorClassification {
+  readonly kind: AgyErrorKind;
+  readonly retryAfterMs: number | null;
+  readonly summary: string;
+}
+
+/** 判定错误是否属于消费上限 / 账单类致命错误（绝不可自动重试） */
+export function isBillingFatalError(text: string, code?: number): boolean {
+  if (code === 402) return true;
+  return BILLING_FATAL_RE.test(text);
+}
+
+const DURATION_TOKEN_RE = /(\d+(?:\.\d+)?)\s*(ms|milliseconds?|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s|小时|分钟|分|秒)/gi;
+
+function parseDurationExpressionMs(expr: string): number | null {
+  let totalMs = 0;
+  let matched = false;
+  for (const m of expr.matchAll(DURATION_TOKEN_RE)) {
+    const val = Number(m[1]);
+    if (!Number.isFinite(val) || val < 0) continue;
+    const unit = (m[2] ?? '').toLowerCase();
+    matched = true;
+    if (unit === 'ms' || unit.startsWith('millisecond')) totalMs += val;
+    else if (unit === 'h' || unit.startsWith('hr') || unit.startsWith('hour') || unit === '小时') totalMs += val * 3_600_000;
+    else if (unit === 'm' || unit.startsWith('min') || unit === '分钟' || unit === '分') totalMs += val * 60_000;
+    else totalMs += val * 1_000;
+  }
+  return matched && totalMs > 0 ? Math.round(totalMs) : null;
+}
+
+function parseTimestampOrDuration(raw: unknown, nowMs: number, numericUnit: 'ms' | 's' | 'timestamp'): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (numericUnit === 'ms') return raw > 0 ? Math.round(raw) : null;
+    if (numericUnit === 's') return raw > 0 ? Math.round(raw * 1000) : null;
+    const tsMs = raw > 1e12 ? raw : raw * 1000;
+    const delta = tsMs - nowMs;
+    return delta > 0 ? Math.round(delta) : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      return parseTimestampOrDuration(Number(trimmed), nowMs, numericUnit);
+    }
+    const dur = parseDurationExpressionMs(trimmed);
+    if (dur !== null) return dur;
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed) && parsed > nowMs) return Math.round(parsed - nowMs);
+  }
+  return null;
+}
+
+function extractRetryAfterFromData(data: unknown, nowMs: number, depth = 0): number | null {
+  if (!data || typeof data !== 'object' || depth > 4) return null;
+  if (Array.isArray(data)) {
+    for (const item of data) {
+      const hit = extractRetryAfterFromData(item, nowMs, depth + 1);
+      if (hit !== null) return hit;
+    }
+    return null;
+  }
+  const obj = data as Record<string, unknown>;
+  for (const key of ['retryAfterMs', 'retry_after_ms']) {
+    const ms = parseTimestampOrDuration(obj[key], nowMs, 'ms');
+    if (ms !== null) return ms;
+  }
+  for (const key of ['retryAfterSec', 'retry_after_sec', 'retryAfterSeconds', 'retry_after_seconds', 'retryAfter', 'retry_after', 'retryDelay', 'retry_delay']) {
+    const ms = parseTimestampOrDuration(obj[key], nowMs, 's');
+    if (ms !== null) return ms;
+  }
+  for (const key of ['resetsAt', 'resetAt', 'resets_at', 'reset_at']) {
+    const ms = parseTimestampOrDuration(obj[key], nowMs, 'timestamp');
+    if (ms !== null) return ms;
+  }
+  for (const nested of [obj.error, obj.rate_limit_info, obj.rateLimitInfo, obj.details, obj.metadata, obj.data]) {
+    const hit = extractRetryAfterFromData(nested, nowMs, depth + 1);
+    if (hit !== null) return hit;
+  }
+  return null;
+}
+
+const CONTEXT_DURATION_RE =
+  /(?:retry[\s_-]*after|try\s+again\s+in|retry\s+in|wait(?:\s+for)?|reset[s]?\s+in|available\s+in|backoff\s*(?:of)?|请(?:在|于)?)\s*[:=]?\s*((?:\d+(?:\.\d+)?\s*(?:ms|milliseconds?|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s|小时|分钟|分|秒)\s*)+)/i;
+const RETRY_AFTER_HEADER_SEC_RE = /retry[\s_-]*after\s*[:=]\s*(\d+(?:\.\d+)?)(?=$|[\s,;)\r\n])/i;
+const RETRY_DELAY_FIELD_RE = /"?retry[_-]?delay"?\s*[:=]\s*"?(\d+(?:\.\d+)?\s*(?:ms|s|m|h))"?/i;
+const RETRY_DATE_RE =
+  /(?:retry[\s_-]*after|reset[s]?\s+at|available\s+at)\s*[:=]?\s*([A-Z][a-z]{2},\s+\d{1,2}\s+[A-Z][a-z]{2}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))/i;
+
+/** 从结构化错误数据或报错文本中解析重试等待时间（毫秒）；无法解析时返回 null */
+export function parseRetryAfterMs(text: string, data?: unknown, nowMs = Date.now()): number | null {
+  const fromData = extractRetryAfterFromData(data, nowMs);
+  if (fromData !== null) return fromData;
+  if (!text) return null;
+
+  const dateMatch = RETRY_DATE_RE.exec(text);
+  if (dateMatch?.[1]) {
+    const parsed = Date.parse(dateMatch[1]);
+    if (Number.isFinite(parsed) && parsed > nowMs) return Math.round(parsed - nowMs);
+  }
+  const ctxMatch = CONTEXT_DURATION_RE.exec(text);
+  if (ctxMatch?.[1]) {
+    const ms = parseDurationExpressionMs(ctxMatch[1]);
+    if (ms !== null) return ms;
+  }
+  const delayMatch = RETRY_DELAY_FIELD_RE.exec(text);
+  if (delayMatch?.[1]) {
+    const ms = parseDurationExpressionMs(delayMatch[1]);
+    if (ms !== null) return ms;
+  }
+  const secMatch = RETRY_AFTER_HEADER_SEC_RE.exec(text);
+  if (secMatch?.[1]) {
+    const sec = Number(secMatch[1]);
+    if (Number.isFinite(sec) && sec > 0) return Math.round(sec * 1000);
+  }
+  return null;
+}
+
+/**
+ * 统一对 agy 的 RPC 错误、通知、零用量上游报错或 stderr 做分类：
+ * 1. 先判定账单/消费上限致命错误（优先级最高，绝不误判为限流）；
+ * 2. 再判定瞬时限流并解析可选 retryAfterMs；
+ * 3. 其余按普通错误返回。
+ */
+export function classifyAgyError(
+  text: string,
+  opts: { readonly code?: number; readonly data?: unknown; readonly nowMs?: number } = {},
+): AgyErrorClassification {
+  const summary = text.trim().replace(/\s+/g, ' ').slice(0, 300);
+  const dataText = opts.data !== undefined ? (() => {
+    try {
+      return typeof opts.data === 'string' ? opts.data : JSON.stringify(opts.data);
+    } catch {
+      return '';
+    }
+  })() : '';
+  const combined = dataText ? `${text}\n${dataText}` : text;
+
+  if (isBillingFatalError(combined, opts.code)) {
+    return { kind: 'billing_fatal', retryAfterMs: null, summary };
+  }
+  if (opts.code === 429 || opts.code === 8 || RATE_LIMIT_RE.test(combined)) {
+    return { kind: 'rate_limited', retryAfterMs: parseRetryAfterMs(combined, opts.data, opts.nowMs), summary };
+  }
+  return { kind: 'other', retryAfterMs: null, summary };
+}
+
+class AcpRpcError extends Error {
+  readonly code: number;
+  readonly data: unknown;
+  constructor(code: number, message: string, data?: unknown) {
+    super(`ACP 错误 ${code}：${message}`);
+    this.name = 'AcpRpcError';
+    this.code = code;
+    this.data = data;
+  }
+}
+
 function continuationPrompt(reasons: readonly string[]): string {
   return `以下操作已被 XKeel 安全策略拒绝：\n${reasons.map((r) => `- ${r}`).join('\n')}\n不要重试或换方式绕过这些操作。请用允许的方式继续完成原来的任务。`;
 }
@@ -63,7 +233,7 @@ interface RpcMessage {
   method?: string;
   params?: Record<string, unknown>;
   result?: Record<string, unknown>;
-  error?: { code: number; message: string };
+  error?: { code: number; message: string; data?: unknown };
 }
 
 interface PermissionOption {
@@ -164,7 +334,7 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
   }
 
   private get capabilities(): AdapterCapabilities {
-    return { ...AGY_CAPABILITIES, sandbox: this.osSandbox !== null };
+    return { ...AGY_CAPABILITIES, sandbox: isOsSandboxConfiguredAndAvailable(this.osSandbox) };
   }
 
   private parseAgyModels(stdout: string): AdapterModelOption[] {
@@ -257,16 +427,27 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
   }
 
   async startTurn(spec: TurnSpec): Promise<TurnHandle> {
+    const sbxPlan = resolveTurnSandboxPlan({ tool: 'agy', spec, osSandbox: this.osSandbox, supportsMultiMode: true });
     const queue = new EventQueue<AgentEvent>();
     const mcpNames = (spec.mcpServers ?? []).map((s) => s.name);
-    const args = ['acp', '--stdio', '--app-data-dir', AGY_APP_DATA_DIR, ...(this.nativeSandbox && !this.osSandbox ? ['--sandbox'] : [])];
-    const sbx = this.osSandbox
-      ? wrapInSandbox(this.bin, args, { tool: 'agy', cwd: spec.cwd, readOnly: spec.mode === 'manager', protectDirs: this.osSandbox.protectDirs })
-      : null;
+    // 外层 Seatbelt 开或 unsandboxed 档均不传 --sandbox（防嵌套 / 释放沙箱），但全档保留 session/request_permission
+    const useNativeSandbox = this.nativeSandbox && !sbxPlan.useOsSandbox && sbxPlan.effectiveMode !== 'unsandboxed';
+    const args = ['acp', '--stdio', '--app-data-dir', AGY_APP_DATA_DIR, ...(useNativeSandbox ? ['--sandbox'] : [])];
+    const sbx =
+      sbxPlan.useOsSandbox && sbxPlan.sandboxConfig
+        ? wrapInSandbox(this.bin, args, {
+            tool: 'agy',
+            cwd: spec.cwd,
+            readOnly: sbxPlan.readOnly,
+            protectDirs: sbxPlan.sandboxConfig.protectDirs,
+            ...(sbxPlan.projectCacheDir ? { projectCacheDir: sbxPlan.projectCacheDir } : {}),
+            ...(sbxPlan.extraReadPaths ? { extraReadPaths: sbxPlan.extraReadPaths } : {}),
+            ...(sbxPlan.extraWritePaths ? { extraWritePaths: sbxPlan.extraWritePaths } : {}),
+          })
+        : null;
     const raw = this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null;
-    const proc = sbx
-      ? spawnAgent(sbx.bin, sbx.args, { cwd: spec.cwd, env: agentEnv({ ...spec.env, TMPDIR: sbx.tmpDir }), raw })
-      : spawnAgent(this.bin, args, { cwd: spec.cwd, env: agentEnv(spec.env), raw });
+    const env = agentEnv({ ...spec.env, ...sbxPlan.cacheEnv, ...(sbx ? { TMPDIR: sbx.tmpDir } : {}) });
+    const proc = sbx ? spawnAgent(sbx.bin, sbx.args, { cwd: spec.cwd, env, raw }) : spawnAgent(this.bin, args, { cwd: spec.cwd, env, raw });
     const pending = new Map<number, { resolve: (r: Record<string, unknown>) => void; reject: (e: Error) => void }>();
     let nextId = 0;
 
@@ -288,13 +469,50 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
     };
     this.turns.set(spec.turnId, turn);
 
+    const finish = (ev: AgentEvent): void => {
+      if (queue.isClosed) return;
+      queue.push(ev);
+      queue.close();
+    };
+
+    let rateLimitEmitted = false;
+    let notifiedRateLimitSummary: string | null = null;
+    let notifiedBillingSummary: string | null = null;
+    const emitRateLimited = (retryAfterMs: number | null, summary?: string): void => {
+      if (summary) notifiedRateLimitSummary = summary;
+      if (rateLimitEmitted || queue.isClosed || turn.cancelled) return;
+      rateLimitEmitted = true;
+      queue.push({ type: 'rate_limited', retryAfterMs });
+    };
+
+    const inspectPayloadForError = (payload: Record<string, unknown>): void => {
+      const errObj = (payload.error && typeof payload.error === 'object' ? (payload.error as Record<string, unknown>) : null);
+      const code = typeof errObj?.code === 'number' ? errObj.code : typeof payload.code === 'number' ? payload.code : undefined;
+      const msgText = [
+        typeof errObj?.message === 'string' ? errObj.message : '',
+        typeof payload.message === 'string' ? payload.message : '',
+        typeof payload.reason === 'string' ? payload.reason : '',
+        typeof payload.status === 'string' ? payload.status : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const cls = classifyAgyError(msgText || JSON.stringify(payload), { ...(code !== undefined ? { code } : {}), data: payload });
+      if (cls.kind === 'billing_fatal') {
+        notifiedBillingSummary = cls.summary;
+      } else if (cls.kind === 'rate_limited') {
+        emitRateLimited(cls.retryAfterMs, cls.summary);
+      }
+    };
+
     const call = (method: string, params: Record<string, unknown>, timeoutMs: number | null): Promise<Record<string, unknown>> =>
       new Promise((resolve, reject) => {
         const id = ++nextId;
-        const timer = timeoutMs ? setTimeout(() => {
-          pending.delete(id);
-          reject(new Error(`ACP 请求 ${method} 超时`));
-        }, timeoutMs) : null;
+        const timer = timeoutMs
+          ? setTimeout(() => {
+              pending.delete(id);
+              reject(new Error(`ACP 请求 ${method} 超时`));
+            }, timeoutMs)
+          : null;
         pending.set(id, {
           resolve: (r) => {
             if (timer) clearTimeout(timer);
@@ -309,6 +527,7 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
       });
 
     let finalText = '';
+    let promptText = '';
     onLines(proc.child.stdout, (line) => {
       this.debugRaw?.('in', line);
       let msg: RpcMessage;
@@ -321,14 +540,20 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
         const p = pending.get(Number(msg.id));
         if (!p) return;
         pending.delete(Number(msg.id));
-        if (msg.error) p.reject(new Error(`ACP 错误 ${msg.error.code}：${msg.error.message}`));
+        if (msg.error) p.reject(new AcpRpcError(msg.error.code, msg.error.message, msg.error.data));
         else p.resolve(msg.result ?? {});
         return;
       }
       if (msg.method === 'session/update') {
         const update = (msg.params?.update ?? {}) as Record<string, unknown>;
+        if (update.sessionUpdate === 'error' || update.sessionUpdate === 'rate_limit' || update.error !== undefined) {
+          inspectPayloadForError(update);
+        }
         const ev = translateUpdate(update, mcpNames);
-        if (ev?.type === 'text_delta') finalText += ev.text;
+        if (ev?.type === 'text_delta') {
+          finalText += ev.text;
+          promptText += ev.text;
+        }
         if (ev) queue.push(ev);
         return;
       }
@@ -350,27 +575,47 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
         queue.push({ type: 'approval_required', request: { approvalId, toolName, input } });
         return;
       }
+      if (msg.id === undefined && msg.method !== undefined) {
+        // 独立通知（如 error / session/error / rate_limit / session/rate_limit）
+        if (/error|rate_?limit|quota/i.test(msg.method) && msg.params) {
+          inspectPayloadForError(msg.params);
+        }
+        return;
+      }
       if (msg.id !== undefined && msg.method !== undefined) {
         // 不支持的客户端能力（fs / terminal 等）：明确拒绝，避免 Agent 一直等待
         turn.send({ id: msg.id, error: { code: -32601, message: `XKeel 不支持 ${msg.method}` } });
       }
     });
 
-    const finish = (ev: AgentEvent): void => {
-      if (queue.isClosed) return;
-      queue.push(ev);
-      queue.close();
-    };
-
     void proc.exited.then(({ code, signal }) => {
       for (const p of pending.values()) p.reject(new Error('agy 进程已退出'));
       pending.clear();
       for (const reply of turn.approvals.values()) reply({ behavior: 'deny', message: '轮次已结束' });
       turn.approvals.clear();
-      finish({
-        type: 'failed',
-        error: turn.cancelled ? '轮次已取消' : `agy 进程退出（code=${code ?? 'null'}，signal=${signal ?? 'null'}）：${proc.stderrTail().slice(-500)}`,
-      });
+      if (!queue.isClosed) {
+        if (turn.cancelled) {
+          finish({ type: 'failed', error: '轮次已取消' });
+        } else if (notifiedBillingSummary) {
+          finish({ type: 'failed', error: `[billing_fatal] agy 账单/消费上限致命错误（不可自动重试）：${notifiedBillingSummary}` });
+        } else {
+          const stderr = proc.stderrTail();
+          const cls = classifyAgyError(stderr);
+          if (cls.kind === 'billing_fatal') {
+            finish({ type: 'failed', error: `[billing_fatal] agy 账单/消费上限致命错误（不可自动重试）：${cls.summary}` });
+          } else if (cls.kind === 'rate_limited') {
+            emitRateLimited(cls.retryAfterMs, cls.summary);
+            finish({ type: 'failed', error: `agy 触发限流（code=${code ?? 'null'}）：${cls.summary}` });
+          } else if (rateLimitEmitted) {
+            finish({ type: 'failed', error: `agy 触发限流：${notifiedRateLimitSummary ?? stderr.slice(-500)}` });
+          } else {
+            finish({
+              type: 'failed',
+              error: `agy 进程退出（code=${code ?? 'null'}，signal=${signal ?? 'null'}）：${stderr.slice(-500)}`,
+            });
+          }
+        }
+      }
       this.turns.delete(spec.turnId);
       sbx?.dispose();
     });
@@ -397,8 +642,11 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
       queue.push({ type: 'session_started', sessionId });
       if (spec.model) await call('session/set_model', { sessionId, modelId: spec.model }, t);
       let lastTokens = 0;
+      let lastPromptResult: Record<string, unknown> = {};
       const prompt = async (text: string): Promise<string> => {
+        promptText = '';
         const r = await call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] }, null);
+        lastPromptResult = r;
         const u = (r.usage ?? {}) as Record<string, unknown>;
         const num = (v: unknown): number => (typeof v === 'number' ? v : 0);
         const usage = {
@@ -410,7 +658,37 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
         queue.push(usage);
         return String(r.stopReason ?? '');
       };
+      const checkPromptFatalOrRateLimit = (stopReason: string): boolean => {
+        if (notifiedBillingSummary) {
+          finish({ type: 'failed', error: `[billing_fatal] agy 账单/消费上限致命错误（不可自动重试）：${notifiedBillingSummary}` });
+          return true;
+        }
+        // 零用量、异常 stopReason 或响应自带 error 字段时，优先识别账单致命错误与瞬时限流（绝不在正常有 token 用量回复中误判）
+        const hasResultError = lastPromptResult.error !== undefined;
+        if (lastTokens === 0 || stopReason !== 'end_turn' || hasResultError || rateLimitEmitted) {
+          const candidateText = [
+            promptText,
+            stopReason !== 'end_turn' ? stopReason : '',
+            hasResultError ? JSON.stringify(lastPromptResult.error) : '',
+            proc.stderrTail(),
+          ]
+            .filter(Boolean)
+            .join('\n');
+          const cls = classifyAgyError(candidateText, { data: hasResultError ? lastPromptResult.error : lastPromptResult });
+          if (cls.kind === 'billing_fatal') {
+            finish({ type: 'failed', error: `[billing_fatal] agy 账单/消费上限致命错误（不可自动重试）：${cls.summary}` });
+            return true;
+          }
+          if (cls.kind === 'rate_limited' || rateLimitEmitted) {
+            emitRateLimited(cls.retryAfterMs, cls.summary);
+            finish({ type: 'failed', error: `agy 触发限流：${notifiedRateLimitSummary ?? cls.summary}` });
+            return true;
+          }
+        }
+        return false;
+      };
       let stop = await prompt(spec.prompt);
+      if (checkPromptFatalOrRateLimit(stop)) return;
       // 账号不可用 / 上游拒绝请求时 agy 照样 end_turn：按失败上报（计入熔断），不续跑、不追问，不当成员工交卷
       if (stop === 'end_turn' && lastTokens === 0 && (ACCOUNT_ERROR.test(finalText) || UPSTREAM_ERROR.test(finalText))) {
         const text = finalText.trim().slice(0, 300);
@@ -424,12 +702,14 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
       for (let n = 0; n < MAX_CONTINUATIONS && stop === 'end_turn' && turn.denials.length && !turn.cancelled; n++) {
         const reasons = turn.denials.splice(0);
         stop = await prompt(continuationPrompt(reasons));
+        if (checkPromptFatalOrRateLimit(stop)) return;
       }
       let result = spec.mode === 'employee' && stop === 'end_turn' ? extractTaskResult(finalText) : null;
       // 实测：工具调用被拒绝后 agy 可能直接结束本轮、不交 TaskResult —— 追问一次（仅一次，防止循环）
       if (spec.mode === 'employee' && stop === 'end_turn' && !result && !turn.cancelled) {
         finalText = '';
         stop = await prompt(RESULT_FOLLOW_UP);
+        if (checkPromptFatalOrRateLimit(stop)) return;
         result = stop === 'end_turn' ? extractTaskResult(finalText) : null;
       }
       if (stop === 'end_turn') {
@@ -440,7 +720,29 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
     };
 
     turn.runDone = run()
-      .catch((e: unknown) => finish({ type: 'failed', error: turn.cancelled ? '轮次已取消' : String(e instanceof Error ? e.message : e) }))
+      .catch((e: unknown) => {
+        if (turn.cancelled) {
+          finish({ type: 'failed', error: '轮次已取消' });
+          return;
+        }
+        if (notifiedBillingSummary) {
+          finish({ type: 'failed', error: `[billing_fatal] agy 账单/消费上限致命错误（不可自动重试）：${notifiedBillingSummary}` });
+          return;
+        }
+        const errMsg = e instanceof Error ? e.message : String(e);
+        const code = e instanceof AcpRpcError ? e.code : undefined;
+        const data = e instanceof AcpRpcError ? e.data : undefined;
+        const combined = [errMsg, proc.stderrTail()].filter(Boolean).join('\n');
+        const cls = classifyAgyError(combined, { ...(code !== undefined ? { code } : {}), data });
+        if (cls.kind === 'billing_fatal') {
+          finish({ type: 'failed', error: `[billing_fatal] agy 账单/消费上限致命错误（不可自动重试）：${cls.summary}` });
+        } else if (cls.kind === 'rate_limited' || rateLimitEmitted) {
+          emitRateLimited(cls.retryAfterMs, cls.summary);
+          finish({ type: 'failed', error: `agy 触发限流：${notifiedRateLimitSummary ?? cls.summary}` });
+        } else {
+          finish({ type: 'failed', error: errMsg });
+        }
+      })
       .finally(() => void proc.kill());
 
     return { turnId: spec.turnId, events: queue };
