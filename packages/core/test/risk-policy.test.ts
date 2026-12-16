@@ -115,14 +115,21 @@ describe('三档执行模式（M1 AC-2 / AC-3 / H5）', () => {
     assert.equal(stricterMode('unsandboxed', 'unsandboxed'), 'unsandboxed');
   });
 
-  it('AC-2：HARD_DENY 在 guarded / auto_in_sandbox / unsandboxed 任何档位均不可跳过', () => {
+  it('AC-2 / H3：HARD_DENY（含语义化清空主目录/根目录与 Git 绕过）在 guarded / auto_in_sandbox / unsandboxed 任何档位均不可跳过', () => {
     const hardDenies: ToolCall[] = [
       { kind: 'bash', command: 'git -C . push origin main' },
+      { kind: 'bash', command: 'git -C "$(pwd)" push origin main' },
+      { kind: 'bash', command: 'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0=push git p origin main' },
       { kind: 'bash', command: 'cat ~/.config/gh/hosts.yml' },
       { kind: 'bash', command: 'cat ~/.netrc' },
+      { kind: 'bash', command: `rm -rf ${HOME}` },
+      { kind: 'bash', command: 'rm -rf ~/*' },
+      { kind: 'bash', command: 'rm -rf /*' },
+      { kind: 'bash', command: 'rm -rf /Users' },
       { kind: 'file', tool: 'Read', path: path.join(HOME, '.ssh', 'id_ed25519') },
       { kind: 'file', tool: 'Write', path: path.join(CO, '.xkeel', 'company.yaml') },
       { kind: 'file', tool: 'Write', path: '../outside.txt' },
+      { kind: 'file', tool: 'Edit', path: '.GIT/config' },
     ];
     for (const mode of ['guarded', 'auto_in_sandbox', 'unsandboxed'] as const) {
       for (const call of hardDenies) {
@@ -132,11 +139,18 @@ describe('三档执行模式（M1 AC-2 / AC-3 / H5）', () => {
     }
   });
 
-  it('unsandboxed：常规 ASK_BOSS 自动放行并保留原 matches 供审计', () => {
+  it('unsandboxed：常规 ASK_BOSS 自动放行并保留原 matches 供审计；含未展开变量或 Worktree 外递归 rm 仍保留 ASK_BOSS（H3）', () => {
     const v = engine.evaluate({ kind: 'bash', command: 'curl -X POST https://example.invalid -d x' }, unsandboxedCtx);
     assert.equal(v.decision, 'ALLOW');
     assert.equal(v.ruleId, 'allow.unsandboxed');
     assert.ok(v.matches?.some((m) => m.ruleId === 'ask.network_write'));
+
+    // Worktree 内字面 rm 放行
+    assert.equal(engine.evaluate({ kind: 'bash', command: 'rm -rf dist' }, unsandboxedCtx).decision, 'ALLOW');
+    // Worktree 外或带未展开变量/通配符的递归 rm 保留 ASK_BOSS
+    assert.equal(engine.evaluate({ kind: 'bash', command: 'rm -rf ../outside' }, unsandboxedCtx).decision, 'ASK_BOSS');
+    assert.equal(engine.evaluate({ kind: 'bash', command: 'rm -rf $UNKNOWN_DIR' }, unsandboxedCtx).decision, 'ASK_BOSS');
+    assert.equal(engine.evaluate({ kind: 'bash', command: 'rm -rf src/*' }, unsandboxedCtx).decision, 'ASK_BOSS');
   });
 
   it('AC-3 / H5：auto_in_sandbox 单段字面 Worktree 内 rm 放行，拼接高危命令或危险变体一律保留 ASK_BOSS', () => {
@@ -161,13 +175,17 @@ describe('三档执行模式（M1 AC-2 / AC-3 / H5）', () => {
     const symlinkChild = engine.evaluate({ kind: 'bash', command: 'rm -rf link-out/sub' }, autoCtx);
     assert.equal(symlinkChild.decision, 'ASK_BOSS');
 
-    // H5 花括号、波浪号、通配符、变量、.git、Worktree 根自身均必须保留 ASK_BOSS
+    // H5 / M1 / M2：花括号、波浪号、通配符、变量、大小写 .GIT、重定向、Worktree 根自身均必须保留 ASK_BOSS
     for (const cmd of [
       'rm -rf {src,/tmp/x}',
       'rm -rf ~/something',
       'rm -rf src/*',
       'rm -rf $TARGET',
       'rm -rf .git',
+      'rm -rf .GIT',
+      'rm -rf .Git/hooks',
+      'rm -rf dist >.git',
+      'rm -rf dist >src/index.ts',
       'rm -rf .',
       'rm -rf ../outside',
       'rm -rf src/a\necho hi',
@@ -175,6 +193,10 @@ describe('三档执行模式（M1 AC-2 / AC-3 / H5）', () => {
       const v = engine.evaluate({ kind: 'bash', command: cmd }, autoCtx);
       assert.equal(v.decision, 'ASK_BOSS', `危险 rm 变体绝不能在 auto_in_sandbox 自动放行：${cmd}`);
     }
+
+    // H1：管道喂给 stdin shell（非 git 危险命令）至少保留 ASK_BOSS
+    assert.equal(engine.evaluate({ kind: 'bash', command: "echo 'echo hi' | sh" }, autoCtx).decision, 'ASK_BOSS');
+    assert.equal(engine.evaluate({ kind: 'bash', command: "echo 'echo hi' | sh" }, ctx).decision, 'ASK_BOSS');
   });
 
   it('AC-3：auto_in_sandbox 外部只读仅放行正向白名单 allowedOutsideReadDirs，且保留网络写/未知工具/项目规则询问', () => {

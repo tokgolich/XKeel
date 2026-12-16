@@ -122,12 +122,22 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, runTmpDir: string): 
   const deniedWrite = [...deniedRead, ...(policy.deniedWritePaths ?? []).map(real)];
   const isolatedRW = (policy.isolatedReadWriteDirs ?? []).map(real);
   const credDenied = PROTECTED_HOME_DIRS.filter((d) => d !== '.xkeel').map((d) => real(path.join(policy.homeDir, d)));
+  const runtimeDeniedRoots = [real(path.join(policy.homeDir, '.xkeel')), ...(policy.extraDeniedReadDirs ?? []).map(real)];
   for (const iso of isolatedRW) {
     if (credDenied.some((c) => isSameOrInside(iso, c) || isSameOrInside(c, iso))) {
       throw new Error(`isolatedReadWriteDirs 不得涉及受保护凭据目录：${iso}`);
     }
     if (deniedWrite.some((d) => isSameOrInside(d, iso))) {
       throw new Error(`isolatedReadWriteDirs 不得包含禁读/禁写根目录或禁写路径：${iso}`);
+    }
+    // L1 形态校验：若位于运行态禁读目录下（如 ~/.xkeel 或自定义 dataDir），不得传集合父目录或他人 worktrees 子树
+    for (const rt of runtimeDeniedRoots) {
+      if (isSameOrInside(iso, rt)) {
+        const relParts = path.relative(rt, iso).split(path.sep).filter(Boolean);
+        if (relParts.length < 3 || relParts[0] !== 'project-caches') {
+          throw new Error(`isolatedReadWriteDirs 位于运行态目录内时仅允许 <dataDir>/project-caches/<projectId>/<tier> 叶子路径：${iso}`);
+        }
+      }
     }
   }
 
@@ -170,13 +180,17 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, runTmpDir: string): 
 
   if (policy.hardenProcessAndMach !== false) {
     // 2026-12-16 H4 实测加固：
-    // 1. 禁跨进程信号仅放行 self 与直接 children（防沙箱内 kill -USR1 唤醒外部 Node 9229 调试口）；
-    // 2. 禁 LaunchServices / launchd user domain / AppleEvents Mach 查找并禁 exec launchctl/open/osascript（防拷贝二进制与系统服务逃逸）；
+    // 1. 禁跨进程信号仅放行 self 与直接 children（防沙箱内 kill -USR1 唤醒外部 Node 9229 调试口；
+    //    实测不放开 target pgrp，避免非 detached 启动时误放行向父进程 Daemon 发信号）；
+    // 2. 禁 LaunchServices / lsd.* / coreservices.* / launchd.domain.user / AppleEvents Mach 查找，
+    //    叠加原生 (deny lsopen) 与 (deny appleevent-send)，并禁 exec launchctl/open/osascript（防拷贝重签二进制逃逸）；
     lines.push(
       '(deny signal)',
       '(allow signal (target self))',
       '(allow signal (target children))',
-      '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.lsd.modifydb") (global-name "com.apple.xpc.launchd.domain.user") (global-name "com.apple.coreservices.appleevents") (global-name-prefix "com.apple.coreservices.launchservices"))',
+      '(deny lsopen)',
+      '(deny appleevent-send)',
+      '(deny mach-lookup (global-name-prefix "com.apple.lsd.") (global-name-prefix "com.apple.coreservices.") (global-name "com.apple.xpc.launchd.domain.user") (global-name "com.apple.appleevents"))',
       '(deny process-exec (literal "/bin/launchctl") (literal "/usr/bin/open") (literal "/usr/bin/osascript"))',
     );
     // 3. network=all 时默认全拒任意 Unix Socket 出站连接（阻断 docker.sock、$SSH_AUTH_SOCK、GPG/1Password agent、全部 cli.sock），仅放行最小白名单
@@ -184,7 +198,7 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, runTmpDir: string): 
       const allowedSocks = [...new Set([...DEFAULT_ALLOWED_UNIX_SOCKETS, ...(policy.allowedUnixSocketPaths ?? [])])].map(real);
       lines.push('(deny network-outbound (remote unix-socket))');
       if (allowedSocks.length) {
-        lines.push(`(allow network-outbound (remote unix-socket ${allowedSocks.map((s) => `(literal ${sbplString(s)})`).join(' ')}))`);
+        lines.push(`(allow network-outbound (remote unix-socket ${allowedSocks.map((s) => `(path-literal ${sbplString(s)})`).join(' ')}))`);
       }
     }
   }

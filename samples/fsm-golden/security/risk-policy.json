@@ -594,6 +594,359 @@
       },
       "decision": "HARD_DENY",
       "rule": "deny.protected_home_dir"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git -C \"$(pwd)\" push origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git -C `pwd` push origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "echo \"$(git push)\""
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "echo \"$(git reset --hard)\""
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_reset_hard"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "cat <(git push origin main)"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "if git push origin main; then :; fi"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "while git push; do break; done"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "f(){ git push origin main; }; f"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "exec git push origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "eval 'git push origin main'"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "timeout 60 git push origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "echo 'git push origin main' | sh"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "sh <<< 'git push origin main'"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git $'push' origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0=push git p origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_config_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "GIT_CONFIG_PARAMETERS=\"'alias.p'='push'\" git p origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_config_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "GIT_CONFIG_GLOBAL=evil.gitconfig git p origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_config_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "HOME=. git p origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_config_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "XDG_CONFIG_HOME=. git p origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_config_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0=push; git p"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_config_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "rm -rf {HOME}"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.rm_root_or_home"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "rm -rf ~/*"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.rm_root_or_home"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "rm -rf \"$HOME\"/*"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.rm_root_or_home"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "rm -rf ~/."
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.rm_root_or_home"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "rm -rf $HOME/.."
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.rm_root_or_home"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "rm -rf /*"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.rm_root_or_home"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "rm -rf //"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.rm_root_or_home"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "rm -rf /."
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.rm_root_or_home"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "rm -rf /Users"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.rm_root_or_home"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "rm -rf --no-preserve-root /tmp/x"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.rm_root_or_home"
+    },
+    {
+      "call": {
+        "kind": "file",
+        "tool": "Edit",
+        "path": ".GIT/config"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_internals"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git -c core.editor='git push origin main #' commit"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_config_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git -c diff.external='sh -c evil' diff"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_config_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git --attr-source HEAD push origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git fetch . +HEAD:refs/heads/main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_ref_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git checkout -B main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_ref_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git switch -C main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_ref_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git tag -f v1.0"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_ref_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git replace HEAD~1 HEAD"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_ref_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git reflog expire --expire=now --all"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_ref_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git -c color.ui=false status"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git commit -m \"push fix\""
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git commit -m push"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git fetch origin"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
     }
   ]
 }

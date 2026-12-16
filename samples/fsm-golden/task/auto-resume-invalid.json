@@ -1,0 +1,108 @@
+{
+  "name": "AUTO_RESUME 负向锁定：APPROVAL_PENDING / NEEDS_INPUT / BLOCKED / MERGE_CONFLICT / STALE / CANCELLED / PENDING / QUEUED / RUNNING 一律非法",
+  "initial": {
+    "state": "PENDING",
+    "ctx": {
+      "reviewer": "manager",
+      "reworkCount": 0
+    }
+  },
+  "steps": [
+    {
+      "event": { "type": "AUTO_RESUME" },
+      "error": true
+    },
+    {
+      "event": { "type": "DEPS_MERGED" },
+      "state": "QUEUED"
+    },
+    {
+      "event": { "type": "AUTO_RESUME" },
+      "error": true
+    },
+    {
+      "event": { "type": "SLOT_ACQUIRED" },
+      "state": "RUNNING"
+    },
+    {
+      "event": { "type": "AUTO_RESUME" },
+      "error": true
+    },
+    {
+      "event": { "type": "RISK_ASK_BOSS" },
+      "state": "APPROVAL_PENDING"
+    },
+    {
+      "event": { "type": "AUTO_RESUME" },
+      "error": true
+    },
+    {
+      "event": { "type": "APPROVAL_ALLOWED" },
+      "state": "RUNNING"
+    },
+    {
+      "event": { "type": "RESULT_NEEDS_INPUT" },
+      "state": "NEEDS_INPUT"
+    },
+    {
+      "event": { "type": "AUTO_RESUME" },
+      "error": true
+    },
+    {
+      "event": { "type": "BOSS_ANSWERED" },
+      "state": "QUEUED"
+    },
+    {
+      "event": { "type": "SLOT_ACQUIRED" },
+      "state": "RUNNING"
+    },
+    {
+      "event": { "type": "RESULT_BLOCKED" },
+      "state": "BLOCKED"
+    },
+    {
+      "event": { "type": "AUTO_RESUME" },
+      "error": true
+    },
+    {
+      "event": { "type": "RETRY" },
+      "state": "QUEUED"
+    },
+    {
+      "event": { "type": "SLOT_ACQUIRED" },
+      "state": "RUNNING"
+    },
+    {
+      "event": { "type": "RESULT_COMPLETED" },
+      "state": "VERIFYING"
+    },
+    {
+      "event": { "type": "VERIFY_PASSED" },
+      "state": "REVIEWING"
+    },
+    {
+      "event": { "type": "REVIEW_APPROVED_CONFLICT" },
+      "state": "MERGE_CONFLICT"
+    },
+    {
+      "event": { "type": "AUTO_RESUME" },
+      "error": true
+    },
+    {
+      "event": { "type": "UPSTREAM_REWORKED" },
+      "state": "STALE"
+    },
+    {
+      "event": { "type": "AUTO_RESUME" },
+      "error": true
+    },
+    {
+      "event": { "type": "SKIP" },
+      "state": "CANCELLED"
+    },
+    {
+      "event": { "type": "AUTO_RESUME" },
+      "error": true
+    }
+  ]
+}

@@ -143,6 +143,11 @@ function verdictFromMatches(matches: readonly RiskMatch[], fallback: RiskMatch):
   };
 }
 
+function isGitInternalsRel(rel: string): boolean {
+  const lower = rel.replaceAll('\\', '/').toLowerCase();
+  return lower === '.git' || lower.startsWith('.git/');
+}
+
 function evaluateFileMatches(call: Extract<ToolCall, { kind: 'file' }>, ctx: RiskContext): RiskMatch[] {
   const worktree = normalizePath(ctx.worktreeRoot, '/');
   const home = normalizePath(ctx.homeDir, '/');
@@ -167,7 +172,7 @@ function evaluateFileMatches(call: Extract<ToolCall, { kind: 'file' }>, ctx: Ris
 
   if (inWorktree) {
     const rel = path.relative(worktree, target);
-    if (isWrite && (rel === '.git' || rel.startsWith(`.git${path.sep}`))) {
+    if (isWrite && isGitInternalsRel(rel)) {
       return [makeMatch('HARD_DENY', 'deny.git_internals', '修改 .git 内部文件（config / hooks）')];
     }
     if (SENSITIVE_FILE_RE.test(rel) && !(ctx.auditedSensitiveFiles ?? []).includes(rel)) {
@@ -182,7 +187,81 @@ function evaluateFileMatches(call: Extract<ToolCall, { kind: 'file' }>, ctx: Ris
   return [makeMatch('ASK_BOSS', 'ask.read_outside_worktree', `读取 Worktree 之外的路径 ${target}`)];
 }
 
-/** 引号感知分词器（支持单引号、双引号与反斜杠转义） */
+/** 解析 ANSI-C 引号 `$'...'` 内的常见转义，返回解出的文本与闭合单引号下标 */
+function decodeAnsiCQuote(input: string, startQuoteIdx: number): { text: string; endIdx: number } {
+  let out = '';
+  for (let i = startQuoteIdx + 1; i < input.length; i++) {
+    const ch = input[i]!;
+    if (ch === "'") return { text: out, endIdx: i };
+    if (ch === '\\' && i + 1 < input.length) {
+      const n = input[++i]!;
+      switch (n) {
+        case 'n':
+          out += '\n';
+          break;
+        case 'r':
+          out += '\r';
+          break;
+        case 't':
+          out += '\t';
+          break;
+        case 'a':
+          out += '\x07';
+          break;
+        case 'b':
+          out += '\b';
+          break;
+        case 'f':
+          out += '\f';
+          break;
+        case 'v':
+          out += '\v';
+          break;
+        case '\\':
+        case "'":
+        case '"':
+          out += n;
+          break;
+        case 'x': {
+          const hex = input.slice(i + 1, i + 3);
+          if (/^[0-9a-fA-F]{1,2}/.test(hex)) {
+            const m = /^[0-9a-fA-F]{1,2}/.exec(hex)![0];
+            out += String.fromCharCode(parseInt(m, 16));
+            i += m.length;
+          } else {
+            out += 'x';
+          }
+          break;
+        }
+        case 'u': {
+          const m = /^[0-9a-fA-F]{1,4}/.exec(input.slice(i + 1, i + 5));
+          if (m) {
+            out += String.fromCharCode(parseInt(m[0], 16));
+            i += m[0].length;
+          } else {
+            out += 'u';
+          }
+          break;
+        }
+        default: {
+          if (/^[0-7]/.test(n)) {
+            const m = /^[0-7]{1,3}/.exec(input.slice(i, i + 3))![0];
+            out += String.fromCharCode(parseInt(m, 8));
+            i += m.length - 1;
+          } else {
+            out += n;
+          }
+          break;
+        }
+      }
+      continue;
+    }
+    out += ch;
+  }
+  return { text: out, endIdx: input.length - 1 };
+}
+
+/** 引号感知分词器（支持单引号、双引号、ANSI-C `$'...'` 与反斜杠转义） */
 function tokenizeShell(segment: string): string[] {
   const out: string[] = [];
   let cur = '';
@@ -203,6 +282,13 @@ function tokenizeShell(segment: string): string[] {
       } else {
         cur += ch;
       }
+      continue;
+    }
+    if (ch === '$' && segment[i + 1] === "'") {
+      const decoded = decodeAnsiCQuote(segment, i + 1);
+      cur += decoded.text;
+      i = decoded.endIdx;
+      hasToken = true;
       continue;
     }
     if (ch === '\\' && i + 1 < segment.length) {
@@ -226,27 +312,208 @@ function tokenizeShell(segment: string): string[] {
   return out;
 }
 
-/**
- * 引号感知切分 shell 控制符段：覆盖 `&&`、`||`、`;`、`|`、`\n`、`\r`、`$()`、`` ` ``、以及单 `&`
- * （排除 `>&`、`<&`、`&>` 重定向）；同时递归解包 `bash/sh/zsh -c <payload>`。
- */
-function splitSegments(command: string, depth = 0): string[] {
-  const raw: string[] = [];
-  let cur = '';
+/** 扫描 `$(...)` / `<(...)` / `>(...)` 的配对右括号（尊重嵌套引号与括号） */
+function findMatchingParen(input: string, openIdx: number): number {
+  let depth = 1;
   let quote: "'" | '"' | null = null;
-  const flush = (): void => {
-    let s = cur.trim();
-    cur = '';
-    while (s.startsWith('(') || s.startsWith('{')) s = s.slice(1).trim();
-    while (s.endsWith(')') || s.endsWith('}')) s = s.slice(0, -1).trim();
-    s = s.replace(/^(?:then|do|else|elif|!)\s+/i, '').trim();
-    if (s) raw.push(s);
-  };
+  for (let i = openIdx + 1; i < input.length; i++) {
+    const ch = input[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '\\' && i + 1 < input.length) {
+        i++;
+        continue;
+      }
+      if (ch === '"') quote = null;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < input.length) {
+      i++;
+      continue;
+    }
+    if (ch === '$' && input[i + 1] === "'") {
+      i = decodeAnsiCQuote(input, i + 1).endIdx;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/** 扫描反引号 `` `...` `` 的配对结束符 */
+function findMatchingBacktick(input: string, openIdx: number): number {
+  for (let i = openIdx + 1; i < input.length; i++) {
+    const ch = input[i]!;
+    if (ch === '\\' && i + 1 < input.length) {
+      i++;
+      continue;
+    }
+    if (ch === '`') return i;
+  }
+  return -1;
+}
+
+/**
+ * 提取命令替换与进程替换（`$(...)` / `` `...` `` / `<(...)` / `>(...)`）：
+ * 将内部脚本收集到 `extracted`，外层原位替换为 `__SUBST__` 占位符，保持外层命令完整不被截断（H1）。
+ */
+function extractSubstitutions(command: string): { outer: string; extracted: string[] } {
+  let outer = '';
+  const extracted: string[] = [];
+  let quote: "'" | '"' | null = null;
 
   for (let i = 0; i < command.length; i++) {
     const ch = command[i]!;
     const next = command[i + 1] ?? '';
-    const prev = i > 0 ? command[i - 1]! : '';
+
+    if (quote === "'") {
+      outer += ch;
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '\\' && i + 1 < command.length) {
+        outer += ch + command[++i]!;
+        continue;
+      }
+      if (ch === '$' && next === '(') {
+        const end = findMatchingParen(command, i + 1);
+        if (end !== -1) {
+          extracted.push(command.slice(i + 2, end));
+          outer += '__SUBST__';
+          i = end;
+          continue;
+        }
+        extracted.push(command.slice(i + 2));
+        outer += '__SUBST__';
+        break;
+      }
+      if (ch === '`') {
+        const end = findMatchingBacktick(command, i);
+        if (end !== -1) {
+          extracted.push(command.slice(i + 1, end));
+          outer += '__SUBST__';
+          i = end;
+          continue;
+        }
+        extracted.push(command.slice(i + 1));
+        outer += '__SUBST__';
+        break;
+      }
+      outer += ch;
+      if (ch === '"') quote = null;
+      continue;
+    }
+
+    if (ch === '\\' && i + 1 < command.length) {
+      outer += ch + command[++i]!;
+      continue;
+    }
+    if (ch === '$' && next === "'") {
+      const end = decodeAnsiCQuote(command, i + 1).endIdx;
+      outer += command.slice(i, end + 1);
+      i = end;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      outer += ch;
+      continue;
+    }
+    if ((ch === '$' || ch === '<' || ch === '>') && next === '(') {
+      const end = findMatchingParen(command, i + 1);
+      if (end !== -1) {
+        extracted.push(command.slice(i + 2, end));
+        outer += '__SUBST__';
+        i = end;
+        continue;
+      }
+      extracted.push(command.slice(i + 2));
+      outer += '__SUBST__';
+      break;
+    }
+    if (ch === '`') {
+      const end = findMatchingBacktick(command, i);
+      if (end !== -1) {
+        extracted.push(command.slice(i + 1, end));
+        outer += '__SUBST__';
+        i = end;
+        continue;
+      }
+      extracted.push(command.slice(i + 1));
+      outer += '__SUBST__';
+      break;
+    }
+    outer += ch;
+  }
+
+  return { outer, extracted };
+}
+
+const SHELL_LEAD_KEYWORD_RE = /^(?:if|elif|else|then|fi|while|until|do|done|coproc|!)\s+/i;
+const SHELL_FUNC_DEF_RE = /^(?:function\s+[A-Za-z_][A-Za-z0-9_-]*(?:\s*\(\s*\))?|[A-Za-z_][A-Za-z0-9_-]*\s*\(\s*\))\s*/;
+
+function cleanShellSegment(rawSeg: string): string {
+  let s = rawSeg.trim();
+  for (;;) {
+    const before = s;
+    s = s.replace(SHELL_FUNC_DEF_RE, '').trim();
+    while (s.startsWith('(') || s.startsWith('{')) s = s.slice(1).trim();
+    while (s.endsWith(')') || s.endsWith('}')) s = s.slice(0, -1).trim();
+    s = s.replace(SHELL_LEAD_KEYWORD_RE, '').trim();
+    if (s === before) break;
+  }
+  return s;
+}
+
+interface ParsedSegments {
+  readonly segments: readonly string[];
+  /** 管道链，用于识别 `echo '...' | sh` 等 stdin 喂给 shell 的写法 */
+  readonly pipelines: readonly (readonly string[])[];
+}
+
+/**
+ * 引号感知切分 shell 控制符段：
+ * - 先按嵌套配对提取 `$(...)` / `` `...` `` / `<(...)` / `>(...)`（外层不截断，保留完整命令）；
+ * - 再按 `&&`、`||`、`;`、`|`、`\n`、`\r` 与独立 `&`（排除 `>&`/`<&`/`&>`）拆段并保留管道关系；
+ * - 递归展开 `sh/bash/zsh -c`、`eval`、`find -exec/-execdir/-ok` 与 `<<<` here-string。
+ */
+function parseShellCommand(command: string, depth = 0): ParsedSegments {
+  const { outer, extracted } = extractSubstitutions(command);
+  const rawSegments: string[] = [];
+  const pipelines: string[][] = [];
+  let curPipe: string[] = [];
+  let cur = '';
+  let quote: "'" | '"' | null = null;
+
+  const pushPart = (endPipeline: boolean): void => {
+    const cleaned = cleanShellSegment(cur);
+    cur = '';
+    if (cleaned) {
+      rawSegments.push(cleaned);
+      curPipe.push(cleaned);
+    }
+    if (endPipeline && curPipe.length > 0) {
+      pipelines.push(curPipe);
+      curPipe = [];
+    }
+  };
+
+  for (let i = 0; i < outer.length; i++) {
+    const ch = outer[i]!;
+    const next = outer[i + 1] ?? '';
+    const prev = i > 0 ? outer[i - 1]! : '';
 
     if (quote === "'") {
       cur += ch;
@@ -254,26 +521,22 @@ function splitSegments(command: string, depth = 0): string[] {
       continue;
     }
     if (quote === '"') {
-      if (ch === '\\' && i + 1 < command.length) {
-        cur += ch + command[++i]!;
-        continue;
-      }
-      if (ch === '$' && next === '(') {
-        flush();
-        i++;
-        continue;
-      }
-      if (ch === '`') {
-        flush();
+      if (ch === '\\' && i + 1 < outer.length) {
+        cur += ch + outer[++i]!;
         continue;
       }
       cur += ch;
       if (ch === '"') quote = null;
       continue;
     }
-
-    if (ch === '\\' && i + 1 < command.length) {
-      cur += ch + command[++i]!;
+    if (ch === '\\' && i + 1 < outer.length) {
+      cur += ch + outer[++i]!;
+      continue;
+    }
+    if (ch === '$' && next === "'") {
+      const end = decodeAnsiCQuote(outer, i + 1).endIdx;
+      cur += outer.slice(i, end + 1);
+      i = end;
       continue;
     }
     if (ch === "'" || ch === '"') {
@@ -281,66 +544,79 @@ function splitSegments(command: string, depth = 0): string[] {
       cur += ch;
       continue;
     }
-    if (ch === '\n' || ch === '\r' || ch === ';' || ch === '`') {
-      flush();
-      continue;
-    }
-    if (ch === '$' && next === '(') {
-      flush();
-      i++;
+    if (ch === '\n' || ch === '\r' || ch === ';') {
+      pushPart(true);
       continue;
     }
     if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
-      flush();
+      pushPart(true);
       i++;
       continue;
     }
     if (ch === '|') {
-      flush();
+      pushPart(false);
       continue;
     }
     if (ch === '&') {
-      // 保留重定向 2>&1 / >&2 / <&0 / &>file；独立后台分隔符 `&` 切分
       if (prev === '>' || prev === '<' || next === '>') {
         cur += ch;
       } else {
-        flush();
+        pushPart(true);
       }
       continue;
     }
     cur += ch;
   }
-  flush();
+  pushPart(true);
 
-  if (depth >= 3) return raw;
-  const expanded: string[] = [];
-  for (const seg of raw) {
-    expanded.push(seg);
-    const unwrapped = unwrapShellDashC(seg);
-    if (unwrapped !== null) {
-      for (const inner of splitSegments(unwrapped, depth + 1)) expanded.push(inner);
+  const segments: string[] = [...rawSegments];
+  const allPipelines: (readonly string[])[] = [...pipelines];
+
+  if (depth >= 4) return { segments, pipelines: allPipelines };
+
+  const recurse = (subCmd: string): void => {
+    const sub = parseShellCommand(subCmd, depth + 1);
+    segments.push(...sub.segments);
+    allPipelines.push(...sub.pipelines);
+  };
+
+  for (const subCmd of extracted) {
+    if (subCmd.trim()) recurse(subCmd);
+  }
+  for (const seg of rawSegments) {
+    for (const unwrapped of unwrapNestedShellCommands(seg)) {
+      recurse(unwrapped);
     }
   }
-  return expanded;
+  return { segments, pipelines: allPipelines };
 }
 
 const SHELL_NAMES = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
-const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const ENV_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/;
+
+interface EnvAssignment {
+  readonly key: string;
+  readonly value: string;
+}
 
 interface StrippedCommand {
   readonly cmd: string;
   readonly args: readonly string[];
   readonly hadSudo: boolean;
+  readonly envAssigns: readonly EnvAssignment[];
 }
 
-/** 剥离前置环境变量赋值、sudo/env/command/nohup/time/nice/xargs 包装器并取可执行文件名 */
+/** 剥离前置环境变量赋值、sudo/env/command/nohup/time/nice/xargs/exec/timeout/caffeinate/stdbuf/script 包装器并保留环境变量赋值列表 */
 function stripCommandWrappers(tokens: readonly string[]): StrippedCommand | null {
   let i = 0;
   let hadSudo = false;
+  const envAssigns: EnvAssignment[] = [];
 
   while (i < tokens.length) {
     const tok = tokens[i]!;
-    if (ENV_ASSIGN_RE.test(tok)) {
+    const assignMatch = ENV_ASSIGN_RE.exec(tok);
+    if (assignMatch) {
+      envAssigns.push({ key: assignMatch[1]!, value: assignMatch[2]! });
       i++;
       continue;
     }
@@ -351,6 +627,7 @@ function stripCommandWrappers(tokens: readonly string[]): StrippedCommand | null
       while (i < tokens.length && tokens[i]!.startsWith('-')) {
         const flag = tokens[i]!;
         i++;
+        if (flag === '--') break;
         if ((flag === '-u' || flag === '-g' || flag === '-C' || flag === '-p' || flag === '-h') && i < tokens.length) i++;
       }
       continue;
@@ -367,7 +644,13 @@ function stripCommandWrappers(tokens: readonly string[]): StrippedCommand | null
           i += 2;
           continue;
         }
-        if (t.startsWith('-') || ENV_ASSIGN_RE.test(t)) {
+        const envM = ENV_ASSIGN_RE.exec(t);
+        if (envM) {
+          envAssigns.push({ key: envM[1]!, value: envM[2]! });
+          i++;
+          continue;
+        }
+        if (t.startsWith('-')) {
           i++;
           continue;
         }
@@ -381,6 +664,16 @@ function stripCommandWrappers(tokens: readonly string[]): StrippedCommand | null
         const isEnd = tokens[i] === '--';
         i++;
         if (isEnd) break;
+      }
+      continue;
+    }
+    if (base === 'exec') {
+      i++;
+      while (i < tokens.length && tokens[i]!.startsWith('-')) {
+        const flag = tokens[i]!;
+        i++;
+        if (flag === '--') break;
+        if (flag === '-a' && i < tokens.length) i++;
       }
       continue;
     }
@@ -398,6 +691,49 @@ function stripCommandWrappers(tokens: readonly string[]): StrippedCommand | null
       }
       continue;
     }
+    if (base === 'timeout' || base === 'gtimeout') {
+      i++;
+      while (i < tokens.length && tokens[i]!.startsWith('-')) {
+        const flag = tokens[i]!;
+        i++;
+        if (flag === '--') break;
+        if ((flag === '-k' || flag === '-s' || flag === '--kill-after' || flag === '--signal') && i < tokens.length) i++;
+      }
+      // 跳过时长参数（如 60 / 10s / 5m）
+      if (i < tokens.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[i]!)) i++;
+      continue;
+    }
+    if (base === 'caffeinate') {
+      i++;
+      while (i < tokens.length && tokens[i]!.startsWith('-')) {
+        const flag = tokens[i]!;
+        i++;
+        if ((flag === '-t' || flag === '-w') && i < tokens.length) i++;
+      }
+      continue;
+    }
+    if (base === 'stdbuf') {
+      i++;
+      while (i < tokens.length && tokens[i]!.startsWith('-')) {
+        const flag = tokens[i]!;
+        i++;
+        if (flag === '--') break;
+        if ((flag === '-i' || flag === '-o' || flag === '-e' || flag === '--input' || flag === '--output' || flag === '--error') && i < tokens.length) i++;
+      }
+      continue;
+    }
+    if (base === 'script') {
+      i++;
+      while (i < tokens.length && tokens[i]!.startsWith('-')) {
+        const flag = tokens[i]!;
+        i++;
+        if (flag === '--') break;
+        if ((flag === '-t' || flag === '-F') && i < tokens.length) i++;
+      }
+      // macOS script [options] <typescript_file> <command...>
+      if (i + 1 < tokens.length) i++;
+      continue;
+    }
     if (base === 'xargs') {
       i++;
       while (i < tokens.length && tokens[i]!.startsWith('-')) {
@@ -408,25 +744,105 @@ function stripCommandWrappers(tokens: readonly string[]): StrippedCommand | null
       }
       continue;
     }
-    return { cmd: base, args: tokens.slice(i + 1), hadSudo };
+    return { cmd: base, args: tokens.slice(i + 1), hadSudo, envAssigns };
   }
   return null;
 }
 
-function unwrapShellDashC(seg: string): string | null {
-  const stripped = stripCommandWrappers(tokenizeShell(seg));
-  if (!stripped || !SHELL_NAMES.has(stripped.cmd)) return null;
+/** 从段内解包 `sh -c`、`eval`、`find -exec/-execdir/-ok` 与 `sh <<< '...'` here-string */
+function unwrapNestedShellCommands(seg: string): string[] {
+  const out: string[] = [];
+  const tokens = tokenizeShell(seg);
+  const stripped = stripCommandWrappers(tokens);
+  if (!stripped) return out;
+
+  if (stripped.cmd === 'eval' && stripped.args.length > 0) {
+    out.push(stripped.args.join(' '));
+  }
+
+  if (SHELL_NAMES.has(stripped.cmd)) {
+    for (let i = 0; i < stripped.args.length; i++) {
+      const a = stripped.args[i]!;
+      if (a === '-c' || /^-[a-zA-Z]*c$/.test(a)) {
+        const payload = stripped.args[i + 1];
+        if (payload) out.push(payload);
+        break;
+      }
+    }
+    // 处理 here-string：sh <<< 'git push origin main'
+    const hsIdx = stripped.args.findIndex((a) => a === '<<<' || a.startsWith('<<<'));
+    if (hsIdx !== -1) {
+      const tok = stripped.args[hsIdx]!;
+      const payload = tok.length > 3 ? tok.slice(3) : (stripped.args[hsIdx + 1] ?? '');
+      if (payload) out.push(payload);
+    }
+  }
+
+  if (stripped.cmd === 'find') {
+    for (let i = 0; i < stripped.args.length; i++) {
+      const a = stripped.args[i]!;
+      if (a === '-exec' || a === '-execdir' || a === '-ok' || a === '-okdir') {
+        const sub: string[] = [];
+        for (let j = i + 1; j < stripped.args.length; j++) {
+          const t = stripped.args[j]!;
+          if (t === ';' || t === '+') break;
+          sub.push(t);
+        }
+        if (sub.length > 0) out.push(sub.join(' '));
+      }
+    }
+  }
+
+  return out;
+}
+
+/** 判断某段是否为从 stdin 读取命令执行的 shell（无脚本文件参数、带 -s 或含 <<< / <<） */
+function isStdinShellCommand(stripped: StrippedCommand, rawSeg: string): boolean {
+  if (!SHELL_NAMES.has(stripped.cmd)) return false;
+  if (/<<<|<</.test(rawSeg)) return true;
+  let hasDashC = false;
+  let hasDashS = false;
+  let hasScriptArg = false;
   for (let i = 0; i < stripped.args.length; i++) {
     const a = stripped.args[i]!;
     if (a === '-c' || /^-[a-zA-Z]*c$/.test(a)) {
-      return stripped.args[i + 1] ?? null;
+      hasDashC = true;
+      break;
     }
+    if (a === '-s' || /^-[a-zA-Z]*s$/.test(a)) {
+      hasDashS = true;
+      continue;
+    }
+    if (a === '--') {
+      if (i + 1 < stripped.args.length) hasScriptArg = true;
+      break;
+    }
+    if (a.startsWith('-')) continue;
+    hasScriptArg = true;
+    break;
   }
-  return null;
+  if (hasDashC) return false;
+  return hasDashS || !hasScriptArg;
 }
 
-const GIT_GLOBAL_VALUE_FLAGS = new Set(['-C', '-c', '--config-env', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--exec-path', '--list-cmds']);
-const DANGEROUS_GIT_CONFIG_KEY_RE = /^(?:alias\.|core\.(?:hooksPath|fsmonitor|sshCommand)|remote\.|url\.|credential\.|filter\.|include\.|includeIf\.)/i;
+const GIT_GLOBAL_VALUE_FLAGS = new Set([
+  '-C',
+  '-c',
+  '--config-env',
+  '--git-dir',
+  '--work-tree',
+  '--namespace',
+  '--super-prefix',
+  '--exec-path',
+  '--list-cmds',
+  '--attr-source',
+]);
+/** git -c 仅允许明确无代码执行/引用篡改风险的安全配置键白名单（M7） */
+const SAFE_GIT_C_KEY_RE =
+  /^(?:color(?:\.[a-z0-9_-]+)?|user\.(?:name|email)|core\.quotepath|advice\.[a-z0-9_-]+|safe\.directory|i18n\.[a-z0-9_-]+|diff\.algorithm|init\.defaultbranch|fetch\.prune|status\.[a-z0-9_-]+|log\.[a-z0-9_-]+|format\.[a-z0-9_-]+)$/i;
+const DANGEROUS_GIT_ENV_KEY_RE =
+  /^(?:GIT_CONFIG(?:_COUNT|_KEY_\d+|_VALUE_\d+|_PARAMETERS|_GLOBAL|_SYSTEM|_NOSYSTEM)?|GIT_EXEC_PATH|GIT_SSH(?:_COMMAND)?|GIT_ASKPASS|GIT_PROXY_COMMAND|HOME|XDG_CONFIG_HOME)$/;
+const GLOBAL_DANGEROUS_GIT_ENV_RE = /\b(?:GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS|GLOBAL|SYSTEM)|GIT_EXEC_PATH|GIT_SSH_COMMAND)\b/;
 const GIT_CONFIG_READ_FLAGS = new Set([
   '--get',
   '--get-all',
@@ -453,9 +869,27 @@ const GIT_CONFIG_READ_FLAGS = new Set([
 const GIT_CONFIG_READ_VALUE_FLAGS = new Set(['--type', '-f', '--file']);
 const GIT_CONFIG_WRITE_FLAGS = new Set(['--add', '--replace-all', '--unset', '--unset-all', '--remove-section', '--rename-section', '--edit', '-e']);
 
-function checkGitCommand(args: readonly string[]): RiskMatch[] {
+function checkGitConfigOverrideKey(kv: string): RiskMatch | null {
+  const eqIdx = kv.indexOf('=');
+  const key = (eqIdx === -1 ? kv : kv.slice(0, eqIdx)).trim();
+  if (!key || !SAFE_GIT_C_KEY_RE.test(key)) {
+    return makeMatch('HARD_DENY', 'deny.git_config_write', `通过 git -c 注入非白名单配置 ${kv}`);
+  }
+  return null;
+}
+
+function checkGitCommand(args: readonly string[], envAssigns: readonly EnvAssignment[] = []): RiskMatch[] {
   const hits: RiskMatch[] = [];
+
+  // H2：拦截借环境变量注入 git 配置、别名或执行路径
+  for (const env of envAssigns) {
+    if (DANGEROUS_GIT_ENV_KEY_RE.test(env.key)) {
+      hits.push(makeMatch('HARD_DENY', 'deny.git_config_write', `通过环境变量 ${env.key} 影响 git 配置或别名`));
+    }
+  }
+
   let i = 0;
+  let sawUnknownGlobalFlag = false;
   while (i < args.length && args[i]!.startsWith('-')) {
     const flag = args[i]!;
     if (flag === '--') {
@@ -463,18 +897,14 @@ function checkGitCommand(args: readonly string[]): RiskMatch[] {
       break;
     }
     if (flag === '-c' && i + 1 < args.length) {
-      const kv = args[i + 1]!;
-      if (DANGEROUS_GIT_CONFIG_KEY_RE.test(kv)) {
-        hits.push(makeMatch('HARD_DENY', 'deny.git_config_write', `通过 git -c 注入危险配置 ${kv}`));
-      }
+      const m = checkGitConfigOverrideKey(args[i + 1]!);
+      if (m) hits.push(m);
       i += 2;
       continue;
     }
     if (flag.startsWith('-c') && flag.length > 2) {
-      const kv = flag.slice(2);
-      if (DANGEROUS_GIT_CONFIG_KEY_RE.test(kv)) {
-        hits.push(makeMatch('HARD_DENY', 'deny.git_config_write', `通过 git -c 注入危险配置 ${kv}`));
-      }
+      const m = checkGitConfigOverrideKey(flag.slice(2));
+      if (m) hits.push(m);
       i++;
       continue;
     }
@@ -487,15 +917,49 @@ function checkGitCommand(args: readonly string[]): RiskMatch[] {
       i += 2;
       continue;
     }
+    if (!flag.includes('=') && !['-p', '--paginate', '-P', '--no-pager', '--bare', '--no-replace-objects', '--literal-pathspecs', '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs', '--no-optional-locks', '--version', '-v', '--help', '-h'].includes(flag)) {
+      sawUnknownGlobalFlag = true;
+    }
     i++;
   }
 
   const sub = args[i];
   const subArgs = args.slice(i + 1);
+
+  // H1-5 Token 级安全网：防止未知全局选项吃错子命令导致漏拦 push / send-pack / update-ref
+  // 跳过 commit/tag/notes/stash 的 -m/--message 后紧跟的单个消息文本，避免误杀 `git commit -m push`
+  const messageSub = sub === 'commit' || sub === 'tag' || sub === 'notes' || sub === 'stash';
+  for (let k = 0; k < args.length; k++) {
+    const tok = args[k]!;
+    if (messageSub && k > i && (tok === '-m' || tok === '--message')) {
+      k++;
+      continue;
+    }
+    if (tok === 'push' || tok === 'send-pack') {
+      hits.push(makeMatch('HARD_DENY', 'deny.git_push', 'git push / send-pack 只能由老板确认后经 Daemon 执行'));
+      break;
+    }
+    if (tok === 'update-ref') {
+      hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '直接修改 git 引用（git update-ref）'));
+      break;
+    }
+  }
+
   if (!sub) return hits;
 
+  // H1-5 fail-closed：子命令含未展开变量、残余括号或命令替换占位符时拒绝静默放行
+  if (sub === '__SUBST__' || /[$()`'"]/.test(sub)) {
+    hits.push(makeMatch('HARD_DENY', 'deny.git_config_write', `无法静态确认的动态 git 子命令 ${sub}`));
+    return hits;
+  }
+  if (sawUnknownGlobalFlag && !/^[a-z][a-z0-9-]*$/.test(sub)) {
+    hits.push(makeMatch('ASK_BOSS', 'ask.unknown_tool', `含未知全局参数的 git 命令（子命令候选 ${sub}）`));
+  }
+
   if (sub === 'push' || sub === 'send-pack') {
-    hits.push(makeMatch('HARD_DENY', 'deny.git_push', 'git push / send-pack 只能由老板确认后经 Daemon 执行'));
+    if (!hits.some((h) => h.ruleId === 'deny.git_push')) {
+      hits.push(makeMatch('HARD_DENY', 'deny.git_push', 'git push / send-pack 只能由老板确认后经 Daemon 执行'));
+    }
     return hits;
   }
   if (sub === 'reset' && subArgs.some((a) => a === '--hard')) {
@@ -538,7 +1002,9 @@ function checkGitCommand(args: readonly string[]): RiskMatch[] {
     return hits;
   }
   if (sub === 'update-ref') {
-    hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '直接修改 git 引用（git update-ref）'));
+    if (!hits.some((h) => h.ruleId === 'deny.git_ref_write')) {
+      hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '直接修改 git 引用（git update-ref）'));
+    }
     return hits;
   }
   if (sub === 'symbolic-ref') {
@@ -553,6 +1019,41 @@ function checkGitCommand(args: readonly string[]): RiskMatch[] {
     const mutating = subArgs.some((a) => a === '-f' || a === '--force' || a === '-M' || a === '-D' || a === '-C' || a === '--move' || a === '--copy');
     if (mutating) {
       hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '强制改写或删除 git 分支引用（git branch）'));
+    }
+    return hits;
+  }
+  // M8：等效引用改写子命令
+  if (sub === 'checkout' && subArgs.includes('-B')) {
+    hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '强制重置分支引用（git checkout -B）'));
+    return hits;
+  }
+  if (sub === 'switch' && (subArgs.includes('-C') || subArgs.includes('--force-create'))) {
+    hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '强制重置分支引用（git switch -C）'));
+    return hits;
+  }
+  if (sub === 'tag' && subArgs.some((a) => a === '-f' || a === '--force' || a === '-d' || a === '--delete')) {
+    hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '强制改写或删除 git tag 引用（git tag）'));
+    return hits;
+  }
+  if (sub === 'replace') {
+    hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '改写 git 替换引用（git replace）'));
+    return hits;
+  }
+  if (sub === 'reflog' && subArgs.some((a) => a === 'expire' || a === 'delete')) {
+    hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '销毁 git reflog 历史（git reflog）'));
+    return hits;
+  }
+  if (sub === 'fetch') {
+    // `git fetch <repo> +HEAD:refs/heads/main` 等带非空目标 refspec 的写法等价于 update-ref
+    const pos = subArgs.filter((a) => !a.startsWith('-'));
+    const writesLocalRef = pos.slice(1).some((refspec) => {
+      const colonIdx = refspec.indexOf(':');
+      if (colonIdx === -1) return false;
+      const dst = refspec.slice(colonIdx + 1).trim();
+      return dst.length > 0 && !dst.startsWith('refs/remotes/');
+    });
+    if (writesLocalRef) {
+      hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '通过 git fetch refspec 改写本地分支引用'));
     }
     return hits;
   }
@@ -576,8 +1077,49 @@ function mentionsHomePath(command: string, home: string, rels: readonly string[]
   return null;
 }
 
-function checkRmArgs(args: readonly string[]): 'root_or_home' | 'bulk_delete' | null {
+const SYSTEM_TOP_DIRS = new Set([
+  '/',
+  '/System',
+  '/Library',
+  '/Applications',
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/etc',
+  '/private',
+  '/var',
+  '/opt',
+  '/Users',
+  '/Volumes',
+  '/cores',
+]);
+
+/** 展开 ~ / $HOME / ${HOME} 并清理末尾通配符或冗余斜杠，用于 H3 语义判定根/主目录删除 */
+function resolveRmSemanticTarget(raw: string, home: string, worktree: string): string | null {
+  let s = raw.trim();
+  if (!s) return null;
+  if (s === '~' || s.startsWith('~/')) {
+    s = s === '~' ? home : path.join(home, s.slice(2));
+  } else if (s === '$HOME' || s.startsWith('$HOME/')) {
+    s = s === '$HOME' ? home : path.join(home, s.slice(6));
+  } else if (s === '${HOME}' || s.startsWith('${HOME}/')) {
+    s = s === '${HOME}' ? home : path.join(home, s.slice(8));
+  }
+  // 去掉末尾的 /* / /** / /.* / /. 与多余斜杠（保留单个 '/'）
+  s = s.replace(/(?:\/\*\*?|\/\.\*|\/\.|\/)+$/, '') || (s.startsWith('/') ? '/' : '');
+  if (!s) return null;
+  return normalizePath(s, worktree);
+}
+
+interface RmCheckResult {
+  readonly kind: 'root_or_home' | 'bulk_delete' | null;
+  /** 目标含未展开变量/通配符，或解析后落在 Worktree 之外（unsandboxed 档也保留 ASK_BOSS） */
+  readonly unsafeForUnsandboxed: boolean;
+}
+
+function checkRmArgs(args: readonly string[], ctx: RiskContext): RmCheckResult {
   let recursive = false;
+  let noPreserveRoot = false;
   const targets: string[] = [];
   let endOpts = false;
   for (const a of args) {
@@ -586,17 +1128,38 @@ function checkRmArgs(args: readonly string[]): 'root_or_home' | 'bulk_delete' | 
       continue;
     }
     if (!endOpts && a.startsWith('-')) {
+      if (a === '--no-preserve-root') noPreserveRoot = true;
       if (a === '--recursive' || /^-[a-zA-Z]*[rR]/.test(a)) recursive = true;
       continue;
     }
     targets.push(a);
   }
+  if (noPreserveRoot) return { kind: 'root_or_home', unsafeForUnsandboxed: true };
+
+  const home = normalizePath(ctx.homeDir, '/');
+  const worktree = normalizePath(ctx.worktreeRoot, '/');
+  let unsafeForUnsandboxed = false;
+
   for (const t of targets) {
-    if (t === '/' || t === '~' || t === '~/' || t === '$HOME' || t === '$HOME/' || t === '${HOME}' || t === '${HOME}/') {
-      return 'root_or_home';
+    // 先把字面 $HOME / ~ 替换为 home 后，检查是否仍含其他未展开变量或通配符
+    const afterHome = t.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, '');
+    if (/[`$*?[\]{}]/.test(afterHome)) unsafeForUnsandboxed = true;
+
+    const resolved = resolveRmSemanticTarget(t, home, worktree);
+    if (!resolved) continue;
+    // 命系统顶层目录、主目录或其祖先、或 Worktree 的严格祖先，一律 HARD_DENY（H3）
+    if (
+      SYSTEM_TOP_DIRS.has(resolved) ||
+      isInside(home, resolved) ||
+      (resolved !== worktree && isInside(worktree, resolved))
+    ) {
+      return { kind: 'root_or_home', unsafeForUnsandboxed: true };
+    }
+    if (!isInside(resolved, worktree)) {
+      unsafeForUnsandboxed = true;
     }
   }
-  return recursive ? 'bulk_delete' : null;
+  return { kind: recursive ? 'bulk_delete' : null, unsafeForUnsandboxed };
 }
 
 function evaluateBashMatches(command: string, ctx: RiskContext): RiskMatch[] {
@@ -612,8 +1175,31 @@ function evaluateBashMatches(command: string, ctx: RiskContext): RiskMatch[] {
   if (credential) {
     hits.push(makeMatch('HARD_DENY', 'deny.agent_credentials', `命令涉及 Agent 工具凭据 ~/${credential}`));
   }
+  // H2 跨段兜底（防 `export GIT_CONFIG_COUNT=1 ...; git p`）
+  if (GLOBAL_DANGEROUS_GIT_ENV_RE.test(command)) {
+    hits.push(makeMatch('HARD_DENY', 'deny.git_config_write', '命令设置危险 GIT_CONFIG_* / GIT_EXEC_PATH / GIT_SSH_COMMAND 环境变量'));
+  }
 
-  for (const seg of splitSegments(command)) {
+  const parsed = parseShellCommand(command);
+  const extraSegments: string[] = [];
+
+  // H1：检测管道喂给 stdin shell（例如 `echo 'git push origin main' | sh`）
+  for (const pipe of parsed.pipelines) {
+    for (let idx = 1; idx < pipe.length; idx++) {
+      const rightSeg = pipe[idx]!;
+      const rightStripped = stripCommandWrappers(tokenizeShell(rightSeg));
+      if (rightStripped && isStdinShellCommand(rightStripped, rightSeg)) {
+        hits.push(makeMatch('ASK_BOSS', 'ask.dynamic_shell', `通过管道向 ${rightStripped.cmd} 注入命令执行`));
+        const leftStripped = stripCommandWrappers(tokenizeShell(pipe[idx - 1]!));
+        if (leftStripped && (leftStripped.cmd === 'echo' || leftStripped.cmd === 'printf')) {
+          const payload = leftStripped.args.filter((a) => !a.startsWith('-')).join(' ');
+          if (payload.trim()) extraSegments.push(...parseShellCommand(payload, 2).segments);
+        }
+      }
+    }
+  }
+
+  for (const seg of [...parsed.segments, ...extraSegments]) {
     const tokens = tokenizeShell(seg);
     const stripped = stripCommandWrappers(tokens);
     if (!stripped) continue;
@@ -622,13 +1208,25 @@ function evaluateBashMatches(command: string, ctx: RiskContext): RiskMatch[] {
       hits.push(makeMatch('ASK_BOSS', 'ask.system_install', '系统级安装或提权'));
     }
 
-    const { cmd, args } = stripped;
+    const { cmd, args, envAssigns } = stripped;
+    if (isStdinShellCommand(stripped, seg) && !hits.some((h) => h.ruleId === 'ask.dynamic_shell')) {
+      hits.push(makeMatch('ASK_BOSS', 'ask.dynamic_shell', `向 ${cmd} 经标准输入注入命令执行`));
+    }
+
     if (cmd === 'git') {
-      hits.push(...checkGitCommand(args));
+      hits.push(...checkGitCommand(args, envAssigns));
     } else if (cmd === 'rm') {
-      const rmKind = checkRmArgs(args);
-      if (rmKind === 'root_or_home') hits.push(makeMatch('HARD_DENY', 'deny.rm_root_or_home', '删除根目录或主目录'));
-      else if (rmKind === 'bulk_delete') hits.push(makeMatch('ASK_BOSS', 'ask.bulk_delete', '递归删除'));
+      const rmRes = checkRmArgs(args, ctx);
+      if (rmRes.kind === 'root_or_home') hits.push(makeMatch('HARD_DENY', 'deny.rm_root_or_home', '删除根目录、主目录或系统顶层目录'));
+      else if (rmRes.kind === 'bulk_delete') {
+        hits.push(
+          makeMatch(
+            'ASK_BOSS',
+            rmRes.unsafeForUnsandboxed ? 'ask.bulk_delete_outside' : 'ask.bulk_delete',
+            rmRes.unsafeForUnsandboxed ? '递归删除（含变量/通配符或 Worktree 外路径）' : '递归删除',
+          ),
+        );
+      }
     } else if (cmd === 'curl') {
       const hasWriteMethod = args.some((a, idx) => (a === '-X' || a === '--request') && /^(POST|PUT|DELETE|PATCH)$/i.test(args[idx + 1] ?? ''));
       const hasWriteFlag = args.some((a) => /^(?:-X(?:POST|PUT|DELETE|PATCH)|-d|--data.*|-F|--form|-T|--upload-file)$/i.test(a));
@@ -667,13 +1265,13 @@ function evaluateBashMatches(command: string, ctx: RiskContext): RiskMatch[] {
   return hits.length ? hits : [makeMatch('ALLOW', 'allow.bash', 'Worktree 内常规命令')];
 }
 
-/** 禁止在 auto_in_sandbox 下免审批的 shell 控制符、展开符与重定向字符 */
-const UNSAFE_AUTO_RM_RE = /(?:&&|\|\||[;|&`\n\r$*?[\]{}~]|<\(|>\(|<<)/;
+/** 禁止在 auto_in_sandbox 下免审批的 shell 控制符、重定向、展开符与特殊字符（H5 + M2） */
+const UNSAFE_AUTO_RM_RE = /(?:&&|\|\||[;|&<>`\n\r$*?[\]{}~])/;
 
 /**
- * 严格校验一条 rm 命令是否满足 auto_in_sandbox 免审批条件（H5 + 第 2 轮复审）：
- * - 单段纯 rm 命令（不含 cd / sudo / 任何控制符、变量、通配符、花括号、波浪号、命令替换或 heredoc）；
- * - 每个路径参数不含 `..`、不是 Worktree 根自身、不在 `.git` 下；
+ * 严格校验一条 rm 命令是否满足 auto_in_sandbox 免审批条件（H5 + M1 + M2）：
+ * - 单段纯 rm 命令（不含 cd / sudo / 任何控制符、重定向、变量、通配符、花括号、波浪号、命令替换或 heredoc）；
+ * - 每个路径参数不含 `..`、不是 Worktree 根自身、不在 `.git` 下（大小写不敏感，适配 APFS）；
  * - 从 worktreeRoot 逐级向下 lstatSync 拒绝任何符号链接（防止 `ln -s <主仓>/.git/objects o` 后 `rm -rf o/`）。
  */
 function isSafeAutoRmCommand(command: string, ctx: RiskContext): boolean {
@@ -707,13 +1305,11 @@ function isSafeAutoRmCommand(command: string, ctx: RiskContext): boolean {
     const normalizedSlashes = rawTarget.replaceAll('\\', '/');
     if (normalizedSlashes.split('/').includes('..')) return false;
 
-    // 计算未经过 realpath 的词法目标路径，确保相对路径或绝对路径本身就在 worktree 内
     const lexicalAbs = path.resolve(worktree, rawTarget);
     const lexicalRel = path.relative(worktree, lexicalAbs);
     if (!lexicalRel || lexicalRel.startsWith('..') || path.isAbsolute(lexicalRel)) return false;
-    if (lexicalRel === '.git' || lexicalRel.startsWith(`.git${path.sep}`)) return false;
+    if (isGitInternalsRel(lexicalRel)) return false;
 
-    // 逐级检查是否存在符号链接（只要任意已存在祖先或目标自身是 symlink 就拒绝自动放行）
     let probe = worktree;
     for (const part of lexicalRel.split(path.sep)) {
       if (!part) continue;
@@ -721,16 +1317,14 @@ function isSafeAutoRmCommand(command: string, ctx: RiskContext): boolean {
       try {
         if (lstatSync(probe).isSymbolicLink()) return false;
       } catch {
-        // 目标不存在时，后续层级也无需继续 lstat
         break;
       }
     }
 
-    // 二次 realpath 兜底校验
     const realTarget = normalizePath(rawTarget, worktree);
     const realRel = path.relative(worktree, realTarget);
     if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) return false;
-    if (realRel === '.git' || realRel.startsWith(`.git${path.sep}`)) return false;
+    if (isGitInternalsRel(realRel)) return false;
   }
 
   return true;
@@ -783,6 +1377,16 @@ export class RiskPolicyEngine {
     if (base.decision === 'HARD_DENY' || mode === 'guarded') return base;
 
     if (mode === 'unsandboxed') {
+      // H3 深度防护：即使在无沙箱档，含未展开变量/通配符或落在 Worktree 外的递归 rm 仍保留 ASK_BOSS
+      const unsafeRm = matches.find((m) => m.ruleId === 'ask.bulk_delete_outside');
+      if (unsafeRm) {
+        return {
+          decision: 'ASK_BOSS',
+          ruleId: unsafeRm.ruleId,
+          reason: unsafeRm.reason,
+          matches,
+        };
+      }
       return {
         decision: 'ALLOW',
         ruleId: base.decision === 'ALLOW' ? base.ruleId : 'allow.unsandboxed',
@@ -797,7 +1401,9 @@ export class RiskPolicyEngine {
 
     const unallowed = asks.filter((m) => {
       if (m.source === 'extra') return true;
-      if (m.ruleId === 'ask.bulk_delete' && call.kind === 'bash') return !isSafeAutoRmCommand(call.command, ctx);
+      if ((m.ruleId === 'ask.bulk_delete' || m.ruleId === 'ask.bulk_delete_outside') && call.kind === 'bash') {
+        return !isSafeAutoRmCommand(call.command, ctx);
+      }
       if (m.ruleId === 'ask.read_outside_worktree') return !isOutsideReadAllowed(call, ctx);
       return true;
     });
@@ -806,7 +1412,9 @@ export class RiskPolicyEngine {
       // 优先展示本质不可降噪的高危命中（项目附加规则 / 非降噪候选），避免混合命令被前置 ask.bulk_delete 遮蔽主因
       const primary =
         unallowed.find(
-          (m) => m.source === 'extra' || (m.ruleId !== 'ask.bulk_delete' && m.ruleId !== 'ask.read_outside_worktree'),
+          (m) =>
+            m.source === 'extra' ||
+            (m.ruleId !== 'ask.bulk_delete' && m.ruleId !== 'ask.bulk_delete_outside' && m.ruleId !== 'ask.read_outside_worktree'),
         ) ?? unallowed[0]!;
       return {
         decision: 'ASK_BOSS',
