@@ -45,36 +45,22 @@ xkeel approve [id]
 
 ## 目录速览
 
-- `AGENTS.md`：跨 Agent 总控规范（唯一事实来源，`CLAUDE.md` / `GEMINI.md` 软链接指向此处）
 - `docs/`：架构设计（[RFC v1.0](docs/architecture-rfc.md)）、专题设计与排错文档库
 - `packages/`：源码（npm workspaces）：
   - `packages/core`：状态机内核、三档风控引擎、Seatbelt 沙箱与适配器契约
   - `packages/daemon`：运行态调度器、过夜续航引擎、HTTP/`cli.sock` 服务与 `xkeel` CLI（详见 [Daemon 说明](packages/daemon/README.md)）
   - `packages/web`：多 Bot 聊天工作台、收件箱冻结解冻与无沙箱警示 UI（详见 [Web 控制台说明](packages/web/README.md)）
-  - `packages/desktop`：Tauri 桌面壳（强制 `--disable-sigusr1` 拉起 Daemon）
+  - `packages/desktop`：Tauri 桌面壳（强制 `--disable-sigusr1` 拉起 Daemon，详见 [桌面壳说明](packages/desktop/README.md)）
 - `samples/`：回归评测用例（Golden Cases）与安全门禁样本
-- 一键自检：`npm run check`、`npm run build`、`npm run e2e`、`npm run desktop:check`
 
 ---
 
-## 人类速查手册（多 Agent 协作话术）
+## 本地开发与自检
 
-### 1. 任意 Agent 开工接手
-```text
-请先按顺序阅读 AGENTS.md 恢复上下文，然后我们继续推进下一个待办。
-```
-
-### 2. 明确立项 / 架构设计（走 A 档先出方案）
-```text
-针对 <具体模块或需求>，先出设计方案落盘到 docs/，等我确认后再开始写代码。
-```
-
-### 3. 快速微调（降 C 档直接干）
-```text
-不用写文档，直接帮我修改 <具体问题>。
-```
-
-### 4. 阶段收尾 / 切换工具交接
-```text
-请按 AGENTS.md 的收尾检查核对受影响的 docs/ 与测试，完成本阶段交接。
+```bash
+npm ci                       # 安装 workspace 依赖（要求 Node >= 26）
+npm run check                # TypeScript 类型检查 + 全量单元测试
+npm run build                # 构建 Web 控制台产物（packages/web/dist）
+npm run e2e                  # 运行 Playwright 浏览器端到端回归测试（零 Token）
+npm run desktop:check        # 桌面壳 Rust 格式化、Clippy 与单元测试
 ```

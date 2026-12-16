@@ -1,9 +1,8 @@
 /**
- * M1 无沙箱警示与安全冻结计划解冻浏览器端到端（Chromium + 真实 Daemon + 真实 SQLite）：
- * - 真实 `store.freezePlan` 触发收件箱高优先级区（高危审批之后、计划审批之前）渲染安全冻结卡片、完整 frozenReason（含 XSS 纯文本校验）与一键解冻；
- * - 后端暂未开启 `/api/projects/:id/trust` 时优雅降级不报错；
- * - 开启无沙箱有效模式时，在项目页、收件箱顶部、左栏项目与底部状态条同步展示无沙箱警示徽章、剩余租期、一键续期与一键撤销；
- * - 覆盖报错态（500 展示错误框与重试按钮）。
+ * M1 无沙箱警示与安全冻结计划解冻浏览器端到端（Chromium + 真实 Daemon/SQLite 冻结收件箱 + Trust/Unfreeze 路由桩）：
+ * - 真实 `store.freezePlan` + 真实 `GET /api/inbox` 验证收件箱高优先级区渲染安全冻结卡片、完整 frozenReason（含 XSS 纯文本校验）；
+ * - 在 T007 尚未合入当前分支前，对 `/api/projects/:id/trust*`、`/api/plans/:id/unfreeze` 与 `/api/overview` 附加字段使用 Playwright `page.route` 桩验证交互（T007 合入后联调切为直连真实接口）；
+ * - 覆盖后端未开启 `/trust` 优雅降级、无沙箱警示徽章与租期/续期/撤销，以及 500 报错态「权限状态未知」防假安全显示。
  *
  * 运行：npm run build && npm run e2e。XKEEL_E2E_SHOTS=<目录> 时另存默认 Clay 主题 1440×900 截图。
  */
@@ -236,10 +235,17 @@ async function run(): Promise<void> {
   await trustPanel.getByTestId('trust-downgraded-reason').waitFor();
   await page.getByTestId('statusbar-sandbox-pill').filter({ hasText: '零信任沙箱' }).waitFor();
 
-  // 报错态：后端返回 500 时如实展示 ErrorBox
+  // 报错态：后端返回 500 时如实展示 ErrorBox，且底部状态条与浮层显示「权限状态未知」（防止假安全显示）
   trustState = 'error';
   await page.reload();
   await trustPanel.getByRole('alert').filter({ hasText: '信任服务暂时不可用' }).waitFor();
+  const unknownBadge = page.getByTestId('statusbar-trust-unknown-badge');
+  await unknownBadge.filter({ hasText: '权限状态未知' }).waitFor();
+  assert.equal(await page.getByTestId('statusbar-sandbox-pill').count(), 0, '报错态绝不假显示绿色零信任沙箱');
+  await unknownBadge.click();
+  const popover = page.getByTestId('trust-statusbar-popover');
+  await popover.getByTestId('trust-popover-unknown-lab').filter({ hasText: '权限状态未知' }).waitFor();
+  await popover.getByTestId('trust-popover-retry-lab').waitFor();
 
   assert.deepEqual(
     consoleErrors.filter((e) => !/Failed to load resource|ERR_FAILED|net::/.test(e)),

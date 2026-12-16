@@ -20,7 +20,10 @@ import {
   isTrustEndpointUnavailableError,
   overviewSupportsTrustApi,
   resolveTrustFetchView,
+  summarizeProjectsTrust,
+  type ProjectTrustFetchResult,
 } from '../src/lib/trust.ts';
+import type { Entry } from '../src/lib/cache.ts';
 import type { FrozenPlanInboxItem, Overview, ProjectTrustResponse } from '../src/lib/types.ts';
 
 describe('收件箱排序（含安全冻结 plan_frozen）', () => {
@@ -230,5 +233,76 @@ describe('项目执行权限与无沙箱信任视图纯逻辑', () => {
     } as unknown as Overview;
     assert.equal(overviewSupportsTrustApi(m1Overview), true);
     assert.equal(frozenPlansCountOf(m1Overview), 2);
+  });
+
+  it('summarizeProjectsTrust 在 /trust 报错时切为 unknown（杜绝假安全显示），无沙箱高危优先并保留未知清单', () => {
+    const projects = [
+      { id: 'a', name: '项目A' },
+      { id: 'b', name: '项目B' },
+    ];
+    const okGuarded: Entry<ProjectTrustFetchResult> = {
+      status: 'ok',
+      refreshing: false,
+      data: {
+        supported: true,
+        data: {
+          projectId: 'a',
+          yamlMode: 'guarded',
+          effectiveMode: 'guarded',
+          unsandboxedGrant: null,
+          grantStatus: 'none',
+          downgradedReason: null,
+        },
+      },
+    };
+    const okUnsandboxed: Entry<ProjectTrustFetchResult> = {
+      status: 'ok',
+      refreshing: false,
+      data: {
+        supported: true,
+        data: {
+          projectId: 'a',
+          yamlMode: 'guarded',
+          effectiveMode: 'unsandboxed',
+          unsandboxedGrant: {
+            projectId: 'a',
+            repoRealpath: '/tmp/a',
+            remoteOriginSafe: '',
+            mode: 'unsandboxed',
+            grantedAt: '2026-12-01T00:00:00Z',
+            expiresAt: '2026-12-31T00:00:00Z',
+            lastUsedAt: '2026-12-15T00:00:00Z',
+            revokedAt: null,
+            revokeReason: null,
+          },
+          grantStatus: 'active',
+          downgradedReason: null,
+        },
+      },
+    };
+    const errEntry: Entry<ProjectTrustFetchResult> = { status: 'error', error: '信任服务 500' };
+    const unsupportedEntry: Entry<ProjectTrustFetchResult> = {
+      status: 'ok',
+      refreshing: false,
+      data: { supported: false, projectId: 'b', fallbackYamlMode: 'guarded' },
+    };
+
+    // 1. 全部安全（含接口未开启降级）→ sandboxed
+    const safeSummary = summarizeProjectsTrust(projects, (id) => (id === 'a' ? okGuarded : unsupportedEntry), now);
+    assert.equal(safeSummary.indicator, 'sandboxed');
+    assert.equal(safeSummary.unknown.length, 0);
+
+    // 2. 任一项目 /trust 报错 → 必须为 unknown，绝不假显示 sandboxed
+    const errSummary = summarizeProjectsTrust(projects, (id) => (id === 'a' ? okGuarded : errEntry), now);
+    assert.equal(errSummary.indicator, 'unknown');
+    assert.equal(errSummary.unknown.length, 1);
+    assert.equal(errSummary.unknown[0]?.projectId, 'b');
+    assert.equal(errSummary.errors.get('b'), '信任服务 500');
+
+    // 3. 同时存在无沙箱与查询报错 → 高危 unsandboxed 优先且仍保留 unknown 明细
+    const mixedSummary = summarizeProjectsTrust(projects, (id) => (id === 'a' ? okUnsandboxed : errEntry), now);
+    assert.equal(mixedSummary.indicator, 'unsandboxed');
+    assert.equal(mixedSummary.unsandboxed.length, 1);
+    assert.equal(mixedSummary.unknown.length, 1);
   });
 });

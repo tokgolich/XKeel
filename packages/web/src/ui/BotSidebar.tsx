@@ -38,7 +38,7 @@ export function BotSidebar(props: { overview: Overview; route: Route; onSearch: 
   const chiefId = o.chief?.id ?? null;
   const employees = [...o.employees].sort((a, b) => (a.id === chiefId ? -1 : b.id === chiefId ? 1 : 0));
   const frozenCount = frozenPlansCountOf(o);
-  const { views: trustViews } = useCachedProjectTrusts(o);
+  const { views: trustViews, errors: trustErrors } = useCachedProjectTrusts(o);
   const [newPlan, setNewPlan] = useState(false);
   const [hireOpen, setHireOpen] = useState(false);
   const [mode, setModeState] = useState<SidebarMode>(loadMode);
@@ -144,6 +144,7 @@ export function BotSidebar(props: { overview: Overview; route: Route; onSearch: 
           {o.projects.length === 0 ? <div className="muted small empty">还没有项目：和总控聊聊要做什么</div> : null}
           {o.projects.map((p) => {
             const trust = trustViews.get(p.id);
+            const trustErr = trustErrors.get(p.id);
             return (
               <button key={p.id} type="button" className={`nav ${r.view === 'project' && r.id === p.id ? 'active' : ''}`} onClick={() => go({ view: 'project', id: p.id })}>
                 <IconFolder size={14} />
@@ -152,6 +153,8 @@ export function BotSidebar(props: { overview: Overview; route: Route; onSearch: 
                   <span className="tag-mini danger" data-testid={`sidebar-unsandboxed-${p.id}`} title={`无沙箱模式生效中${trust.remainingLabel ? ` · 剩 ${trust.remainingLabel}` : ''}`}>
                     无沙箱
                   </span>
+                ) : trustErr ? (
+                  <span className="tag-mini warn" title={`权限状态未知：${trustErr}`}>权限未知</span>
                 ) : (
                   <span className="tag-mini">{p.kind === 'managed' ? '托管' : '关联'}</span>
                 )}

@@ -15,8 +15,9 @@ import {
   overviewSupportsTrustApi,
   projectTrustCacheKey,
   resolveTrustFetchView,
+  summarizeProjectsTrust,
   type ProjectTrustFetchResult,
-  type ProjectTrustView,
+  type ProjectsTrustSummary,
 } from '../lib/trust.ts';
 import type { Overview, PlanRow } from '../lib/types.ts';
 import { CanWrite, ErrorBox, fmtTime, Loadable } from './common.tsx';
@@ -38,11 +39,7 @@ export function useProjectTrust(projectId: string, fallbackYamlMode: 'guarded' |
  * - 新后端（overview 含 M1 能力标识）自动按项目拉取 /trust 并实时响应 SSE；
  * - 旧后端不在首页盲发 404，仅反映已打开项目页后缓存在 QueryCache 中的状态。
  */
-export function useCachedProjectTrusts(overview: Overview, forceLoad = false): {
-  readonly views: ReadonlyMap<string, ProjectTrustView>;
-  readonly unsandboxed: readonly { readonly projectId: string; readonly projectName: string; readonly view: ProjectTrustView }[];
-  readonly anyLoading: boolean;
-} {
+export function useCachedProjectTrusts(overview: Overview, forceLoad = false): ProjectsTrustSummary {
   const cache = useCache();
   const autoLoad = forceLoad || overviewSupportsTrustApi(overview);
   const projectKeySig = overview.projects.map((p) => `${p.id}:${p.executionMode ?? ''}`).join('|');
@@ -75,7 +72,7 @@ export function useCachedProjectTrusts(overview: Overview, forceLoad = false): {
         const e = cache.get<ProjectTrustFetchResult>(projectTrustCacheKey(p.id));
         if (!e) return `${p.id}:none`;
         if (e.status === 'loading') return `${p.id}:loading`;
-        if (e.status === 'error') return `${p.id}:err:${e.error}`;
+        if (e.status === 'error') return `${p.id}:err:${e.error}:${e.data ? 1 : 0}`;
         const d = e.data;
         if (!d.supported) return `${p.id}:unsupported`;
         return `${p.id}:ok:${d.data.effectiveMode}:${d.data.effectiveExpiresAt ?? d.data.unsandboxedGrant?.expiresAt ?? ''}:${d.data.downgradedReason ?? ''}:${e.refreshing ? 1 : 0}`;
@@ -84,24 +81,7 @@ export function useCachedProjectTrusts(overview: Overview, forceLoad = false): {
   );
   void snapshotSig;
 
-  const views = new Map<string, ProjectTrustView>();
-  const unsandboxed: Array<{ readonly projectId: string; readonly projectName: string; readonly view: ProjectTrustView }> = [];
-  let anyLoading = false;
-  const now = Date.now();
-  for (const p of overview.projects) {
-    const entry = cache.get<ProjectTrustFetchResult>(projectTrustCacheKey(p.id));
-    if (!entry) continue;
-    if (entry.status === 'loading') {
-      anyLoading = true;
-      continue;
-    }
-    if (entry.data !== undefined) {
-      const view = resolveTrustFetchView(entry.data, now);
-      views.set(p.id, view);
-      if (view.isUnsandboxed) unsandboxed.push({ projectId: p.id, projectName: p.name, view });
-    }
-  }
-  return { views, unsandboxed, anyLoading };
+  return summarizeProjectsTrust(overview.projects, (id) => cache.get<ProjectTrustFetchResult>(projectTrustCacheKey(id)));
 }
 
 /** 紧凑醒目的无沙箱警示徽章（含剩余租期与临期告警） */
@@ -421,11 +401,12 @@ export function UnsandboxedProjectsStrip(props: { overview: Overview }) {
   );
 }
 
-/** 底部全局状态条权限指示器：平时展示“零信任沙箱”，存在无沙箱项目时切换醒目警示徽章并支持浮层一键操作 */
+/** 底部全局状态条权限指示器：平时展示“零信任沙箱”，报错时展示“权限状态未知”防假安全，存在无沙箱项目时切换醒目警示徽章 */
 export function StatusBarTrustIndicator(props: { overview: Overview }) {
+  const cache = useCache();
   const canWrite = useContext(CanWrite);
   const [open, setOpen] = useState(false);
-  const { views, unsandboxed, anyLoading } = useCachedProjectTrusts(props.overview, open);
+  const { views, errors, unsandboxed, unknown, anyLoading, indicator } = useCachedProjectTrusts(props.overview, open);
   const { run, pending, error } = useAction();
 
   // Esc 关闭浮层
@@ -439,28 +420,44 @@ export function StatusBarTrustIndicator(props: { overview: Overview }) {
   }, [open]);
 
   const first = unsandboxed[0];
-  const hasUnsandboxed = unsandboxed.length > 0;
+  const pillClass = indicator === 'unsandboxed' ? 'unsandboxed' : indicator === 'unknown' ? 'unknown' : '';
+  const pillTestId =
+    indicator === 'unsandboxed'
+      ? 'statusbar-unsandboxed-badge'
+      : indicator === 'unknown'
+        ? 'statusbar-trust-unknown-badge'
+        : 'statusbar-sandbox-pill';
+  const pillTitle =
+    indicator === 'unsandboxed'
+      ? `警示：${unsandboxed.map((u) => `${u.projectName}（剩 ${u.view.remainingLabel ?? '未知'}）`).join('、')} 处于无沙箱模式${unknown.length ? `；另有 ${unknown.length} 个项目权限查询失败` : ''}，点击快速撤销或续期`
+      : indicator === 'unknown'
+        ? `权限状态未知：${unknown.map((u) => `${u.projectName}（${u.error}）`).join('、')}，请点击查看并重试`
+        : '员工进程默认运行在 OS 级零信任沙箱与风控审批防线内；点击查看各项目权限状态';
 
   return (
     <>
       <button
         type="button"
-        className={`sandbox-pill ${hasUnsandboxed ? 'unsandboxed' : ''}`}
-        data-testid={hasUnsandboxed ? 'statusbar-unsandboxed-badge' : 'statusbar-sandbox-pill'}
+        className={`sandbox-pill ${pillClass}`.trim()}
+        data-testid={pillTestId}
         aria-expanded={open}
-        title={
-          hasUnsandboxed
-            ? `警示：${unsandboxed.map((u) => `${u.projectName}（剩 ${u.view.remainingLabel ?? '未知'}）`).join('、')} 处于无沙箱模式，点击快速撤销或续期`
-            : '员工进程默认运行在 OS 级零信任沙箱与风控审批防线内；点击查看各项目权限状态'
-        }
+        title={pillTitle}
         onClick={() => setOpen((v) => !v)}
       >
-        {hasUnsandboxed ? <IconShieldAlert size={12} /> : <IconShieldCheck size={12} />}
-        {hasUnsandboxed
+        {indicator === 'unsandboxed' ? (
+          <IconShieldAlert size={12} />
+        ) : indicator === 'unknown' ? (
+          <IconAlertTriangle size={12} />
+        ) : (
+          <IconShieldCheck size={12} />
+        )}
+        {indicator === 'unsandboxed'
           ? unsandboxed.length === 1 && first
-            ? `无沙箱警示：${first.projectName}${first.view.remainingLabel ? ` · 剩 ${first.view.remainingLabel}` : ''}`
-            : `无沙箱警示：${unsandboxed.length} 个项目`
-          : '零信任沙箱'}
+            ? `无沙箱警示：${first.projectName}${first.view.remainingLabel ? ` · 剩 ${first.view.remainingLabel}` : ''}${unknown.length ? ` · ${unknown.length} 项未知` : ''}`
+            : `无沙箱警示：${unsandboxed.length} 个项目${unknown.length ? ` · ${unknown.length} 项未知` : ''}`
+          : indicator === 'unknown'
+            ? `权限状态未知${unknown.length > 1 ? `（${unknown.length}）` : ''}`
+            : '零信任沙箱'}
       </button>
 
       {open ? (
@@ -475,7 +472,9 @@ export function StatusBarTrustIndicator(props: { overview: Overview }) {
             <div className="trust-popover-list">
               {props.overview.projects.map((p) => {
                 const v = views.get(p.id);
-                const invalidate = [projectTrustCacheKey(p.id), 'overview', 'inbox'];
+                const err = errors.get(p.id);
+                const key = projectTrustCacheKey(p.id);
+                const invalidate = [key, 'overview', 'inbox'];
                 return (
                   <div key={p.id} className="trust-popover-row">
                     <div className="trust-popover-meta">
@@ -489,15 +488,26 @@ export function StatusBarTrustIndicator(props: { overview: Overview }) {
                       >
                         <strong>{p.name}</strong>
                       </button>
-                      {!v ? (
-                        <span className="small muted">{anyLoading ? '加载中…' : '默认受控沙箱'}</span>
+                      {err ? (
+                        <>
+                          {v?.isUnsandboxed ? <UnsandboxedBadge remainingLabel={v.remainingLabel} expiringSoon={v.expiringSoon} compact /> : null}
+                          <span className="tag-mini warn" data-testid={`trust-popover-unknown-${p.id}`} title={err}>权限状态未知</span>
+                        </>
+                      ) : !v ? (
+                        <span className="small muted">{anyLoading ? '加载中…' : '未查询'}</span>
                       ) : v.isUnsandboxed ? (
                         <UnsandboxedBadge remainingLabel={v.remainingLabel} expiringSoon={v.expiringSoon} compact />
                       ) : (
                         <span className="tag-mini">{EXECUTION_MODE_LABEL[v.effectiveMode]}</span>
                       )}
                     </div>
-                    {v?.isUnsandboxed ? (
+                    {err ? (
+                      <div className="row trust-popover-actions">
+                        <button type="button" className="small" data-testid={`trust-popover-retry-${p.id}`} onClick={() => cache.invalidate(key)}>
+                          重试
+                        </button>
+                      </div>
+                    ) : v?.isUnsandboxed ? (
                       <div className="row trust-popover-actions">
                         <button
                           type="button"

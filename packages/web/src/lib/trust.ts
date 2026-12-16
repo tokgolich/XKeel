@@ -4,6 +4,7 @@
  * - 识别后端尚未开启 /trust 接口时的 404/405/501 优雅降级（不误吞真实业务 404 或 5xx 错误）。
  */
 import { ApiError, apiGet } from './api.ts';
+import type { Entry } from './cache.ts';
 import type { ExecutionMode, Overview, ProjectTrustGrant, ProjectTrustResponse, TrustGrantEvaluation, TrustGrantStatus } from './types.ts';
 
 export const TRUST_LEASE_DAYS = 30;
@@ -247,4 +248,50 @@ export async function fetchProjectTrust(projectId: string, fallbackYamlMode: 'gu
 /** 把拉取结果转为视图模型 */
 export function resolveTrustFetchView(result: ProjectTrustFetchResult, nowMs = Date.now()): ProjectTrustView {
   return result.supported ? deriveProjectTrustView(result.data, nowMs) : deriveUnavailableTrustView(result.projectId, result.fallbackYamlMode);
+}
+
+export type TrustIndicatorTone = 'unsandboxed' | 'unknown' | 'sandboxed';
+
+export interface ProjectsTrustSummary {
+  readonly views: ReadonlyMap<string, ProjectTrustView>;
+  readonly errors: ReadonlyMap<string, string>;
+  readonly unsandboxed: readonly { readonly projectId: string; readonly projectName: string; readonly view: ProjectTrustView }[];
+  readonly unknown: readonly { readonly projectId: string; readonly projectName: string; readonly error: string }[];
+  readonly anyLoading: boolean;
+  /** 顶部/底部指示器口径：无沙箱最高危优先 → 存在 /trust 报错为 unknown（防假安全显示）→ 其余为 sandboxed */
+  readonly indicator: TrustIndicatorTone;
+}
+
+/** 聚合全部项目的信任缓存条目（纯函数，防止 /trust 报错时误显示绿色“零信任沙箱”） */
+export function summarizeProjectsTrust(
+  projects: ReadonlyArray<{ readonly id: string; readonly name: string }>,
+  getEntry: (projectId: string) => Entry<ProjectTrustFetchResult> | undefined,
+  nowMs = Date.now(),
+): ProjectsTrustSummary {
+  const views = new Map<string, ProjectTrustView>();
+  const errors = new Map<string, string>();
+  const unsandboxed: Array<{ readonly projectId: string; readonly projectName: string; readonly view: ProjectTrustView }> = [];
+  const unknown: Array<{ readonly projectId: string; readonly projectName: string; readonly error: string }> = [];
+  let anyLoading = false;
+
+  for (const p of projects) {
+    const entry = getEntry(p.id);
+    if (!entry) continue;
+    if (entry.status === 'loading') {
+      anyLoading = true;
+      continue;
+    }
+    if (entry.status === 'error') {
+      errors.set(p.id, entry.error);
+      unknown.push({ projectId: p.id, projectName: p.name, error: entry.error });
+    }
+    if (entry.data !== undefined) {
+      const view = resolveTrustFetchView(entry.data, nowMs);
+      views.set(p.id, view);
+      if (view.isUnsandboxed) unsandboxed.push({ projectId: p.id, projectName: p.name, view });
+    }
+  }
+
+  const indicator: TrustIndicatorTone = unsandboxed.length > 0 ? 'unsandboxed' : unknown.length > 0 ? 'unknown' : 'sandboxed';
+  return { views, errors, unsandboxed, unknown, anyLoading, indicator };
 }
