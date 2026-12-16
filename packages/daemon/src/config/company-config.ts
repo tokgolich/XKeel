@@ -13,11 +13,11 @@
  * 热加载：文件变化 → 重新解析 + Zod 校验；校验失败时**保留旧配置**并上报错误，绝不让 Daemon 挂掉。
  * 运行中的任务使用派单时写入的 employee_snapshot，不受热改影响（RFC §5）。
  */
-import { existsSync, readdirSync, readFileSync, watch, type FSWatcher } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, watch, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
-import { AGENT_CREDENTIAL_PATHS, normalizePath, PROTECTED_HOME_DIRS } from '@xkeel/core';
+import { AGENT_CREDENTIAL_PATHS, PROTECTED_HOME_DIRS } from '@xkeel/core';
 import {
   isValidTimezone,
   minIntervalMinutes,
@@ -297,6 +297,39 @@ export interface LoadCompanyConfigOptions {
 }
 
 const foldPathCase = (p: string): string => (process.platform === 'darwin' ? p.toLowerCase() : p);
+const DARWIN_DATA_VOL_PREFIX_RE = /^\/System\/Volumes\/Data(?=\/|$)/i;
+
+function resolveLongestExistingNative(p: string): string {
+  const abs = path.resolve('/', p);
+  let existing = abs;
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      const real = realpathSync.native(existing);
+      return rest.length ? path.join(real, ...rest.reverse()) : real;
+    } catch {
+      const parent = path.dirname(existing);
+      if (parent === existing) return abs;
+      rest.push(path.basename(existing));
+      existing = parent;
+    }
+  }
+}
+
+/**
+ * 面向安全校验的路径规范化（H3）：
+ * 1. 对最长已存在前缀调用 realpathSync.native（解析符号链接及 macOS 规范大小写）；
+ * 2. 在 macOS 下剥离 APFS firmlink 前缀 `/System/Volumes/Data` 后再次解析符号链接，
+ *    将 `/var`、`/private/var`、`/System/Volumes/Data/Users/...` 等别名统一到真实根路径。
+ */
+export function canonicalizeSecurityPath(rawPath: string): string {
+  let resolved = resolveLongestExistingNative(rawPath);
+  if (process.platform === 'darwin' && DARWIN_DATA_VOL_PREFIX_RE.test(resolved)) {
+    const stripped = resolved.replace(DARWIN_DATA_VOL_PREFIX_RE, '') || '/';
+    resolved = resolveLongestExistingNative(stripped);
+  }
+  return resolved;
+}
 
 function isInsidePath(child: string, parent: string): boolean {
   const rel = path.relative(foldPathCase(parent), foldPathCase(child));
@@ -319,20 +352,27 @@ function validateProjectSandboxPaths(
   ctx: { readonly homeDir: string; readonly realCompanyDir: string; readonly dataDir: string },
   issues: string[],
 ): void {
-  const normHome = normalizePath(ctx.homeDir, '/');
-  const normCompanyCfg = normalizePath(path.join(ctx.realCompanyDir, '.xkeel'), '/');
-  const normDataDir = normalizePath(ctx.dataDir, '/');
+  const normHome = canonicalizeSecurityPath(ctx.homeDir);
+  const normCompanyCfg = canonicalizeSecurityPath(path.join(ctx.realCompanyDir, '.xkeel'));
+  const normDataDir = canonicalizeSecurityPath(ctx.dataDir);
 
   const forbidden: Array<{ readonly path: string; readonly label: string }> = [
-    ...PROTECTED_HOME_DIRS.map((dir) => ({ path: normalizePath(path.join(normHome, dir), '/'), label: `受保护目录 ~/${dir}` })),
-    ...AGENT_CREDENTIAL_PATHS.map((cred) => ({ path: normalizePath(path.join(normHome, cred), '/'), label: `Agent 凭据路径 ~/${cred}` })),
+    ...PROTECTED_HOME_DIRS.map((dir) => ({ path: canonicalizeSecurityPath(path.join(normHome, dir)), label: `受保护目录 ~/${dir}` })),
+    ...AGENT_CREDENTIAL_PATHS.map((cred) => ({ path: canonicalizeSecurityPath(path.join(normHome, cred)), label: `Agent 凭据路径 ~/${cred}` })),
     { path: normCompanyCfg, label: `公司配置目录 ${normCompanyCfg}` },
     { path: normDataDir, label: `Daemon 运行态目录 ${normDataDir}` },
   ];
 
+  // 若 dataDir 本身是符号链接（含尚未建目标的断链），同时保护逻辑符号链接路径
+  const rawDataAbs = path.resolve('/', ctx.dataDir);
+  const logicalDataDir = path.join(canonicalizeSecurityPath(path.dirname(rawDataAbs)), path.basename(rawDataAbs));
+  if (foldPathCase(logicalDataDir) !== foldPathCase(normDataDir)) {
+    forbidden.push({ path: logicalDataDir, label: `Daemon 运行态目录 ${logicalDataDir}` });
+  }
+
   const checkList = (field: 'sandbox.extraRead' | 'sandbox.extraWrite', list: readonly string[]): void => {
     for (const raw of list) {
-      const candidate = normalizePath(expandTildePath(raw, normHome), '/');
+      const candidate = canonicalizeSecurityPath(expandTildePath(raw, normHome));
       if (foldPathCase(candidate) === '/') {
         issues.push(`projects/${projectId}.yaml：${field}「${raw}」不能指向根目录 /`);
         continue;

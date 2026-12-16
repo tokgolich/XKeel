@@ -252,7 +252,7 @@ export const MIGRATIONS: readonly Migration[] = [
         machine_id_hash      TEXT NOT NULL,
         repo_realpath        TEXT NOT NULL,
         remote_origin_safe   TEXT NOT NULL DEFAULT '',
-        mode                 TEXT NOT NULL,
+        mode                 TEXT NOT NULL CHECK (mode = 'unsandboxed'),
         granted_at           TEXT NOT NULL,
         expires_at           TEXT NOT NULL,
         last_used_at         TEXT NOT NULL,

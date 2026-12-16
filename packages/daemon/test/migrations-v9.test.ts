@@ -14,7 +14,8 @@ import { after, describe, it } from 'node:test';
 import { initialPlan, initialTask } from '@xkeel/core';
 
 import { MIGRATIONS, migrate } from '../src/db/migrations.ts';
-import { Store } from '../src/db/store.ts';
+import { MAX_SANDBOX_DENIAL_LENGTH, MAX_SANDBOX_DENIALS, Store } from '../src/db/store.ts';
+import { Workflow } from '../src/domain/workflow.ts';
 import { EventBus } from '../src/events/bus.ts';
 
 const roots: string[] = [];
@@ -177,11 +178,23 @@ describe('Store v9 读写接口', () => {
     return { store, plan, task };
   }
 
-  it('project_trust_grants CRUD：upsert / get / list / touchUsed / revoke', () => {
+  it('project_trust_grants CRUD：upsert / get / list / touchUsed / revoke；DDL CHECK 拒绝非 unsandboxed', () => {
     const { store } = setupStore();
     try {
       assert.equal(store.getProjectTrustGrant('proj1'), null);
       assert.deepEqual(store.listProjectTrustGrants(), []);
+
+      // DDL CHECK 约束拒绝非法 mode
+      assert.throws(
+        () =>
+          store.db
+            .prepare(
+              `INSERT INTO project_trust_grants (project_id, machine_id_hash, repo_realpath, remote_origin_safe, mode, granted_at, expires_at, last_used_at)
+               VALUES ('bad', 'h', '/tmp', '', 'guarded', '2026-12-01T00:00:00Z', '2026-12-31T00:00:00Z', '2026-12-01T00:00:00Z')`,
+            )
+            .run(),
+        /CHECK constraint failed/i,
+      );
 
       const g1 = store.upsertProjectTrustGrant({
         projectId: 'proj1',
@@ -267,26 +280,39 @@ describe('Store v9 读写接口', () => {
     }
   });
 
-  it('plans：过夜配置、inputTrust 单调不可放宽、冻结与解冻', () => {
+  it('plans：默认 inputTrust 为 untrusted_external（H1）、过夜配置、单调不可放宽、冻结原因追加与解冻', () => {
     const { store } = setupStore();
     try {
-      const p1 = store.setPlanOvernight('p1', { enabled: true, deadlineAt: '2026-12-17T08:00:00.000Z', maxCrashResumes: 5 });
+      // H1：Store.insertPlan 与 Workflow.createPlan 不传 inputTrust 时一律默认 untrusted_external
+      assert.equal(store.getPlan('p1')?.inputTrust, 'untrusted_external', 'insertPlan 不传 inputTrust 默认 untrusted_external');
+      const wf = new Workflow(store);
+      const wfPlan = wf.createPlan({ projectId: 'proj1', title: '未标来源计划', goal: '测试' });
+      assert.equal(wfPlan.inputTrust, 'untrusted_external', 'Workflow.createPlan 不传 inputTrust 默认 untrusted_external');
+      const trustedPlan = wf.createPlan({ projectId: 'proj1', title: '显式本地计划', goal: '测试', inputTrust: 'trusted_local' });
+      assert.equal(trustedPlan.inputTrust, 'trusted_local');
+
+      const p1 = store.setPlanOvernight(trustedPlan.id, { enabled: true, deadlineAt: '2026-12-17T08:00:00.000Z', maxCrashResumes: 5 });
       assert.equal(p1.overnightEnabled, true);
       assert.equal(p1.overnightDeadlineAt, '2026-12-17T08:00:00.000Z');
       assert.equal(p1.maxCrashResumes, 5);
 
-      assert.throws(() => store.setPlanOvernight('p1', { enabled: true, maxCrashResumes: -1 }), /非负整数/);
+      assert.throws(() => store.setPlanOvernight(trustedPlan.id, { enabled: true, maxCrashResumes: -1 }), /非负整数/);
 
       // 单调收紧：trusted_local -> untrusted_external，之后试图改回 trusted_local 必须保持 untrusted_external
-      assert.equal(store.getPlan('p1')?.inputTrust, 'trusted_local');
-      assert.equal(store.tightenPlanInputTrust('p1', 'trusted_local').inputTrust, 'trusted_local');
-      assert.equal(store.tightenPlanInputTrust('p1', 'untrusted_external').inputTrust, 'untrusted_external');
-      assert.equal(store.tightenPlanInputTrust('p1', 'trusted_local').inputTrust, 'untrusted_external', '一旦收紧不可放宽回 trusted_local');
+      assert.equal(store.tightenPlanInputTrust(trustedPlan.id, 'trusted_local').inputTrust, 'trusted_local');
+      assert.equal(store.tightenPlanInputTrust(trustedPlan.id, 'untrusted_external').inputTrust, 'untrusted_external');
+      assert.equal(store.tightenPlanInputTrust(trustedPlan.id, 'trusted_local').inputTrust, 'untrusted_external', '一旦收紧不可放宽回 trusted_local');
 
-      // 冻结与解冻
+      // 冻结原因保留首次并追加新原因（去重），不静默覆盖
       assert.throws(() => store.freezePlan('p1', '   '), /冻结原因不能为空/);
-      const frozen = store.freezePlan('p1', '检测到 core.fsmonitor 被篡改');
-      assert.equal(frozen.frozenReason, '检测到 core.fsmonitor 被篡改');
+      const frozen1 = store.freezePlan('p1', '检测到 core.fsmonitor 被篡改');
+      assert.equal(frozen1.frozenReason, '检测到 core.fsmonitor 被篡改');
+      const frozen2 = store.freezePlan('p1', '检测到 .git/hooks 新增 post-checkout');
+      assert.equal(frozen2.frozenReason, '检测到 core.fsmonitor 被篡改\n检测到 .git/hooks 新增 post-checkout');
+      // 相同原因不重复追加
+      const frozenDup = store.freezePlan('p1', '检测到 core.fsmonitor 被篡改');
+      assert.equal(frozenDup.frozenReason, frozen2.frozenReason);
+
       const unfrozen = store.unfreezePlan('p1');
       assert.equal(unfrozen.frozenReason, null);
     } finally {
@@ -294,7 +320,7 @@ describe('Store v9 读写接口', () => {
     }
   });
 
-  it('tasks：权限档位、会话归属、活动进程组、快照、分离自动续跑计数与沙箱拒绝去重追加', () => {
+  it('tasks：权限档位、会话归属、活动进程组、快照、分离续跑计数与沙箱拒绝去重/截断/坏数据容错（M5）', () => {
     const { store } = setupStore();
     try {
       const tMode = store.setTaskEffectiveMode('t1', 'auto_in_sandbox', 'unsandboxed');
@@ -343,11 +369,24 @@ describe('Store v9 读写接口', () => {
       assert.equal(c1.rateLimitResumeCount, 2, '崩溃续跑绝不挤占限流计数');
       assert.equal(c1.crashResumeCount, 1);
 
-      // 沙箱拒绝去重追加
-      const d1 = store.appendTaskSandboxDenials('t1', ['/Users/me/.ssh/id_rsa', '  /etc/secret ', '', '/Users/me/.ssh/id_rsa']);
-      assert.deepEqual(d1.sandboxDenials, ['/Users/me/.ssh/id_rsa', '/etc/secret']);
-      const d2 = store.appendTaskSandboxDenials('t1', ['/etc/secret', '/tmp/xkeel-cli.sock']);
-      assert.deepEqual(d2.sandboxDenials, ['/Users/me/.ssh/id_rsa', '/etc/secret', '/tmp/xkeel-cli.sock']);
+      // 沙箱拒绝去重追加 + 单条长度截断（1024）+ 总条数上限（200）
+      const overLong = 'x'.repeat(MAX_SANDBOX_DENIAL_LENGTH + 50);
+      const d1 = store.appendTaskSandboxDenials('t1', ['/Users/me/.ssh/id_rsa', '  /etc/secret ', '', '/Users/me/.ssh/id_rsa', overLong]);
+      assert.equal(d1.sandboxDenials.length, 3);
+      assert.equal(d1.sandboxDenials[0], '/Users/me/.ssh/id_rsa');
+      assert.equal(d1.sandboxDenials[1], '/etc/secret');
+      assert.equal(d1.sandboxDenials[2]?.length, MAX_SANDBOX_DENIAL_LENGTH);
+
+      const many = Array.from({ length: MAX_SANDBOX_DENIALS + 30 }, (_, i) => `/denied/path/${i}`);
+      const dCapped = store.appendTaskSandboxDenials('t1', many);
+      assert.equal(dCapped.sandboxDenials.length, MAX_SANDBOX_DENIALS, '总条数严格封顶 200');
+
+      // M5：单条任务 sandbox_denials_json 损坏时 listTasks / getTask 安全回落 [] 不崩溃
+      store.db.prepare("UPDATE tasks SET sandbox_denials_json = '{broken-json' WHERE id = 't1'").run();
+      assert.deepEqual(store.getTask('t1')?.sandboxDenials, []);
+      assert.equal(store.listTasks().length, 1);
+      store.db.prepare('UPDATE tasks SET sandbox_denials_json = \'{"not":"array"}\' WHERE id = \'t1\'').run();
+      assert.deepEqual(store.getTask('t1')?.sandboxDenials, []);
     } finally {
       store.close();
     }

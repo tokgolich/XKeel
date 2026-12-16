@@ -349,6 +349,20 @@ const toExecutionMode = (v: string | null | undefined): ExecutionMode =>
 const toOptionalExecutionMode = (v: string | null | undefined): ExecutionMode | null =>
   v === 'guarded' || v === 'auto_in_sandbox' || v === 'unsandboxed' ? v : null;
 
+export const MAX_SANDBOX_DENIALS = 200;
+export const MAX_SANDBOX_DENIAL_LENGTH = 1024;
+
+function parseSandboxDenials(raw: string | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x): x is string => typeof x === 'string');
+  } catch {
+    return [];
+  }
+}
+
 const toTask = (r: RawTask): TaskRow => ({
   id: r.id,
   planId: r.plan_id,
@@ -373,7 +387,7 @@ const toTask = (r: RawTask): TaskRow => ({
   resumeAfterAt: r.resume_after_at ?? null,
   rateLimitResumeCount: r.rate_limit_resume_count ?? 0,
   crashResumeCount: r.crash_resume_count ?? 0,
-  sandboxDenials: r.sandbox_denials_json ? (JSON.parse(r.sandbox_denials_json) as string[]) : [],
+  sandboxDenials: parseSandboxDenials(r.sandbox_denials_json),
   result: parseOrNull(r.result_json),
   verify: parseOrNull(r.verify_json),
   diffStat: r.diff_stat,
@@ -719,12 +733,14 @@ export class Store {
     goal: string;
     state: PlanState;
     ctx: PlanCtx;
+    /** 计划输入来源；未显式提供或非法值一律按 AC-4.3 默认 'untrusted_external'（来源不明取严） */
     inputTrust?: InputTrust;
     overnightEnabled?: boolean;
     overnightDeadlineAt?: string | null;
     maxCrashResumes?: number;
   }): PlanRow {
     const now = new Date().toISOString();
+    const inputTrust: InputTrust = p.inputTrust === 'trusted_local' ? 'trusted_local' : 'untrusted_external';
     this.db
       .prepare(
         `INSERT INTO plans (id, project_id, title, goal, state, ctx_json, input_trust, overnight_enabled, overnight_deadline_at, max_crash_resumes, version, created_at, updated_at)
@@ -737,7 +753,7 @@ export class Store {
         p.goal,
         p.state,
         JSON.stringify(p.ctx),
-        p.inputTrust ?? 'trusted_local',
+        inputTrust,
         p.overnightEnabled ? 1 : 0,
         p.overnightDeadlineAt ?? null,
         p.maxCrashResumes ?? 3,
@@ -898,13 +914,21 @@ export class Store {
     return this.getPlan(planId) as PlanRow;
   }
 
-  /** 冻结计划：写入冻结原因，阻断后续派发、审批合并与外部认领 */
+  /** 冻结计划：写入冻结原因，阻断后续派发、审批合并与外部认领；已有冻结原因时保留首次原因并追加新原因（去重） */
   freezePlan(planId: string, reason: string): PlanRow {
     const trimmed = reason.trim();
     if (!trimmed) throw new Error('冻结原因不能为空');
-    const r = this.db.prepare('UPDATE plans SET frozen_reason = ?, updated_at = ? WHERE id = ?').run(trimmed, new Date().toISOString(), planId);
-    if (r.changes !== 1) throw new Error(`plans ${planId} 不存在`);
-    return this.getPlan(planId) as PlanRow;
+    return this.transaction(() => {
+      const existing = this.getPlan(planId);
+      if (!existing) throw new Error(`plans ${planId} 不存在`);
+      let nextReason = trimmed;
+      if (existing.frozenReason) {
+        const parts = existing.frozenReason.split('\n');
+        nextReason = parts.includes(trimmed) ? existing.frozenReason : `${existing.frozenReason}\n${trimmed}`;
+      }
+      this.db.prepare('UPDATE plans SET frozen_reason = ?, updated_at = ? WHERE id = ?').run(nextReason, new Date().toISOString(), planId);
+      return this.getPlan(planId) as PlanRow;
+    });
   }
 
   /** 老板经控制台核查后显式解冻计划 */
@@ -969,15 +993,16 @@ export class Store {
     return this.getTask(taskId) as TaskRow;
   }
 
-  /** 去重追加任务的沙箱 EPERM / 路径拒绝记录 */
+  /** 去重追加任务的沙箱 EPERM / 路径拒绝记录（上限 200 条、每条最长 1024 字符） */
   appendTaskSandboxDenials(taskId: string, denials: readonly string[]): TaskRow {
     return this.transaction(() => {
       const task = this.getTask(taskId);
       if (!task) throw new Error(`tasks ${taskId} 不存在`);
-      const seen = new Set(task.sandboxDenials);
-      const merged = [...task.sandboxDenials];
+      const merged = task.sandboxDenials.slice(0, MAX_SANDBOX_DENIALS);
+      const seen = new Set(merged);
       for (const raw of denials) {
-        const entry = raw.trim();
+        if (merged.length >= MAX_SANDBOX_DENIALS) break;
+        const entry = raw.trim().slice(0, MAX_SANDBOX_DENIAL_LENGTH);
         if (!entry || seen.has(entry)) continue;
         seen.add(entry);
         merged.push(entry);

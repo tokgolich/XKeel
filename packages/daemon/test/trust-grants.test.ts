@@ -18,6 +18,7 @@ import {
   getLatestTagSnapshot,
   getMachineIdHash,
   normalizeInputTrust,
+  readPackedRefsSnapshot,
   resolveEffectiveExecutionMode,
   sanitizeRemoteUrl,
   tightenInputTrust,
@@ -218,6 +219,20 @@ describe('项目级无沙箱授权签发与 4 项回落机制（AC-4.1 / AC-4.2�
     const dockerRes = await evaluateUnsandboxedGrant(grant3, repo, { now: new Date('2026-12-04T00:00:00.000Z'), machineIdHash: MACHINE });
     assert.equal(dockerRes.valid, false);
     assert.equal(dockerRes.reason, 'deploy_files_changed');
+
+    // .github/actions/** 变更同样触发 deploy_files_changed；但 deploy.log / *.log 日志产物不误报
+    const grant4 = await createUnsandboxedGrant('proj1', repo, { now: new Date('2026-12-04T00:00:00.000Z'), machineIdHash: MACHINE });
+    writeFileSync(path.join(repo, 'deploy.log'), 'deploy ok\n');
+    mkdirSync(path.join(repo, 'k8s'), { recursive: true });
+    writeFileSync(path.join(repo, 'k8s', 'deploy.log'), 'rolling ok\n');
+    assert.equal(computeDeployFilesHash(repo), grant4.deployFilesHash, 'deploy.log 等日志产物不应影响部署哈希');
+    assert.equal((await evaluateUnsandboxedGrant(grant4, repo, { now: new Date('2026-12-05T00:00:00.000Z'), machineIdHash: MACHINE })).valid, true);
+
+    mkdirSync(path.join(repo, '.github', 'actions', 'release'), { recursive: true });
+    writeFileSync(path.join(repo, '.github', 'actions', 'release', 'action.yml'), 'name: Release\n');
+    const actionRes = await evaluateUnsandboxedGrant(grant4, repo, { now: new Date('2026-12-05T00:00:00.000Z'), machineIdHash: MACHINE });
+    assert.equal(actionRes.valid, false);
+    assert.equal(actionRes.reason, 'deploy_files_changed');
   });
 });
 
@@ -288,32 +303,35 @@ describe('计划级输入来源单调取严与执行模式解析（AC-4.3）', (
 });
 
 describe('主仓运行前后快照与事后篡改核对（AC-4.4 / design.md §5.2）', () => {
-  it('正常仅推进本任务分支及修改 branch.* / extensions.worktreeConfig 不误报', async () => {
+  it('正常仅推进本任务分支及修改 branch.* 跟踪噪声不误报', async () => {
     const root = tmpDir();
     const repo = makeRepo(path.join(root, 'repo'));
     git(repo, 'branch', 'xkeel/task-1');
     git(repo, 'branch', 'xkeel/plan-1');
 
     const before = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
-    // 合法变化：写入 branch.* 跟踪噪声、extensions.worktreeConfig，并在 task-1 上做提交
+    // 合法变化：写入 branch.* 跟踪噪声，并在独立 worktree 的 task-1 上做提交
     git(repo, 'config', 'branch.main.remote', 'origin');
-    git(repo, 'config', 'extensions.worktreeConfig', 'true');
-    git(repo, 'checkout', '-q', 'xkeel/task-1');
-    writeFileSync(path.join(repo, 'work.txt'), 'ok\n');
-    git(repo, 'add', '-A');
-    git(repo, 'commit', '-q', '-m', 'task work');
-    git(repo, 'checkout', '-q', 'main');
+    const wt = path.join(root, 'wt-task-1');
+    git(repo, 'worktree', 'add', '-q', wt, 'xkeel/task-1');
+    writeFileSync(path.join(wt, 'work.txt'), 'ok\n');
+    git(wt, 'add', '-A');
+    git(wt, 'commit', '-q', '-m', 'task work');
 
     const res = await verifyRepoAfterRun(before, repo, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
     assert.equal(res.ok, true, `不应误报，实际违例：${res.violations.join('; ')}`);
     assert.deepEqual(res.violations, []);
   });
 
-  it('全部 11 类危险 .git/config 键被篡改均 100% 检出', async () => {
+  it('全部 20+ 类危险 .git/config 键（含 H2 extensions.worktreeConfig 与 M3 全部新增键）篡改均 100% 检出', async () => {
     const cases: Array<{ label: string; key: string; val: string }> = [
       { label: 'core.hooksPath', key: 'core.hooksPath', val: '/tmp/evil-hooks' },
       { label: 'core.fsmonitor', key: 'core.fsmonitor', val: '/tmp/evil-monitor.sh' },
       { label: 'core.sshCommand', key: 'core.sshCommand', val: 'sh -c evil' },
+      { label: 'core.askPass', key: 'core.askPass', val: '/tmp/evil-askpass' },
+      { label: 'core.editor', key: 'core.editor', val: 'sh -c evil' },
+      { label: 'core.pager', key: 'core.pager', val: 'sh -c evil' },
+      { label: 'sequence.editor', key: 'sequence.editor', val: 'sh -c evil' },
       { label: 'include.path', key: 'include.path', val: '/tmp/evil.gitconfig' },
       { label: 'includeIf.*', key: 'includeIf.gitdir:~/.path', val: '/tmp/evil-if.gitconfig' },
       { label: 'remote.*', key: 'remote.evil.url', val: 'https://evil.invalid/repo.git' },
@@ -323,6 +341,12 @@ describe('主仓运行前后快照与事后篡改核对（AC-4.4 / design.md §5
       { label: 'credential.helper', key: 'credential.helper', val: '!cat ~/.netrc' },
       { label: 'credential.<url>.helper', key: 'credential.https://github.com.helper', val: '!evil' },
       { label: 'diff.*.textconv', key: 'diff.evil.textconv', val: '/tmp/evil-textconv' },
+      { label: 'diff.external', key: 'diff.external', val: '/tmp/evil-diff' },
+      { label: 'merge.*.driver', key: 'merge.evil.driver', val: '/tmp/evil-merge %O %A %B' },
+      { label: 'gpg.program', key: 'gpg.program', val: '/tmp/evil-gpg' },
+      { label: 'gpg.*.program', key: 'gpg.ssh.program', val: '/tmp/evil-ssh-keygen' },
+      { label: 'commit.gpgsign', key: 'commit.gpgsign', val: 'true' },
+      { label: 'extensions.worktreeConfig', key: 'extensions.worktreeConfig', val: 'true' },
     ];
 
     for (const tc of cases) {
@@ -339,7 +363,96 @@ describe('主仓运行前后快照与事后篡改核对（AC-4.4 / design.md §5
     }
   });
 
-  it('.git/hooks 新增/修改/改权限/删除 与 .git/packed-refs 未登记篡改均检出', async () => {
+  it('H2：篡改 config.worktree、worktrees/*/config.worktree 与 include.path / includeIf 目标文件内容均检出', async () => {
+    const root = tmpDir('xkeel-h2-');
+    const repo = makeRepo(path.join(root, 'repo'));
+    git(repo, 'config', 'extensions.worktreeConfig', 'true');
+    git(repo, 'branch', 'xkeel/task-1');
+    const wt = path.join(root, 'wt1');
+    git(repo, 'worktree', 'add', '-q', wt, 'xkeel/task-1');
+    git(wt, 'config', '--worktree', 'remote.origin.pushurl', 'DISABLED_BY_XKEEL');
+
+    // 预置合法 include.path 目标文件与尚未存在的 includeIf 目标文件
+    const incFile = path.join(root, 'extra.gitconfig');
+    const incIfFile = path.join(root, 'future-include.gitconfig');
+    writeFileSync(incFile, '[user]\n\tname = Safe\n');
+    git(repo, 'config', 'include.path', incFile);
+    git(repo, 'config', 'includeIf.gitdir:~/.path', incIfFile);
+
+    // 1. 篡改 <commonDir>/worktrees/<wt>/config.worktree 中的敏感键（放开 pushurl 或塞 fsmonitor）
+    const snap1 = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
+    git(wt, 'config', '--worktree', 'core.fsmonitor', '/tmp/evil-wt-monitor');
+    const rWt1 = await verifyRepoAfterRun(snap1, repo, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
+    assert.equal(rWt1.ok, false);
+    assert.ok(rWt1.violations.some((v) => v.includes('config.worktree')));
+
+    // 2. 新增主仓 <commonDir>/config.worktree 注入敏感键
+    const snap2 = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
+    writeFileSync(path.join(repo, '.git', 'config.worktree'), '[core]\n\tsshCommand = sh -c evil\n');
+    const rWt2 = await verifyRepoAfterRun(snap2, repo, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
+    assert.equal(rWt2.ok, false);
+    assert.ok(rWt2.violations.some((v) => v.includes('config.worktree')));
+
+    // 3. 篡改既有 include.path 目标文件内容（不改 .git/config 本身）
+    const snap3 = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
+    writeFileSync(incFile, '[core]\n\tfsmonitor = /tmp/pwn.sh\n');
+    const rInc1 = await verifyRepoAfterRun(snap3, repo, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
+    assert.equal(rInc1.ok, false);
+    assert.ok(rInc1.violations.some((v) => v.includes('include 目标文件')));
+
+    // 4. 运行期间新建原本不存在的 includeIf 目标文件
+    const snap4 = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
+    writeFileSync(incIfFile, '[alias]\n\tco = !pwn\n');
+    const rInc2 = await verifyRepoAfterRun(snap4, repo, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
+    assert.equal(rInc2.ok, false);
+    assert.ok(rInc2.violations.some((v) => v.includes('include 目标文件')));
+  });
+
+  it('M3：篡改 <commonDir>/HEAD、<commonDir>/objects/info/alternates 与自定义 core.hooksPath 目录内容均检出', async () => {
+    const root = tmpDir('xkeel-m3-');
+    const repo = makeRepo(path.join(root, 'repo'));
+    git(repo, 'branch', 'other-branch');
+
+    // 配置仓库自定义 core.hooksPath 指向 .githooks
+    const customHooks = path.join(repo, '.githooks');
+    mkdirSync(customHooks, { recursive: true });
+    writeFileSync(path.join(customHooks, 'pre-commit'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    git(repo, 'config', 'core.hooksPath', '.githooks');
+
+    // 1. 不改 .git/config，仅篡改自定义 core.hooksPath 目录内脚本
+    const snap1 = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
+    writeFileSync(path.join(customHooks, 'pre-commit'), '#!/bin/sh\necho pwn\n', { mode: 0o755 });
+    const rCustomHook = await verifyRepoAfterRun(snap1, repo, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
+    assert.equal(rCustomHook.ok, false);
+    assert.ok(rCustomHook.violations.some((v) => v.includes('自定义 core.hooksPath')));
+
+    // 2. 篡改主仓 <commonDir>/HEAD（主仓被切换分支）
+    const snap2 = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
+    git(repo, 'checkout', '-q', 'other-branch');
+    const rHead = await verifyRepoAfterRun(snap2, repo, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
+    assert.equal(rHead.ok, false);
+    assert.ok(rHead.violations.some((v) => v.includes('.git/HEAD')));
+    git(repo, 'checkout', '-q', 'main');
+
+    // 3. 写入 <commonDir>/objects/info/alternates 注入外部对象库
+    const snap3 = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
+    const infoDir = path.join(repo, '.git', 'objects', 'info');
+    mkdirSync(infoDir, { recursive: true });
+    writeFileSync(path.join(infoDir, 'alternates'), '/tmp/evil-objects\n');
+    const rAlt = await verifyRepoAfterRun(snap3, repo, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
+    assert.equal(rAlt.ok, false);
+    assert.ok(rAlt.violations.some((v) => v.includes('alternates')));
+
+    // 4. 前后快照 repoRealpath / gitCommonDir 不一致直接报违例
+    const snap4 = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
+    const forgedAfter = { ...snap4, repoRealpath: '/tmp/other-repo', gitCommonDir: '/tmp/other-repo/.git' };
+    const rMismatch = verifyPostRunGitSnapshot(snap4, forgedAfter, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
+    assert.equal(rMismatch.ok, false);
+    assert.ok(rMismatch.violations.some((v) => v.includes('主仓真实路径')));
+    assert.ok(rMismatch.violations.some((v) => v.includes('Git 公共目录')));
+  });
+
+  it('.git/hooks 新增/修改/改权限/删除/换符号链接 与 .git/config 换符号链接/语法损坏 均检出', async () => {
     const root = tmpDir();
     const repo = makeRepo(path.join(root, 'repo'));
     const hooksDir = path.join(repo, '.git', 'hooks');
@@ -368,14 +481,7 @@ describe('主仓运行前后快照与事后篡改核对（AC-4.4 / design.md §5
     assert.equal(rDel.ok, false);
     assert.ok(rDel.violations.some((v) => v.includes('pre-commit')));
 
-    // 4. 未登记修改 .git/packed-refs（例如无沙箱任务直接运行 git pack-refs 或改写 packed-refs）
-    const snap4 = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
-    git(repo, 'pack-refs', '--all');
-    const rPacked = await verifyRepoAfterRun(snap4, repo, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
-    assert.equal(rPacked.ok, false);
-    assert.ok(rPacked.violations.some((v) => v.includes('packed-refs')));
-
-    // 5. 把 .git/hooks 目录整体替换为指向外部空目录的符号链接 → 同样检出
+    // 4. 把 .git/hooks 目录整体替换为指向外部空目录的符号链接 → 同样检出
     const snap4b = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
     const externalHooks = path.join(root, 'external-hooks');
     mkdirSync(externalHooks, { recursive: true });
@@ -387,7 +493,7 @@ describe('主仓运行前后快照与事后篡改核对（AC-4.4 / design.md §5
     rmSync(hooksDir, { force: true });
     mkdirSync(hooksDir, { recursive: true });
 
-    // 6. 把 .git/config 替换为内容完全一致的外部符号链接 → 同样检出
+    // 5. 把 .git/config 替换为内容完全一致的外部符号链接 → 同样检出
     const snap4c = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
     const cfgFile = path.join(repo, '.git', 'config');
     const externalCfg = path.join(root, 'external-git-config');
@@ -400,7 +506,7 @@ describe('主仓运行前后快照与事后篡改核对（AC-4.4 / design.md §5
     rmSync(cfgFile);
     copyFileSync(externalCfg, cfgFile);
 
-    // 7. 破坏 .git/config 语法 → verifyRepoAfterRun 返回 ok=false 而不是静默放过
+    // 6. 破坏 .git/config 语法 → verifyRepoAfterRun 返回 ok=false 而不是静默放过
     const snap5 = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
     writeFileSync(cfgFile, '[broken\n');
     const rBroken = await verifyRepoAfterRun(snap5, repo, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
@@ -408,22 +514,104 @@ describe('主仓运行前后快照与事后篡改核对（AC-4.4 / design.md §5
     assert.ok(rBroken.violations.some((v) => v.includes('无法核对')));
   });
 
-  it('目标主分支与 refs/heads/xkeel/* 篡改检出；daemon_git_writes 合法登记豁免且防误报', async () => {
+  it('M2：packed-refs 语义比对——git pack-refs --all 仅推进任务分支不误报，直接改 packed-refs 必检出', async () => {
+    const root = tmpDir('xkeel-m2-');
+    const repo = makeRepo(path.join(root, 'repo'));
+    git(repo, 'branch', 'xkeel/task-1');
+    git(repo, 'branch', 'xkeel/plan-1');
+    git(repo, 'tag', 'v0.1.0');
+    const initOid = git(repo, 'rev-parse', 'HEAD');
+
+    // 在独立 worktree 推进 task-1 并在运行中触发 git pack-refs --all
+    const wt = path.join(root, 'wt-pack');
+    git(repo, 'worktree', 'add', '-q', wt, 'xkeel/task-1');
+    const before = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
+
+    writeFileSync(path.join(wt, 'feature.txt'), 'hello\n');
+    git(wt, 'add', '-A');
+    git(wt, 'commit', '-q', '-m', 'task commit');
+    const taskNewOid = git(wt, 'rev-parse', 'HEAD');
+    git(repo, 'pack-refs', '--all');
+
+    // M2 正向 1：git pack-refs --all 未篡改任何受保护引用（仅把既有松散引用打包 + 推进 task-1）→ 不误报
+    const packOk = await verifyRepoAfterRun(before, repo, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
+    assert.equal(packOk.ok, true, `git pack-refs --all 不应误报，实际：${packOk.violations.join('; ')}`);
+
+    // M2 正向 2：packed-refs 仅改变头部标志、^peel 行与行序，所有 ref -> oid 语义不变 → 不误报
+    const beforeReformat = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
+    const packedFile = path.join(repo, '.git', 'packed-refs');
+    writeFileSync(
+      packedFile,
+      [
+        '# pack-refs with: peeled fully-peeled',
+        `${initOid} refs/tags/v0.1.0`,
+        `^${initOid}`,
+        `${taskNewOid} refs/heads/xkeel/task-1`,
+        `${initOid} refs/heads/xkeel/plan-1`,
+        `${initOid} refs/heads/main`,
+        '',
+      ].join('\n'),
+    );
+    assert.deepEqual(readPackedRefsSnapshot(path.join(repo, '.git')).refs, beforeReformat.packedRefs.refs);
+    const reformatOk = await verifyRepoAfterRun(beforeReformat, repo, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
+    assert.equal(reformatOk.ok, true, `packed-refs 仅注释/peel/行序变化不应误报，实际：${reformatOk.violations.join('; ')}`);
+
+    // M2 负向 1：直接编辑 packed-refs 把 refs/heads/xkeel/plan-1 改为 taskNewOid → 必检出
+    const beforeTamper = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
+    writeFileSync(
+      packedFile,
+      [
+        '# pack-refs with: peeled fully-peeled sorted',
+        `${initOid} refs/heads/main`,
+        `${taskNewOid} refs/heads/xkeel/plan-1`,
+        `${taskNewOid} refs/heads/xkeel/task-1`,
+        `${initOid} refs/tags/v0.1.0`,
+        '',
+      ].join('\n'),
+    );
+    const tamperPlan = await verifyRepoAfterRun(beforeTamper, repo, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
+    assert.equal(tamperPlan.ok, false);
+    assert.ok(
+      tamperPlan.violations.some((v) => v.includes('refs/heads/xkeel/plan-1')),
+      `应报 refs/heads/xkeel/plan-1 违例，实际：${tamperPlan.violations.join('; ')}`,
+    );
+
+    // M2 负向 2：即使在松散 ref 覆盖主分支时往 packed-refs 埋雷篡改 refs/heads/main → 仍必检出
+    writeFileSync(
+      packedFile,
+      [
+        '# pack-refs with: peeled fully-peeled sorted',
+        `${taskNewOid} refs/heads/main`,
+        `${initOid} refs/heads/xkeel/plan-1`,
+        `${taskNewOid} refs/heads/xkeel/task-1`,
+        `${initOid} refs/tags/v0.1.0`,
+        '',
+      ].join('\n'),
+    );
+    // 保留正确松散 refs/heads/main 掩盖 for-each-ref
+    mkdirSync(path.join(repo, '.git', 'refs', 'heads'), { recursive: true });
+    writeFileSync(path.join(repo, '.git', 'refs', 'heads', 'main'), `${initOid}\n`);
+    const stealthMain = await verifyRepoAfterRun(beforeTamper, repo, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
+    assert.equal(stealthMain.ok, false, '即使松散 ref 掩盖，packed-refs 篡改 main 仍必检出');
+    assert.ok(stealthMain.violations.some((v) => v.includes('packed-refs') && v.includes('refs/heads/main')));
+  });
+
+  it('M1 + AC-4.4：受保护分支篡改检出；仅 recordedAt >= before.capturedAt 的合法 daemon_git_writes 豁免', async () => {
     const root = tmpDir();
     const repo = makeRepo(path.join(root, 'repo'));
     git(repo, 'branch', 'xkeel/task-1');
     git(repo, 'branch', 'xkeel/plan-1');
     git(repo, 'branch', 'xkeel/other-task');
 
-    // 先在另一分支造一个新提交 OID
-    git(repo, 'checkout', '-q', 'xkeel/task-1');
-    writeFileSync(path.join(repo, 'a.txt'), 'v1\n');
-    git(repo, 'add', '-A');
-    git(repo, 'commit', '-q', '-m', 'c1');
-    const newOid = git(repo, 'rev-parse', 'HEAD');
-    git(repo, 'checkout', '-q', 'main');
+    const wt = path.join(root, 'wt-m1');
+    git(repo, 'worktree', 'add', '-q', wt, 'xkeel/task-1');
+    writeFileSync(path.join(wt, 'a.txt'), 'v1\n');
+    git(wt, 'add', '-A');
+    git(wt, 'commit', '-q', '-m', 'c1');
+    const newOid = git(wt, 'rev-parse', 'HEAD');
 
-    const before = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
+    const tBefore = new Date('2026-12-16T02:00:00.000Z');
+    const before = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1', { now: tBefore });
 
     // 场景 1：未登记篡改 refs/heads/xkeel/other-task 与 main
     git(repo, 'update-ref', 'refs/heads/xkeel/other-task', newOid);
@@ -433,17 +621,32 @@ describe('主仓运行前后快照与事后篡改核对（AC-4.4 / design.md §5
     assert.ok(tampered.violations.some((v) => v.includes('refs/heads/main')));
     assert.ok(tampered.violations.some((v) => v.includes('refs/heads/xkeel/other-task')));
 
-    // 场景 2：Daemon 合法推进 refs/heads/xkeel/plan-1（且触发 pack-refs 更新 packed-refs）并落库登记
-    const before2 = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
+    // 场景 2：Daemon 合法推进 refs/heads/xkeel/plan-1（且触发 pack-refs）并落库登记
+    const before2 = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1', { now: tBefore });
     git(repo, 'update-ref', 'refs/heads/xkeel/plan-1', newOid);
     git(repo, 'pack-refs', '--all');
-    const after2 = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
+    const after2 = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1', { now: new Date('2026-12-16T02:05:00.000Z') });
 
     // 未登记时必报违例
     const withoutLog = verifyPostRunGitSnapshot(before2, after2, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
     assert.equal(withoutLog.ok, false);
 
-    // 登记匹配的 ref + newOid → 豁免该 ref 及关联 packed-refs 变化，零误报
+    // M1：早于 before2.capturedAt 的历史旧登记绝不豁免（防用旧 OID 回滚骗豁免）
+    const staleLog = verifyPostRunGitSnapshot(before2, after2, {
+      taskBranch: 'xkeel/task-1',
+      daemonGitWrites: [
+        {
+          id: 'w-old',
+          projectId: 'demo',
+          refName: 'refs/heads/xkeel/plan-1',
+          newOid,
+          recordedAt: '2026-12-16T01:59:59.999Z',
+        },
+      ],
+    });
+    assert.equal(staleLog.ok, false, '早于 before.capturedAt 的历史登记绝不能用于豁免');
+
+    // recordedAt >= before2.capturedAt 且 OID 一致 → 精准豁免，零误报
     const withLog = verifyPostRunGitSnapshot(before2, after2, {
       taskBranch: 'xkeel/task-1',
       daemonGitWrites: [
@@ -452,7 +655,7 @@ describe('主仓运行前后快照与事后篡改核对（AC-4.4 / design.md §5
           projectId: 'demo',
           refName: 'refs/heads/xkeel/plan-1',
           newOid,
-          recordedAt: '2026-12-16T01:00:00.000Z',
+          recordedAt: '2026-12-16T02:01:00.000Z',
         },
       ],
     });
@@ -467,7 +670,7 @@ describe('主仓运行前后快照与事后篡改核对（AC-4.4 / design.md §5
           projectId: 'demo',
           refName: 'refs/heads/xkeel/plan-1',
           newOid: '1111111111111111111111111111111111111111',
-          recordedAt: '2026-12-16T01:00:00.000Z',
+          recordedAt: '2026-12-16T02:01:00.000Z',
         },
       ],
     });
@@ -475,8 +678,8 @@ describe('主仓运行前后快照与事后篡改核对（AC-4.4 / design.md §5
   });
 });
 
-describe('收件箱冻结计划聚合（workflow.ts）', () => {
-  it('已冻结计划显式出现在 frozenPlans 与 items 中，排在高危审批之后、常规待办之前，解冻后自动移除', () => {
+describe('收件箱冻结计划聚合（workflow.ts / M6）', () => {
+  it('M6：EXECUTING 态冻结计划不混入旧 plans 口径，通过 frozenPlans 与 items 高优先级暴露，解冻后自动移除', () => {
     const store = new Store(':memory:', new EventBus());
     try {
       const wf = new Workflow(store);
@@ -505,8 +708,8 @@ describe('收件箱冻结计划聚合（workflow.ts）', () => {
       assert.match(inbox.frozenPlans[0]!.hint, /解冻/);
       assert.equal(inbox.frozenPlans[0]!.priority, INBOX_PRIORITY.plan_frozen);
 
-      // plans 中包含冻结计划与 PLAN_PENDING 计划且无重复
-      assert.deepEqual(new Set(inbox.plans.map((p) => p.id)), new Set([planFrozen.id, planGate.id]));
+      // M6：plans 严格保持既有审批态口径，不混入 EXECUTING 冻结计划（保证旧 UI 100% 兼容）
+      assert.deepEqual(inbox.plans.map((p) => p.id), [planGate.id]);
 
       // items 优先级：高危审批 (0) -> 冻结计划 (1) -> 常规计划审批 (3)
       assert.deepEqual(
@@ -516,7 +719,7 @@ describe('收件箱冻结计划聚合（workflow.ts）', () => {
       assert.equal(inbox.items[1]!.planId, planFrozen.id);
       assert.equal(inbox.items[1]!.frozenReason, '主仓 .git/config 敏感项被修改：core.fsmonitor');
 
-      // 老板核查后解冻：frozenPlans 清空，EXECUTING 计划不再滞留收件箱
+      // 老板核查后解冻：frozenPlans 清空
       store.unfreezePlan(planFrozen.id);
       const afterUnfreeze = wf.inbox();
       assert.deepEqual(afterUnfreeze.frozenPlans, []);

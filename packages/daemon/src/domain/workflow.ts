@@ -120,18 +120,20 @@ const FROZEN_PLAN_HINT = '检测到主仓关键配置、钩子或受保护分支
 
 /**
  * 聚合老板收件箱（纯函数）：
- * - 保持既有 plans / tasks 筛选口径与顺序兼容；
- * - 显式纳入所有已冻结计划（frozenReason !== null），排在高危审批之后、常规审批之前。
+ * - 严格保持既有 plans / tasks 筛选口径与顺序（不将 EXECUTING 等非审批态的冻结计划混入 plans，保证旧 UI 100% 兼容）；
+ * - 显式通过 frozenPlans 与 items 暴露全部已冻结计划（frozenReason !== null），排在高危审批之后、常规待办之前。
  */
 export function buildBossInbox(allPlans: readonly PlanRow[], allTasks: readonly TaskRow[]): BossInbox {
   const planTitle = new Map(allPlans.map((p) => [p.id, p.title]));
-  const plans = allPlans.filter((p) => PLAN_INBOX_STATES.has(p.state) || p.frozenReason !== null);
+  const plans = allPlans.filter((p) => PLAN_INBOX_STATES.has(p.state));
   const tasks = allTasks.filter((t) =>
     t.state === 'NEEDS_INPUT' ? t.ctx.reviewer === 'boss' || t.escalatedAt !== null : TASK_INBOX_STATES.has(t.state) || (t.state === 'REVIEWING' && t.ctx.reviewer === 'boss'),
   );
 
-  const frozenPlans: FrozenPlanInboxItem[] = allPlans
-    .filter((p): p is PlanRow & { readonly frozenReason: string } => p.frozenReason !== null)
+  const frozenPlanRows = allPlans.filter((p): p is PlanRow & { readonly frozenReason: string } => p.frozenReason !== null);
+  const frozenIds = new Set(frozenPlanRows.map((p) => p.id));
+
+  const frozenPlans: FrozenPlanInboxItem[] = frozenPlanRows
     .map((p) => ({
       kind: 'plan_frozen' as const,
       priority: INBOX_PRIORITY.plan_frozen,
@@ -147,21 +149,21 @@ export function buildBossInbox(allPlans: readonly PlanRow[], allTasks: readonly 
     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.planId.localeCompare(b.planId));
 
   const items: BossInboxItem[] = [];
+  for (const p of frozenPlanRows) {
+    items.push({
+      key: `plan_frozen:${p.id}`,
+      kind: 'plan_frozen',
+      priority: INBOX_PRIORITY.plan_frozen,
+      title: `安全冻结：${p.title}`,
+      hint: FROZEN_PLAN_HINT,
+      at: p.updatedAt,
+      planId: p.id,
+      frozenReason: p.frozenReason,
+      plan: p,
+    });
+  }
   for (const p of plans) {
-    if (p.frozenReason !== null) {
-      items.push({
-        key: `plan_frozen:${p.id}`,
-        kind: 'plan_frozen',
-        priority: INBOX_PRIORITY.plan_frozen,
-        title: `安全冻结：${p.title}`,
-        hint: FROZEN_PLAN_HINT,
-        at: p.updatedAt,
-        planId: p.id,
-        frozenReason: p.frozenReason,
-        plan: p,
-      });
-      continue;
-    }
+    if (frozenIds.has(p.id)) continue;
     const kind: BossInboxItemKind = p.state === 'PLAN_PENDING' ? 'plan_gate' : p.state === 'AWAITING_BOSS' ? 'question' : p.state === 'READY_FOR_BOSS' ? 'acceptance' : 'other';
     items.push({
       key: `plan:${p.id}`,

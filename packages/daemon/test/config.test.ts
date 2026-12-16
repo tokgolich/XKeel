@@ -318,4 +318,71 @@ describe('M1 项目执行模式与沙箱白名单校验（AC-5）', () => {
     );
     assert.deepEqual(okSnap.projects.get('app')?.sandbox.extraRead, [path.join(dir, 'knowledge')]);
   });
+
+  it('H3：防符号链接（/tmp/x -> ~/.ssh、dataDir 为 symlink）与 macOS /private/var、/System/Volumes/Data 别名绕过', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'xkeel-h3-'));
+    roots.push(root);
+    const fakeHome = path.join(root, 'home');
+    const realDataDir = path.join(root, 'real-data');
+    const symlinkDataDir = path.join(root, 'data-link');
+    const allowedDir = path.join(root, 'safe-shared');
+    mkdirSync(path.join(fakeHome, '.ssh'), { recursive: true });
+    mkdirSync(realDataDir, { recursive: true });
+    mkdirSync(allowedDir, { recursive: true });
+    symlinkSync(realDataDir, symlinkDataDir);
+
+    // 在 /tmp 下创建指向 ~/.ssh 的符号链接（模拟攻击者经 /tmp/x 绕过）
+    const tmpBridgeRoot = mkdtempSync(path.join('/tmp', 'xkeel-h3-link-'));
+    roots.push(tmpBridgeRoot);
+    const tmpToSsh = path.join(tmpBridgeRoot, 'x');
+    symlinkSync(path.join(fakeHome, '.ssh'), tmpToSsh);
+
+    const { companyDir, cfg, repo } = fixture();
+    const checkRejected = (extraReadPath: string, expectedPattern: RegExp, dataDirToUse = symlinkDataDir): void => {
+      writeFileSync(
+        path.join(cfg, 'projects', 'demo.yaml'),
+        `id: demo\nname: 演示\nrepo: ${JSON.stringify(repo)}\nmanager: mgr\nsandbox:\n  extraRead:\n    - ${JSON.stringify(extraReadPath)}\n`,
+      );
+      assert.throws(
+        () => loadCompanyConfig(companyDir, { homeDir: fakeHome, dataDir: dataDirToUse }),
+        (e: unknown) => {
+          assert.ok(e instanceof ConfigError, `期望拒绝 ${extraReadPath}`);
+          assert.match(e.issues.join('\n'), expectedPattern, `路径 ${extraReadPath} 报错应匹配 ${expectedPattern}`);
+          return true;
+        },
+      );
+    };
+
+    // 1. /tmp/x 符号链接指向 ~/.ssh 及其子文件
+    checkRejected(tmpToSsh, /受保护目录 ~\/\.ssh/);
+    checkRejected(path.join(tmpToSsh, 'id_ed25519'), /受保护目录 ~\/\.ssh/);
+
+    // 2. dataDir 本身是 symlink：无论配置 symlink 路径还是 realDataDir 及其子路径均拒绝
+    checkRejected(symlinkDataDir, /Daemon 运行态目录/);
+    checkRejected(realDataDir, /Daemon 运行态目录/);
+    checkRejected(path.join(realDataDir, 'xkeel.db'), /Daemon 运行态目录/);
+
+    // 3. macOS 专属别名：/private/var vs /var，以及 /System/Volumes/Data firmlink
+    if (process.platform === 'darwin') {
+      const varVariant = realDataDir.startsWith('/private/var/') ? realDataDir.slice('/private'.length) : realDataDir;
+      const privateVarVariant = varVariant.startsWith('/var/') ? `/private${varVariant}` : realDataDir;
+      checkRejected(privateVarVariant, /Daemon 运行态目录/, varVariant);
+      checkRejected(varVariant, /Daemon 运行态目录/, privateVarVariant);
+
+      // /System/Volumes/Data firmlink 指向 ~/.ssh、dataDir 与真实 .xkeel
+      const sshReal = path.join(fakeHome, '.ssh');
+      checkRejected(`/System/Volumes/Data${sshReal}`, /受保护目录 ~\/\.ssh/);
+      checkRejected(`/system/volumes/data${privateVarVariant}`, /Daemon 运行态目录/, varVariant);
+      checkRejected(`/System/Volumes/Data${path.join(companyDir, '.xkeel')}`, /公司配置目录/);
+      checkRejected('/System/Volumes/Data', /根目录 \//);
+    }
+
+    // 4. 正向用例：合法独立目录正常通过
+    writeFileSync(
+      path.join(cfg, 'projects', 'demo.yaml'),
+      `id: demo\nname: 演示\nrepo: ${JSON.stringify(repo)}\nmanager: mgr\nsandbox:\n  extraRead:\n    - ${JSON.stringify(allowedDir)}\n`,
+    );
+    const snap = loadCompanyConfig(companyDir, { homeDir: fakeHome, dataDir: symlinkDataDir });
+    assert.deepEqual(snap.projects.get('demo')?.sandbox.extraRead, [allowedDir]);
+  });
 });

@@ -2,17 +2,20 @@
  * 无沙箱信任治理与主仓事后篡改核对引擎（M1 AC-4 / design.md §5.2）。
  *
  * 四项强制防护机制（全部纯函数 / 可注入依赖设计，便于零额度完备单测）：
- * 1. 硬件指纹（macOS IOPlatformUUID SHA-256）+ 仓库 realpath + 脱敏 Git remote 绑定；
+ * 1. 硬件指纹（macOS IOPlatformUUID SHA-256）+ 仓库 realpathSync.native + 脱敏 Git remote 绑定；
  * 2. 30 天绝对租期 + 14 天不活跃自动回落（仅控制台 HttpOnly Cookie 批准计划或显式续期刷新）
  *    + 过夜截止时间覆盖检查 + 本地发布 tag / 部署配置文件变更自动回落；
  * 3. 计划级输入来源归一化与单调收紧（来源不明或非法一律按 untrusted_external 锁死 guarded）；
- * 4. 运行前后主仓关键 .git/config（11 类安全敏感键）、.git/hooks/*、.git/packed-refs
- *    与受保护分支引用（目标分支 + refs/heads/xkeel/*）落库快照与事后核对，并支持 daemon_git_writes 豁免合法写入。
+ * 4. 运行前后主仓关键配置（`<commonDir>/config`、`<commonDir>/config.worktree`、`<commonDir>/worktrees/<name>/config.worktree`
+ *    的 20+ 类安全敏感键含 `extensions.worktreeConfig` 与 `include`/`includeIf` 目标文件内容哈希）、
+ *    `.git/hooks/*` 与自定义 `core.hooksPath` 目录、`<commonDir>/HEAD`、`<commonDir>/objects/info/alternates`、
+ *    `<commonDir>/packed-refs` 语义级 `ref -> oid` 映射与受保护分支引用事后核对，
+ *    并仅豁免 `recordedAt >= before.capturedAt` 的合法 `daemon_git_writes`。
  */
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
-import { arch, hostname, platform } from 'node:os';
+import { arch, homedir, hostname, platform } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -25,6 +28,7 @@ const execFileAsync = promisify(execFile);
 export const TRUST_LEASE_DAYS = 30;
 export const TRUST_IDLE_DAYS = 14;
 const DAY_MS = 24 * 3600 * 1000;
+const MAX_INCLUDE_DEPTH = 5;
 
 export type RunGitFn = (args: readonly string[], options: RunGitOptions) => Promise<GitResult>;
 
@@ -32,6 +36,12 @@ let cachedDefaultMachineIdHash: string | null = null;
 
 function sha256Hex(data: string | Buffer): string {
   return createHash('sha256').update(data).digest('hex');
+}
+
+function expandHome(raw: string, homeDir = homedir()): string {
+  if (raw === '~') return homeDir;
+  if (raw.startsWith('~/')) return path.join(homeDir, raw.slice(2));
+  return raw;
 }
 
 async function readNativeMachineId(): Promise<string> {
@@ -150,14 +160,17 @@ const SKIP_SCAN_DIRS = new Set([
   '.worktrees',
 ]);
 
+const LOG_ARTIFACT_RE = /\.log(?:\.\d+)?$/i;
 const DEPLOY_DIR_SEGMENT_RE = /^(?:k8s|kubernetes|helm|charts|deploy|deployment|deployments|terraform|infra)$/i;
 const DEPLOY_FILE_NAME_RE =
   /^(?:deploy.*|dockerfile(?:\..+)?|(?:docker-)?compose(?:\..+)?\.ya?ml|vercel\.json|wrangler\.(?:toml|jsonc?)|fly\.toml|netlify\.toml|render\.ya?ml|railway\.(?:json|toml)|procfile|\.gitlab-ci\.ya?ml|cloudbuild\.ya?ml|appspec\.ya?ml|buildspec\.ya?ml|bitbucket-pipelines\.ya?ml|.+\.tf)$/i;
 
 function isDeployConfigRelPath(posixRel: string): boolean {
-  if (posixRel.startsWith('.github/workflows/')) return true;
   const parts = posixRel.split('/');
   const fileName = parts[parts.length - 1] ?? '';
+  // 排除日志产物（如 deploy.log、k8s/deploy.log），防日常运行日志触发误回落
+  if (LOG_ARTIFACT_RE.test(fileName)) return false;
+  if (posixRel.startsWith('.github/workflows/') || posixRel.startsWith('.github/actions/')) return true;
   if (DEPLOY_FILE_NAME_RE.test(fileName)) return true;
   for (let i = 0; i < parts.length - 1; i++) {
     if (DEPLOY_DIR_SEGMENT_RE.test(parts[i]!)) return true;
@@ -166,9 +179,9 @@ function isDeployConfigRelPath(posixRel: string): boolean {
 }
 
 /**
- * 计算仓库中 CI/CD 与部署相关配置文件（.github/workflows/*、deploy*、Dockerfile*、docker-compose*、
- * vercel.json、wrangler.toml、fly.toml、k8s/、helm/、*.tf 等）的确定性 SHA-256 哈希。
- * 不存在任何部署配置时返回空字符串 ''。
+ * 计算仓库中 CI/CD 与部署相关配置文件（.github/workflows/*、.github/actions/*、deploy*、Dockerfile*、
+ * docker-compose*、vercel.json、wrangler.toml、fly.toml、k8s/、helm/、*.tf 等，排除 *.log 日志产物）
+ * 的确定性 SHA-256 哈希。不存在任何部署配置时返回空字符串 ''。
  */
 export function computeDeployFilesHash(repoRoot: string): string {
   const root = path.resolve(repoRoot);
@@ -259,7 +272,7 @@ export async function createUnsandboxedGrant(projectId: string, repoRoot: string
   const now = opts?.now ?? new Date();
   const leaseDays = opts?.leaseDays ?? TRUST_LEASE_DAYS;
   if (!Number.isFinite(leaseDays) || leaseDays <= 0) throw new Error(`无效的无沙箱租期天数：${leaseDays}`);
-  const repoRealpath = realpathSync(path.resolve(repoRoot));
+  const repoRealpath = realpathSync.native(path.resolve(repoRoot));
   const machineIdHash = opts?.machineIdHash ?? (await getMachineIdHash(opts?.readRawMachineId ? { readRawMachineId: opts.readRawMachineId } : undefined));
   const [remoteOriginSafe, latestTagSnapshot] = await Promise.all([
     getSanitizedOriginRemote(repoRealpath, opts?.runGit ? { runGit: opts.runGit } : undefined),
@@ -369,7 +382,7 @@ export async function evaluateUnsandboxedGrant(
 
   let currentRealpath: string;
   try {
-    currentRealpath = realpathSync(path.resolve(repoRoot));
+    currentRealpath = realpathSync.native(path.resolve(repoRoot));
   } catch {
     return {
       valid: false,
@@ -542,6 +555,17 @@ export function resolveEffectiveExecutionMode(input: ResolveEffectiveExecutionMo
 
 // ───────────── 主仓运行前后快照与事后篡改核对（AC-4.4 / design.md §5.2） ─────────────
 
+export interface ConfigFileSnapshot {
+  readonly symlinkTarget: string | null;
+  readonly sensitiveConfig: Readonly<Record<string, readonly string[]>>;
+}
+
+export interface PackedRefsSnapshot {
+  readonly symlinkTarget: string | null;
+  /** 解析后的规范 refName -> oid（小写）映射，忽略注释行、空行、^peel 行与行序 */
+  readonly refs: Readonly<Record<string, string>>;
+}
+
 export interface PreRunGitSnapshot {
   readonly version: 1;
   readonly capturedAt: string;
@@ -549,14 +573,24 @@ export interface PreRunGitSnapshot {
   readonly gitCommonDir: string;
   readonly targetBranch: string;
   readonly taskBranch: string;
-  /** 主仓 .git/config 中的 11 类安全敏感键（键 → 有序值列表，忽略 branch.* 跟踪噪声） */
+  /** 主仓 .git/config 中的全部安全敏感键（含 extensions.worktreeConfig 及 M3 新增键；忽略 branch.* 噪声） */
   readonly sensitiveConfig: Readonly<Record<string, readonly string[]>>;
   /** 若 .git/config 为符号链接则记录链接目标，正常普通文件为 null */
-  readonly configSymlinkTarget?: string | null;
-  /** .git/hooks/* 文件清单（POSIX 相对路径 → 权限与内容 SHA-256 或 symlink 目标；若 hooks 目录本身为 symlink 则记录键 '.'） */
+  readonly configSymlinkTarget: string | null;
+  /** `<commonDir>/config.worktree` 及 `<commonDir>/worktrees/<name>/config.worktree` 的安全敏感键快照 */
+  readonly worktreeConfigs: Readonly<Record<string, ConfigFileSnapshot>>;
+  /** `include.path` 与 `includeIf.*.path` 指向的被包含文件状态与 SHA-256 哈希映射 */
+  readonly includedFiles: Readonly<Record<string, string>>;
+  /** `.git/hooks/*` 文件清单（POSIX 相对路径 → 权限与内容 SHA-256 或 symlink 目标；hooks 自身为 symlink 记录键 '.'） */
   readonly hooks: Readonly<Record<string, string>>;
-  /** .git/packed-refs 的 SHA-256（不存在时为 null） */
-  readonly packedRefsHash: string | null;
+  /** 自定义 `core.hooksPath` 指向目录的内容快照（配置了非 /dev/null 的 hooksPath 时记录） */
+  readonly customHooksDirs: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  /** `<commonDir>/HEAD` 内容与类型快照 */
+  readonly headSnapshot: string | null;
+  /** `<commonDir>/objects/info/alternates` 内容与类型快照 */
+  readonly alternatesSnapshot: string | null;
+  /** `<commonDir>/packed-refs` 语义级 ref -> oid 映射快照 */
+  readonly packedRefs: PackedRefsSnapshot;
   /** 受保护引用 OID 映射：目标主分支 + 全部 refs/heads/xkeel/*（排除本任务合法分支 taskBranch） */
   readonly protectedRefs: Readonly<Record<string, string>>;
 }
@@ -571,19 +605,27 @@ export interface PostRunVerificationResult {
   readonly violations: readonly string[];
 }
 
-/** 判定一个 .git/config 键是否属于需事后核对的 11 类安全敏感键（忽略 branch.* 噪声） */
+const EXACT_SENSITIVE_CONFIG_KEYS = new Set([
+  'core.hookspath',
+  'core.fsmonitor',
+  'core.sshcommand',
+  'core.askpass',
+  'core.editor',
+  'core.pager',
+  'sequence.editor',
+  'include.path',
+  'credential.helper',
+  'extensions.worktreeconfig',
+  'diff.external',
+  'gpg.program',
+  'commit.gpgsign',
+]);
+
+/** 判定一个 Git config 键是否属于需事后核对的安全敏感键（忽略 branch.* 跟踪噪声） */
 export function isSensitiveGitConfigKey(key: string): boolean {
   const lower = key.toLowerCase();
   if (lower.startsWith('branch.')) return false;
-  if (
-    lower === 'core.hookspath' ||
-    lower === 'core.fsmonitor' ||
-    lower === 'core.sshcommand' ||
-    lower === 'include.path' ||
-    lower === 'credential.helper'
-  ) {
-    return true;
-  }
+  if (EXACT_SENSITIVE_CONFIG_KEYS.has(lower)) return true;
   if (
     lower.startsWith('includeif.') ||
     lower.startsWith('remote.') ||
@@ -595,7 +637,14 @@ export function isSensitiveGitConfigKey(key: string): boolean {
   }
   if (lower.startsWith('credential.') && lower.endsWith('.helper')) return true;
   if (lower.startsWith('diff.') && lower.endsWith('.textconv')) return true;
+  if (lower.startsWith('merge.') && lower.endsWith('.driver')) return true;
+  if (lower.startsWith('gpg.') && lower.endsWith('.program')) return true;
   return false;
+}
+
+function isIncludePathKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  return lower === 'include.path' || (lower.startsWith('includeif.') && lower.endsWith('.path'));
 }
 
 export function normalizeGitRefName(branchOrRef: string): string {
@@ -604,9 +653,39 @@ export function normalizeGitRefName(branchOrRef: string): string {
   return trimmed.startsWith('refs/') ? trimmed : `refs/heads/${trimmed}`;
 }
 
-async function readSensitiveGitConfig(repoRoot: string, gitCommonDir: string, git: RunGitFn): Promise<Record<string, string[]>> {
-  const configFile = path.join(gitCommonDir, 'config');
-  if (!existsSync(configFile)) throw new Error(`主仓 Git 配置文件缺失：${configFile}`);
+function isProtectedRefName(refName: string, targetRef: string): boolean {
+  return (targetRef !== '' && refName === targetRef) || refName.startsWith('refs/heads/xkeel/');
+}
+
+function snapshotSingleFile(filePath: string): string | null {
+  let st;
+  try {
+    st = lstatSync(filePath);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw e;
+  }
+  if (st.isSymbolicLink()) {
+    const linkTarget = readlinkSync(filePath);
+    try {
+      const targetBuf = readFileSync(filePath);
+      return `symlink:${linkTarget}:sha256:${sha256Hex(targetBuf)}`;
+    } catch {
+      return `symlink:${linkTarget}:unreadable`;
+    }
+  }
+  if (st.isFile()) {
+    const mode = (st.mode & 0o777).toString(8);
+    return `file:${mode}:${sha256Hex(readFileSync(filePath))}`;
+  }
+  return `other:${(st.mode & 0o777).toString(8)}`;
+}
+
+async function readConfigFileSnapshot(repoRoot: string, configFile: string, git: RunGitFn): Promise<ConfigFileSnapshot> {
+  if (!existsSync(configFile) && !isSymlinkPath(configFile)) {
+    throw new Error(`Git 配置文件缺失：${configFile}`);
+  }
+  const symlinkTarget = lstatSync(configFile).isSymbolicLink() ? readlinkSync(configFile) : null;
   const { stdout } = await git(['config', '--file', configFile, '--no-includes', '--null', '--list'], { cwd: repoRoot });
   const map = new Map<string, string[]>();
   for (const record of stdout.split('\0')) {
@@ -623,65 +702,220 @@ async function readSensitiveGitConfig(repoRoot: string, gitCommonDir: string, gi
   for (const k of [...map.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
     sorted[k] = map.get(k)!;
   }
-  return sorted;
+  return { symlinkTarget, sensitiveConfig: sorted };
 }
 
-function readGitHooksSnapshot(gitCommonDir: string): Record<string, string> {
-  const hooksDir = path.join(gitCommonDir, 'hooks');
+function isSymlinkPath(p: string): boolean {
+  try {
+    return lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+async function readWorktreeConfigSnapshots(repoRoot: string, gitCommonDir: string, git: RunGitFn): Promise<Record<string, ConfigFileSnapshot>> {
+  const found: Array<[string, string]> = [];
+  const rootWtCfg = path.join(gitCommonDir, 'config.worktree');
+  if (existsSync(rootWtCfg) || isSymlinkPath(rootWtCfg)) {
+    found.push(['config.worktree', rootWtCfg]);
+  }
+  const worktreesDir = path.join(gitCommonDir, 'worktrees');
+  if (existsSync(worktreesDir)) {
+    let entries: string[] = [];
+    try {
+      entries = readdirSync(worktreesDir);
+    } catch {
+      entries = [];
+    }
+    for (const name of entries.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+      const wtCfg = path.join(worktreesDir, name, 'config.worktree');
+      if (existsSync(wtCfg) || isSymlinkPath(wtCfg)) {
+        found.push([`worktrees/${name}/config.worktree`, wtCfg]);
+      }
+    }
+  }
+  const out: Record<string, ConfigFileSnapshot> = {};
+  for (const [rel, full] of found) {
+    out[rel] = await readConfigFileSnapshot(repoRoot, full, git);
+  }
+  return out;
+}
+
+/**
+ * 递归收集所有配置文件中 include.path / includeIf.*.path 指向的文件状态与 SHA-256 哈希。
+ * 不存在的文件记录为 'missing'，防止运行中新建预埋被包含文件绕过核对。
+ */
+async function readIncludedFilesSnapshot(
+  repoRoot: string,
+  rootConfigs: readonly { readonly filePath: string; readonly sensitiveConfig: Readonly<Record<string, readonly string[]>> }[],
+  git: RunGitFn,
+): Promise<{ readonly files: Record<string, string>; readonly configs: readonly Readonly<Record<string, readonly string[]>>[] }> {
+  const result = new Map<string, string>();
+  const nestedConfigs: Array<Readonly<Record<string, readonly string[]>>> = [];
+  const queue: Array<{ readonly filePath: string; readonly depth: number }> = [];
+
+  const enqueueFromConfig = (ownerFile: string, cfg: Readonly<Record<string, readonly string[]>>, depth: number): void => {
+    if (depth > MAX_INCLUDE_DEPTH) return;
+    const baseDir = path.dirname(ownerFile);
+    for (const [key, values] of Object.entries(cfg)) {
+      if (!isIncludePathKey(key)) continue;
+      for (const rawVal of values) {
+        const trimmed = rawVal.trim();
+        if (!trimmed) continue;
+        const expanded = expandHome(trimmed);
+        const resolved = path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(baseDir, expanded);
+        if (!result.has(resolved)) {
+          queue.push({ filePath: resolved, depth });
+        }
+      }
+    }
+  };
+
+  for (const rc of rootConfigs) {
+    enqueueFromConfig(rc.filePath, rc.sensitiveConfig, 1);
+  }
+
+  while (queue.length > 0) {
+    const item = queue.shift()!;
+    if (result.has(item.filePath)) continue;
+    const snap = snapshotSingleFile(item.filePath);
+    result.set(item.filePath, snap ?? 'missing');
+
+    // 若被包含文件可读，继续递归追踪其内部嵌套 include.path / includeIf.*.path 与 core.hooksPath
+    if (snap !== null && item.depth <= MAX_INCLUDE_DEPTH && existsSync(item.filePath)) {
+      try {
+        const nested = await readConfigFileSnapshot(repoRoot, item.filePath, git);
+        nestedConfigs.push(nested.sensitiveConfig);
+        if (item.depth < MAX_INCLUDE_DEPTH) {
+          enqueueFromConfig(item.filePath, nested.sensitiveConfig, item.depth + 1);
+        }
+      } catch {
+        // 被包含文件不可按 git config 解析时仍保留文件内容哈希，不静默忽略
+      }
+    }
+  }
+
+  const sorted: Record<string, string> = {};
+  for (const k of [...result.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    sorted[k] = result.get(k)!;
+  }
+  return { files: sorted, configs: nestedConfigs };
+}
+
+function readDirectorySnapshot(dirPath: string, recordMissingRoot = false): Record<string, string> {
   const entries: Array<[string, string]> = [];
   let rootStat;
   try {
-    rootStat = lstatSync(hooksDir);
+    rootStat = lstatSync(dirPath);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+      return recordMissingRoot ? { '.': 'missing' } : {};
+    }
     throw e;
   }
   if (rootStat.isSymbolicLink()) {
-    return { '.': `symlink:${readlinkSync(hooksDir)}` };
+    entries.push(['.', `symlink:${readlinkSync(dirPath)}`]);
+    // 若 symlink 指向真实目录，也一并记录其内部文件，防止保持 symlink 目标不变却修改目标目录内容
+    if (existsSync(dirPath)) {
+      try {
+        const real = realpathSync.native(dirPath);
+        if (lstatSync(real).isDirectory()) {
+          walkDir(real, '', entries);
+        }
+      } catch {
+        // 断链或不可读，'.' 已记录 symlink 目标
+      }
+    }
+    entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    return Object.fromEntries(entries);
   }
   if (!rootStat.isDirectory()) {
     return { '.': `non-dir:${(rootStat.mode & 0o777).toString(8)}` };
   }
 
-  const walk = (dir: string, relPrefix: string): void => {
-    let names: string[];
-    try {
-      names = readdirSync(dir);
-    } catch {
-      return;
-    }
-    for (const name of names) {
-      const full = path.join(dir, name);
-      const rel = relPrefix ? `${relPrefix}/${name}` : name;
-      const st = lstatSync(full);
-      if (st.isSymbolicLink()) {
-        entries.push([rel, `symlink:${readlinkSync(full)}`]);
-      } else if (st.isDirectory()) {
-        walk(full, rel);
-      } else if (st.isFile()) {
-        const mode = (st.mode & 0o777).toString(8);
-        entries.push([rel, `file:${mode}:${sha256Hex(readFileSync(full))}`]);
-      } else {
-        entries.push([rel, `other:${(st.mode & 0o777).toString(8)}`]);
-      }
-    }
-  };
-
-  walk(hooksDir, '');
+  walkDir(dirPath, '', entries);
   entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   return Object.fromEntries(entries);
 }
 
-function readPackedRefsHash(gitCommonDir: string): string | null {
-  const packedFile = path.join(gitCommonDir, 'packed-refs');
+function walkDir(dir: string, relPrefix: string, entries: Array<[string, string]>): void {
+  let names: string[];
   try {
-    const st = lstatSync(packedFile);
-    if (st.isSymbolicLink()) return `symlink:${readlinkSync(packedFile)}`;
-    return sha256Hex(readFileSync(packedFile));
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const full = path.join(dir, name);
+    const rel = relPrefix ? `${relPrefix}/${name}` : name;
+    const st = lstatSync(full);
+    if (st.isSymbolicLink()) {
+      entries.push([rel, `symlink:${readlinkSync(full)}`]);
+    } else if (st.isDirectory()) {
+      walkDir(full, rel, entries);
+    } else if (st.isFile()) {
+      const mode = (st.mode & 0o777).toString(8);
+      entries.push([rel, `file:${mode}:${sha256Hex(readFileSync(full))}`]);
+    } else {
+      entries.push([rel, `other:${(st.mode & 0o777).toString(8)}`]);
+    }
+  }
+}
+
+function readCustomHooksDirs(
+  repoRealpath: string,
+  allConfigs: readonly Readonly<Record<string, readonly string[]>>[],
+): Record<string, Record<string, string>> {
+  const dirs = new Set<string>();
+  for (const cfg of allConfigs) {
+    for (const [key, values] of Object.entries(cfg)) {
+      if (key.toLowerCase() !== 'core.hookspath') continue;
+      for (const raw of values) {
+        const trimmed = raw.trim();
+        if (!trimmed || trimmed === '/dev/null') continue;
+        const expanded = expandHome(trimmed);
+        const resolved = path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(repoRealpath, expanded);
+        dirs.add(resolved);
+      }
+    }
+  }
+  const out: Record<string, Record<string, string>> = {};
+  for (const dir of [...dirs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    out[dir] = readDirectorySnapshot(dir, true);
+  }
+  return out;
+}
+
+const PACKED_REF_LINE_RE = /^([0-9a-fA-F]{40,64})\s+(\S+)$/;
+
+/** 解析 `.git/packed-refs` 为规范 refName -> oid 映射（忽略注释、空行、^peel 行与行序） */
+export function readPackedRefsSnapshot(gitCommonDir: string): PackedRefsSnapshot {
+  const packedFile = path.join(gitCommonDir, 'packed-refs');
+  let st;
+  try {
+    st = lstatSync(packedFile);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { symlinkTarget: null, refs: {} };
+    }
     throw e;
   }
+  if (st.isSymbolicLink()) {
+    return { symlinkTarget: readlinkSync(packedFile), refs: {} };
+  }
+  const content = readFileSync(packedFile, 'utf8');
+  const pairs: Array<[string, string]> = [];
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith('^')) continue;
+    const m = PACKED_REF_LINE_RE.exec(line);
+    if (!m) {
+      throw new Error(`packed-refs 含无法解析的异常行：${line.slice(0, 80)}`);
+    }
+    pairs.push([m[2]!, m[1]!.toLowerCase()]);
+  }
+  pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return { symlinkTarget: null, refs: Object.fromEntries(pairs) };
 }
 
 async function readProtectedRefs(repoRoot: string, targetBranch: string, taskBranch: string, git: RunGitFn): Promise<Record<string, string>> {
@@ -697,7 +931,7 @@ async function readProtectedRefs(repoRoot: string, targetBranch: string, taskBra
     const sp = line.indexOf(' ');
     if (sp === -1) continue;
     const refName = line.slice(0, sp);
-    const oid = line.slice(sp + 1).trim();
+    const oid = line.slice(sp + 1).trim().toLowerCase();
     if (!refName || !oid || seen.has(refName)) continue;
     // 排除本任务自身合法分支，但若 taskRef 异常等于 targetRef 则绝不排除目标主分支
     if (taskRef && refName === taskRef && refName !== targetRef) continue;
@@ -718,18 +952,35 @@ export async function capturePreRunGitSnapshot(
   opts?: { readonly now?: Date; readonly runGit?: RunGitFn },
 ): Promise<PreRunGitSnapshot> {
   const git = opts?.runGit ?? defaultRunGit;
-  const repoRealpath = realpathSync(path.resolve(repoRoot));
+  const repoRealpath = realpathSync.native(path.resolve(repoRoot));
   const { stdout: commonOut } = await git(['rev-parse', '--git-common-dir'], { cwd: repoRealpath });
-  const gitCommonDir = realpathSync(path.resolve(repoRealpath, commonOut.trim()));
+  const gitCommonDir = realpathSync.native(path.resolve(repoRealpath, commonOut.trim()));
 
-  const configFile = path.join(gitCommonDir, 'config');
-  const configSymlinkTarget = lstatSync(configFile).isSymbolicLink() ? readlinkSync(configFile) : null;
-  const [sensitiveConfig, protectedRefs] = await Promise.all([
-    readSensitiveGitConfig(repoRealpath, gitCommonDir, git),
+  const mainConfigFile = path.join(gitCommonDir, 'config');
+  const [mainConfig, worktreeConfigs, protectedRefs] = await Promise.all([
+    readConfigFileSnapshot(repoRealpath, mainConfigFile, git),
+    readWorktreeConfigSnapshots(repoRealpath, gitCommonDir, git),
     readProtectedRefs(repoRealpath, targetBranch, taskBranch, git),
   ]);
-  const hooks = readGitHooksSnapshot(gitCommonDir);
-  const packedRefsHash = readPackedRefsHash(gitCommonDir);
+
+  const rootConfigsForInclude: Array<{ readonly filePath: string; readonly sensitiveConfig: Readonly<Record<string, readonly string[]>> }> = [
+    { filePath: mainConfigFile, sensitiveConfig: mainConfig.sensitiveConfig },
+    ...Object.entries(worktreeConfigs).map(([rel, snap]) => ({
+      filePath: path.join(gitCommonDir, rel),
+      sensitiveConfig: snap.sensitiveConfig,
+    })),
+  ];
+  const included = await readIncludedFilesSnapshot(repoRealpath, rootConfigsForInclude, git);
+  const includedFiles = included.files;
+  const hooks = readDirectorySnapshot(path.join(gitCommonDir, 'hooks'), false);
+  const customHooksDirs = readCustomHooksDirs(repoRealpath, [
+    mainConfig.sensitiveConfig,
+    ...Object.values(worktreeConfigs).map((w) => w.sensitiveConfig),
+    ...included.configs,
+  ]);
+  const headSnapshot = snapshotSingleFile(path.join(gitCommonDir, 'HEAD'));
+  const alternatesSnapshot = snapshotSingleFile(path.join(gitCommonDir, 'objects', 'info', 'alternates'));
+  const packedRefs = readPackedRefsSnapshot(gitCommonDir);
 
   return {
     version: 1,
@@ -738,10 +989,15 @@ export async function capturePreRunGitSnapshot(
     gitCommonDir,
     targetBranch,
     taskBranch,
-    sensitiveConfig,
-    configSymlinkTarget,
+    sensitiveConfig: mainConfig.sensitiveConfig,
+    configSymlinkTarget: mainConfig.symlinkTarget,
+    worktreeConfigs,
+    includedFiles,
     hooks,
-    packedRefsHash,
+    customHooksDirs,
+    headSnapshot,
+    alternatesSnapshot,
+    packedRefs,
     protectedRefs,
   };
 }
@@ -755,55 +1011,135 @@ function stringArraysEqual(a: readonly string[] | undefined, b: readonly string[
   return true;
 }
 
+function compareConfigMaps(
+  label: string,
+  before: Readonly<Record<string, readonly string[]>>,
+  after: Readonly<Record<string, readonly string[]>>,
+  violations: string[],
+): void {
+  const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
+  for (const key of keys) {
+    const prev = before[key];
+    const next = after[key];
+    if (!stringArraysEqual(prev, next)) {
+      if (prev === undefined) {
+        violations.push(`${label} 新增敏感项：${key} = ${JSON.stringify(next)}`);
+      } else if (next === undefined) {
+        violations.push(`${label} 删除敏感项：${key}（原值 ${JSON.stringify(prev)}）`);
+      } else {
+        violations.push(`${label} 敏感项被修改：${key}（${JSON.stringify(prev)} -> ${JSON.stringify(next)}）`);
+      }
+    }
+  }
+}
+
+function compareDirSnapshot(
+  label: string,
+  before: Readonly<Record<string, string>>,
+  after: Readonly<Record<string, string>>,
+  violations: string[],
+): void {
+  const names = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
+  for (const name of names) {
+    const prev = before[name];
+    const next = after[name];
+    if (prev !== next) {
+      if (prev === undefined) violations.push(`${label} 新增文件：${name}`);
+      else if (next === undefined) violations.push(`${label} 删除文件：${name}`);
+      else violations.push(`${label} 文件被篡改：${name}`);
+    }
+  }
+}
+
 const isZeroOid = (oid: string): boolean => oid === '' || /^0+$/.test(oid);
 
 /**
  * 事后核对运行前后主仓快照：
- * - 检查 11 类安全敏感 .git/config 键增删改；
- * - 检查 .git/hooks/* 文件增删改及权限变更；
- * - 检查目标主分支与全部 refs/heads/xkeel/*（排除本次 taskBranch；匹配 daemon_git_writes 的合法写入予以豁免）；
- * - 检查 .git/packed-refs 哈希：若发生变化，仅当本次存在实际匹配的合法 daemon_git_writes 且受保护引用无任何违例时豁免，
- *   防止合法 Daemon 写入在崩溃后误报，同时绝不漏报直接篡改 packed-refs。
+ * 1. 校验 repoRealpath 与 gitCommonDir 一致；
+ * 2. 校验主仓 `.git/config`（含 `extensions.worktreeConfig` 与 20+ 安全敏感键）、
+ *    `<commonDir>/config.worktree` 及 `<commonDir>/worktrees/<name>/config.worktree`；
+ * 3. 校验 `include.path` / `includeIf.*` 指向的被包含文件内容与存在性；
+ * 4. 校验 `.git/hooks/*`、自定义 `core.hooksPath` 目录、`<commonDir>/HEAD`、`<commonDir>/objects/info/alternates`；
+ * 5. 仅采信 `recordedAt >= before.capturedAt` 的 `daemon_git_writes`（防历史旧 OID 回滚骗豁免）；
+ * 6. 校验受保护分支引用（目标主分支 + `refs/heads/xkeel/*`，排除本任务分支）；
+ * 7. 对 `.git/packed-refs` 按 `ref -> oid` 语义比对，避免 `git gc --auto` / `git pack-refs` 误冻结，
+ *    同时 100% 检出篡改受保护引用或既有 packed-refs 条目。
  */
 export function verifyPostRunGitSnapshot(before: PreRunGitSnapshot, after: PreRunGitSnapshot, opts: VerifyPostRunOptions): PostRunVerificationResult {
   const violations: string[] = [];
 
-  // 1. .git/config 符号链接篡改与安全敏感键
+  // 1. 仓库路径与 Git 公共目录一致性
+  if (before.repoRealpath !== after.repoRealpath) {
+    violations.push(`主仓真实路径发生变化（${before.repoRealpath} -> ${after.repoRealpath}）`);
+  }
+  if (before.gitCommonDir !== after.gitCommonDir) {
+    violations.push(`主仓 Git 公共目录发生变化（${before.gitCommonDir} -> ${after.gitCommonDir}）`);
+  }
+
+  // 2. 主仓 .git/config 符号链接状态与安全敏感键
   if ((before.configSymlinkTarget ?? null) !== (after.configSymlinkTarget ?? null)) {
     violations.push(`主仓 .git/config 文件类型或符号链接目标被篡改（${before.configSymlinkTarget ?? '普通文件'} -> ${after.configSymlinkTarget ?? '普通文件'}）`);
   }
-  const configKeys = [...new Set([...Object.keys(before.sensitiveConfig), ...Object.keys(after.sensitiveConfig)])].sort();
-  for (const key of configKeys) {
-    const prev = before.sensitiveConfig[key];
-    const next = after.sensitiveConfig[key];
-    if (!stringArraysEqual(prev, next)) {
-      if (prev === undefined) {
-        violations.push(`主仓 .git/config 新增敏感项：${key} = ${JSON.stringify(next)}`);
-      } else if (next === undefined) {
-        violations.push(`主仓 .git/config 删除敏感项：${key}（原值 ${JSON.stringify(prev)}）`);
-      } else {
-        violations.push(`主仓 .git/config 敏感项被修改：${key}（${JSON.stringify(prev)} -> ${JSON.stringify(next)}）`);
+  compareConfigMaps('主仓 .git/config', before.sensitiveConfig, after.sensitiveConfig, violations);
+
+  // 3. <commonDir>/config.worktree 及 <commonDir>/worktrees/*/config.worktree
+  const beforeWt = before.worktreeConfigs ?? {};
+  const afterWt = after.worktreeConfigs ?? {};
+  const wtNames = [...new Set([...Object.keys(beforeWt), ...Object.keys(afterWt)])].sort();
+  for (const rel of wtNames) {
+    const prev = beforeWt[rel];
+    const next = afterWt[rel];
+    if (!prev && next) {
+      violations.push(`主仓新增 worktree 配置：${rel}`);
+      if (next.symlinkTarget !== null) {
+        violations.push(`主仓 ${rel} 为符号链接（${next.symlinkTarget}）`);
       }
+      compareConfigMaps(`主仓 ${rel}`, {}, next.sensitiveConfig, violations);
+    } else if (prev && !next) {
+      violations.push(`主仓删除 worktree 配置：${rel}`);
+    } else if (prev && next) {
+      if (prev.symlinkTarget !== next.symlinkTarget) {
+        violations.push(`主仓 ${rel} 符号链接状态被篡改（${prev.symlinkTarget ?? '普通文件'} -> ${next.symlinkTarget ?? '普通文件'}）`);
+      }
+      compareConfigMaps(`主仓 ${rel}`, prev.sensitiveConfig, next.sensitiveConfig, violations);
     }
   }
 
-  // 2. .git/hooks/*
-  const hookNames = [...new Set([...Object.keys(before.hooks), ...Object.keys(after.hooks)])].sort();
-  for (const name of hookNames) {
-    const prev = before.hooks[name];
-    const next = after.hooks[name];
+  // 4. include.path / includeIf.*.path 目标文件内容与存在性
+  const beforeInc = before.includedFiles ?? {};
+  const afterInc = after.includedFiles ?? {};
+  const incFiles = [...new Set([...Object.keys(beforeInc), ...Object.keys(afterInc)])].sort();
+  for (const file of incFiles) {
+    const prev = beforeInc[file];
+    const next = afterInc[file];
     if (prev !== next) {
-      if (prev === undefined) violations.push(`主仓 .git/hooks 新增文件：${name}`);
-      else if (next === undefined) violations.push(`主仓 .git/hooks 删除文件：${name}`);
-      else violations.push(`主仓 .git/hooks 文件被篡改：${name}`);
+      violations.push(`Git include 目标文件发生变更：${file}（${prev ?? '未跟踪'} -> ${next ?? '未跟踪'}）`);
     }
   }
 
-  // 3. 受保护分支引用（目标分支 + refs/heads/xkeel/*，排除本次 taskBranch）
-  const targetRef = normalizeGitRefName(before.targetBranch);
-  const taskRef = normalizeGitRefName(opts.taskBranch);
+  // 5. .git/hooks/* 与自定义 core.hooksPath 目录
+  compareDirSnapshot('主仓 .git/hooks', before.hooks, after.hooks, violations);
+  const beforeCustomHooks = before.customHooksDirs ?? {};
+  const afterCustomHooks = after.customHooksDirs ?? {};
+  const customHookDirs = [...new Set([...Object.keys(beforeCustomHooks), ...Object.keys(afterCustomHooks)])].sort();
+  for (const dir of customHookDirs) {
+    compareDirSnapshot(`自定义 core.hooksPath（${dir}）`, beforeCustomHooks[dir] ?? {}, afterCustomHooks[dir] ?? {}, violations);
+  }
+
+  // 6. <commonDir>/HEAD 与 <commonDir>/objects/info/alternates
+  if ((before.headSnapshot ?? null) !== (after.headSnapshot ?? null)) {
+    violations.push('主仓 .git/HEAD 被修改');
+  }
+  if ((before.alternatesSnapshot ?? null) !== (after.alternatesSnapshot ?? null)) {
+    violations.push('主仓 .git/objects/info/alternates 发生变更');
+  }
+
+  // 7. 仅采信 recordedAt >= before.capturedAt 的合法 daemon_git_writes（M1）
+  const beforeMs = Date.parse(before.capturedAt);
   const writesByRef = new Map<string, Set<string>>();
   for (const w of opts.daemonGitWrites ?? []) {
+    const recMs = Date.parse(w.recordedAt);
+    if (!Number.isFinite(beforeMs) || !Number.isFinite(recMs) || recMs < beforeMs) continue;
     const ref = normalizeGitRefName(w.refName);
     if (!ref) continue;
     let set = writesByRef.get(ref);
@@ -811,12 +1147,18 @@ export function verifyPostRunGitSnapshot(before: PreRunGitSnapshot, after: PreRu
       set = new Set<string>();
       writesByRef.set(ref, set);
     }
-    set.add(w.newOid.trim());
+    set.add(w.newOid.trim().toLowerCase());
   }
 
-  let matchedDaemonWriteCount = 0;
-  let protectedRefViolationCount = 0;
+  const isAllowedOid = (ref: string, oid: string): boolean => writesByRef.get(ref)?.has(oid.toLowerCase()) ?? false;
+  const isAllowedDeletion = (ref: string): boolean => {
+    const set = writesByRef.get(ref);
+    return set !== undefined && [...set].some(isZeroOid);
+  };
 
+  // 8. 受保护分支引用（目标分支 + refs/heads/xkeel/*，排除本次 taskBranch）
+  const targetRef = normalizeGitRefName(before.targetBranch);
+  const taskRef = normalizeGitRefName(opts.taskBranch);
   const refNames = [...new Set([...Object.keys(before.protectedRefs), ...Object.keys(after.protectedRefs)])].sort();
   for (const ref of refNames) {
     if (taskRef && ref === taskRef && ref !== targetRef) continue;
@@ -824,17 +1166,9 @@ export function verifyPostRunGitSnapshot(before: PreRunGitSnapshot, after: PreRu
     const nextOid = after.protectedRefs[ref];
     if (prevOid === nextOid) continue;
 
-    const allowedOids = writesByRef.get(ref);
-    if (nextOid !== undefined && allowedOids?.has(nextOid)) {
-      matchedDaemonWriteCount++;
-      continue;
-    }
-    if (nextOid === undefined && allowedOids && [...allowedOids].some(isZeroOid)) {
-      matchedDaemonWriteCount++;
-      continue;
-    }
+    if (nextOid !== undefined && isAllowedOid(ref, nextOid)) continue;
+    if (nextOid === undefined && isAllowedDeletion(ref)) continue;
 
-    protectedRefViolationCount++;
     if (prevOid === undefined) {
       violations.push(`主仓受保护引用出现未登记分支：${ref}（${nextOid}）`);
     } else if (nextOid === undefined) {
@@ -844,13 +1178,41 @@ export function verifyPostRunGitSnapshot(before: PreRunGitSnapshot, after: PreRu
     }
   }
 
-  // 4. .git/packed-refs 哈希核对
-  if (before.packedRefsHash !== after.packedRefsHash) {
-    const justifiedByDaemonWrite = matchedDaemonWriteCount > 0 && protectedRefViolationCount === 0;
-    if (!justifiedByDaemonWrite) {
-      violations.push(
-        `主仓 .git/packed-refs 发生未登记变更（${before.packedRefsHash ?? '无'} -> ${after.packedRefsHash ?? '无'}）`,
-      );
+  // 9. .git/packed-refs 语义级 ref -> oid 比对（M2）
+  const beforePacked = before.packedRefs ?? { symlinkTarget: null, refs: {} };
+  const afterPacked = after.packedRefs ?? { symlinkTarget: null, refs: {} };
+  if (beforePacked.symlinkTarget !== afterPacked.symlinkTarget) {
+    violations.push(`主仓 .git/packed-refs 符号链接状态被篡改（${beforePacked.symlinkTarget ?? '普通文件'} -> ${afterPacked.symlinkTarget ?? '普通文件'}）`);
+  }
+  const packedRefNames = [...new Set([...Object.keys(beforePacked.refs), ...Object.keys(afterPacked.refs)])].sort();
+  for (const ref of packedRefNames) {
+    if (taskRef && ref === taskRef && ref !== targetRef) continue;
+    const prevOid = beforePacked.refs[ref];
+    const nextOid = afterPacked.refs[ref];
+    if (prevOid === nextOid) continue;
+
+    if (isProtectedRefName(ref, targetRef)) {
+      const expectedBefore = before.protectedRefs[ref];
+      if (nextOid !== undefined) {
+        // git pack-refs 打包已有受保护松散引用（OID 与运行前一致）或匹配合格 daemon_git_writes → 豁免
+        if (nextOid === expectedBefore || isAllowedOid(ref, nextOid)) continue;
+        violations.push(`主仓 .git/packed-refs 中受保护引用被篡改：${ref}（${prevOid ?? expectedBefore ?? '无'} -> ${nextOid}）`);
+      } else {
+        // 从 packed-refs 移除受保护引用：仅当松散引用仍保持原 OID 或匹配合格 daemon_git_writes 时豁免
+        const currentLoose = after.protectedRefs[ref];
+        if ((currentLoose !== undefined && (currentLoose === prevOid || isAllowedOid(ref, currentLoose))) || isAllowedDeletion(ref)) continue;
+        violations.push(`主仓 .git/packed-refs 中受保护引用被删除：${ref}（原 ${prevOid}）`);
+      }
+      continue;
+    }
+
+    // 非受保护引用：允许 git pack-refs 首次打包已有松散引用，但绝不允许篡改或删除既有 packed-refs 条目
+    if (prevOid !== undefined && nextOid !== undefined) {
+      if (isAllowedOid(ref, nextOid)) continue;
+      violations.push(`主仓 .git/packed-refs 既有引用被篡改：${ref}（${prevOid} -> ${nextOid}）`);
+    } else if (prevOid !== undefined && nextOid === undefined) {
+      if (isAllowedDeletion(ref)) continue;
+      violations.push(`主仓 .git/packed-refs 既有引用被删除：${ref}（原 ${prevOid}）`);
     }
   }
 
@@ -859,7 +1221,7 @@ export function verifyPostRunGitSnapshot(before: PreRunGitSnapshot, after: PreRu
 
 /**
  * 便捷封装：对指定仓库重新捕获运行后快照并执行事后核对；
- * 若运行后主仓 .git/config 被破坏导致无法读取，直接返回 ok=false 触发冻结，绝不因异常放过。
+ * 若运行后主仓 .git/config 或 packed-refs 被破坏导致无法读取，直接返回 ok=false 触发冻结，绝不因异常放过。
  */
 export async function verifyRepoAfterRun(
   before: PreRunGitSnapshot,
