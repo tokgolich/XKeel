@@ -1,21 +1,23 @@
 /**
- * 调度器 / 副作用执行器（RFC §3.1、§4、§4.4）。
+ * 调度器 / 副作用执行器（RFC §3.1、§4、§4.4；M1 AC-4 / AC-5 / AC-7 / AC-8 / AC-9 / AC-10）。
  *
  * 一致性模型：
  * - 所有“状态转移 + 副作用执行”都串行跑在同一把异步互斥锁里（control lock），避免并发转移互相踩踏；
- * - 长耗时动作（Agent 轮次、verify_cmd、worktree.setup）在锁外后台运行，结束后再进锁回写结果；
- * - 每个 Plan 任意时刻至多一个主管轮次（Per-Plan 锁）；轮次运行中到达的唤醒原因进入队列，轮次结束后合并成一次唤醒。
+ * - 长耗时动作（Agent 轮次、verify_cmd、worktree.setup、readiness 探活）在锁外后台运行，结束后再进锁回写结果；
+ * - 每个 Plan 任意时刻至多一个主管轮次（Per-Plan 锁）；轮次运行中到达的唤醒原因进入队列，轮次结束后合并成一次唤醒；
  * - 状态机算出的每个副作用都在这里有明确处理（switch 穷举由类型检查保证），不存在“记了但没人执行”的副作用。
  */
+import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 
 import {
   MAX_REWORK,
+  PLAN_TERMINAL_STATES,
   RiskPolicyEngine,
-  runGit,
   runVerifyCmd,
   runWorktreeSetup,
   TASK_TERMINAL_STATES,
@@ -23,45 +25,112 @@ import {
   type AgentEvent,
   type AgentRuntimeAdapter,
   type ApprovalDecision,
+  type ExecutionMode,
+  type FileToolName,
+  type InputTrust,
   type PlanEffect,
   type PlanEvent,
+  type RiskContext,
   type TaskEffect,
   type TaskEvent,
   type TaskResult,
   type TaskState,
-  type FileToolName,
-  type RiskContext,
   type ToolCall,
+  type TurnHandle,
+  type TurnSpec,
 } from '@xkeel/core';
 
+import { DOMESTIC_ACP_SPECS } from '../adapters/acp-domestic-adapter.ts';
+import {
+  agentSandboxAvailable,
+  agentSandboxDisabledByEnv,
+  ExecutionModeRejectedError,
+  extractSandboxDenials,
+  projectCacheDirFor,
+  projectCacheTierFor,
+} from '../adapters/agent-sandbox.ts';
+import { isBillingFatalError } from '../adapters/agy-acp-adapter.ts';
 import { evidenceSuspicions } from '../company/evidence.ts';
 import { loadKnowledge, searchKnowledge, type KnowledgeHit } from '../company/knowledge.ts';
+import { profileBlock } from '../company/profile.ts';
+import { AnswerInvalidError, formatAnswers, questionOfBossAsk, questionsOfResult, type Answers } from '../company/questions.ts';
 import { permissionsOf, type ConfigStore, type EmployeeConfig, type Permission, type ProjectConfig } from '../config/company-config.ts';
 import type { PlanRow, Store, TaskRow } from '../db/store.ts';
 import { NotFoundError, type Workflow } from '../domain/workflow.ts';
 import {
+  fileHunks,
+  formatReviewFeedback,
+  outdatedFlags,
+  resolveComments,
+  ReviewCommentError,
+  taskDiff,
+  type DiffHunk,
+  type ResolvedComment,
+  type ReviewCommentInput,
+  type TaskDiff,
+} from './diff-review.ts';
+import {
   createIntegrationWorktree,
   createTaskWorktree,
+  DAEMON_IDENTITY,
   diffFiles,
   diffStat,
   finalizeIntoTarget,
+  getWorktreeChangeSummary,
   hasUncommittedChanges,
   integrationContainsTask,
   mergeTaskIntoIntegration,
   planBranch,
   removeWorktreeIfClean,
+  runSafeGit,
   syncTaskWithIntegration,
   taskBranch,
+  type GitWriteContext,
 } from './git-ops.ts';
 import { detectParallelPathConflicts, normalizeOwnedPath, type PathConflictWarning } from './path-conflict.ts';
-import { profileBlock } from '../company/profile.ts';
-import { buildEmployeePrompt, buildManagerPrompt } from './prompts.ts';
-import { fileHunks, formatReviewFeedback, outdatedFlags, resolveComments, ReviewCommentError, taskDiff, type DiffHunk, type ResolvedComment, type ReviewCommentInput, type TaskDiff } from './diff-review.ts';
-import { AnswerInvalidError, formatAnswers, questionOfBossAsk, questionsOfResult, type Answers } from '../company/questions.ts';
-import { readOnlyShellVerdict } from './readonly-shell.ts';
+import { buildEmployeePrompt, buildManagerPrompt, type ColdStartRecoveryContext } from './prompts.ts';
 import type { RawLog } from './raw-log.ts';
+import {
+  runReadinessCheck,
+  type ReadinessAdapterCheck,
+  type ReadinessPowerStatus,
+  type ReadinessReport,
+  type ReadinessVerifyProbeResult,
+} from './readiness.ts';
+import { readOnlyShellVerdict } from './readonly-shell.ts';
+import { SleepGuard, type SleepGuardStatus } from './sleep-guard.ts';
 import { SlotPool } from './slots.ts';
+import {
+  capturePreRunGitSnapshot,
+  evaluateUnsandboxedGrant,
+  normalizeInputTrust,
+  resolveEffectiveExecutionMode,
+  verifyRepoAfterRun,
+  type PreRunGitSnapshot,
+  type TrustGrantEvaluation,
+} from './trust-grants.ts';
 import { UsageMeter } from './usage-meter.ts';
+
+const execFileAsync = promisify(execFile);
+
+/** 6 档过夜限流指数退避序列：5m → 15m → 30m → 60m → 90m → 120m（合计 5h20m，覆盖 5h 限流窗口） */
+export const DEFAULT_RATE_LIMIT_BACKOFF_MS: readonly number[] = [
+  5 * 60_000,
+  15 * 60_000,
+  30 * 60_000,
+  60 * 60_000,
+  90 * 60_000,
+  120 * 60_000,
+];
+export const DEFAULT_RATE_LIMIT_JITTER_MIN_MS = 15_000;
+export const DEFAULT_RATE_LIMIT_JITTER_MAX_MS = 45_000;
+export const MIN_RETRY_AFTER_MS = 30_000;
+export const MAX_RETRY_AFTER_MS = 6 * 3600_000;
+export const DEFAULT_OVERNIGHT_MS = 12 * 3600_000;
+const PROCESS_KILL_GRACE_MS = 2_000;
+const MAX_TEXT_BUFFER_CHARS = 32_768;
+
+const DOMESTIC_ACP_KEYS: ReadonlySet<string> = new Set(DOMESTIC_ACP_SPECS.map((s) => s.key));
 
 /** 命令在当前状态下不可执行（映射为 HTTP 409 / MCP isError） */
 export class CommandRejectedError extends Error {
@@ -79,6 +148,98 @@ export class CommandInvalidError extends Error {
   }
 }
 
+export interface ProcessIdentity {
+  readonly startedAt: string;
+  readonly command: string;
+}
+
+export interface ProcessControl {
+  inspect(pid: number): Promise<ProcessIdentity | null>;
+  killGroup(pgid: number, signal: NodeJS.Signals): void;
+  readonly graceMs?: number;
+  sleep?(ms: number): Promise<void>;
+}
+
+/** 解析 `ps -o lstart=,command= -p <pid>` 输出（首 5 段为 lstart，余下为完整 command） */
+export function parsePsLstartCommand(stdout: string): ProcessIdentity | null {
+  const line = stdout
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.length > 0);
+  if (!line) return null;
+  const m = /^(\S+\s+\S+\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.+)$/.exec(line);
+  if (!m) return null;
+  return { startedAt: m[1]!.replace(/\s+/g, ' ').trim(), command: m[2]!.trim() };
+}
+
+const defaultProcessControl: ProcessControl = {
+  async inspect(pid: number): Promise<ProcessIdentity | null> {
+    try {
+      const { stdout } = await execFileAsync('ps', ['-o', 'lstart=,command=', '-p', String(pid)], { timeout: 5_000 });
+      return parsePsLstartCommand(stdout);
+    } catch {
+      return null;
+    }
+  },
+  killGroup(pgid: number, signal: NodeJS.Signals): void {
+    try {
+      process.kill(-pgid, signal);
+    } catch {
+      // 进程组已退出
+    }
+  },
+  graceMs: PROCESS_KILL_GRACE_MS,
+  sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)),
+};
+
+function normWs(s: string): string {
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+function cmdSigOf(command: string): string {
+  return normWs(command).slice(0, 120);
+}
+
+function matchesProcessIdentity(
+  expected: { readonly startedAt: string | null; readonly cmdSig: string | null },
+  actual: ProcessIdentity,
+): boolean {
+  if (!expected.startedAt || !expected.cmdSig) return false;
+  if (normWs(expected.startedAt) !== normWs(actual.startedAt)) return false;
+  const expCmd = normWs(expected.cmdSig);
+  const actCmd = normWs(actual.command);
+  if (!expCmd || !actCmd) return false;
+  return actCmd.startsWith(expCmd) || expCmd.startsWith(actCmd);
+}
+
+/** 判定轮次错误是否属于账单 / 消费上限类致命错误（绝不可自动重试） */
+export function isBillingFatalTurnError(error: string): boolean {
+  if (!error) return false;
+  if (/\[billing_fatal\]/i.test(error)) return true;
+  return isBillingFatalError(error);
+}
+
+/** 钳位上游 retryAfterMs 或按 6 档退避表计算限流等待时长 */
+export function clampRateLimitDelayMs(opts: {
+  readonly attemptIndex: number;
+  readonly retryAfterMs: number | null;
+  readonly backoffMs: readonly number[];
+  readonly jitterMs: readonly [number, number];
+  readonly minRetryAfterMs: number;
+  readonly maxRetryAfterMs: number;
+  readonly random: () => number;
+}): number | null {
+  if (opts.attemptIndex < 0 || opts.attemptIndex >= opts.backoffMs.length) return null;
+  if (opts.retryAfterMs !== null && Number.isFinite(opts.retryAfterMs) && opts.retryAfterMs > 0) {
+    return Math.round(Math.min(opts.maxRetryAfterMs, Math.max(opts.minRetryAfterMs, opts.retryAfterMs)));
+  }
+  const base = opts.backoffMs[opts.attemptIndex] as number;
+  const [jMin, jMax] = opts.jitterMs;
+  const span = Math.max(0, jMax - jMin);
+  const jitter = jMin + Math.floor(opts.random() * span);
+  return Math.round(base + jitter);
+}
+
 export interface OrchestratorLimits {
   /** 每个 Plan 的主管唤醒上限（RFC §4.4，默认 20） */
   readonly maxManagerWakes: number;
@@ -92,6 +253,20 @@ export interface OrchestratorLimits {
   readonly managerDebounceMs: number;
   /** 适配器连续失败熔断阈值（默认 3） */
   readonly adapterFailureThreshold: number;
+  /** 单个适配器允许同时挂起等待人工审批（APPROVAL_PENDING）的活轮次硬上限（AC-8.2，默认 2） */
+  readonly maxPendingApprovalTurns: number;
+  /** 过夜续航默认总窗口（AC-9.3，默认 12 小时） */
+  readonly defaultOvernightMs: number;
+  /** 限流抖动下限（默认 15 秒） */
+  readonly rateLimitJitterMinMs: number;
+  /** 限流抖动上限（默认 45 秒） */
+  readonly rateLimitJitterMaxMs: number;
+  /** 上游 retryAfterMs 钳位下限（默认 30s） */
+  readonly minRetryAfterMs: number;
+  /** 上游 retryAfterMs 钳位上限（默认 6h） */
+  readonly maxRetryAfterMs: number;
+  /** 过夜崩溃 / 网络失败自动续跑默认延迟（默认 5 秒，测试可调小） */
+  readonly crashResumeDelayMs: number;
 }
 
 export const DEFAULT_LIMITS: OrchestratorLimits = {
@@ -102,6 +277,13 @@ export const DEFAULT_LIMITS: OrchestratorLimits = {
   approvalWaitMs: 15 * 60_000,
   managerDebounceMs: 3_000,
   adapterFailureThreshold: 3,
+  maxPendingApprovalTurns: 2,
+  defaultOvernightMs: DEFAULT_OVERNIGHT_MS,
+  rateLimitJitterMinMs: DEFAULT_RATE_LIMIT_JITTER_MIN_MS,
+  rateLimitJitterMaxMs: DEFAULT_RATE_LIMIT_JITTER_MAX_MS,
+  minRetryAfterMs: MIN_RETRY_AFTER_MS,
+  maxRetryAfterMs: MAX_RETRY_AFTER_MS,
+  crashResumeDelayMs: 5_000,
 };
 
 export interface OrchestratorDeps {
@@ -114,10 +296,25 @@ export interface OrchestratorDeps {
   /** 主管 MCP 地址（端口在监听后才确定，所以是函数） */
   readonly mcpUrl: () => string;
   readonly limits?: Partial<OrchestratorLimits>;
+  /** 限流退避序列覆写（默认 6 档 [5m, 15m, 30m, 60m, 90m, 120m]；测试可注入短序列） */
+  readonly rateLimitBackoffMs?: readonly number[];
   readonly homeDir?: string;
   readonly risk?: RiskPolicyEngine;
   /** 原始事件日志：只用来在轮次开始事件里给出文件路径（写入由适配器负责） */
   readonly rawLog?: RawLog | null;
+  /** 可注入防休眠守护（测试零副作用） */
+  readonly sleepGuard?: SleepGuard;
+  /** 可注入时钟与随机数（测试确定性） */
+  readonly now?: () => number;
+  readonly random?: () => number;
+  /** 可注入进程身份查询与进程组终止（AC-10.1 单测） */
+  readonly processControl?: ProcessControl;
+  /** 可注入硬件指纹（用于无沙箱授权校验测试） */
+  readonly machineIdHash?: string;
+  /** 可注入就绪检查电源/基线 verify 探活与沙箱可用性（测试用） */
+  readonly readPowerStatus?: () => Promise<ReadinessPowerStatus>;
+  readonly runVerifyProbe?: (worktreePath: string, command: string) => Promise<ReadinessVerifyProbeResult>;
+  readonly osSandboxAvailable?: () => boolean;
 }
 
 /** 可暂停的墙钟：APPROVAL_PENDING 期间暂停（RFC §4.4） */
@@ -156,10 +353,18 @@ interface EmployeeTurn {
   readonly taskId: string;
   readonly turnId: string;
   readonly adapter: AgentRuntimeAdapter;
-  /** 配置中的适配器键（并发槽、熔断计数都按它统计） */
+  /** 配置中的适配器键（并发槽、熔断计数、限流冷却都按它统计） */
   readonly adapterType: string;
   readonly clock: WallClock;
   readonly meter: UsageMeter;
+  /** 本轮实际生效的执行档位 */
+  effectiveMode: ExecutionMode;
+  /** 本轮注入 Prompt 时的 pendingNote 快照（仅轮次真正交卷时按前缀消费，限流/崩溃不丢失） */
+  consumedPendingNote: string | null;
+  /** 本轮是否带 sessionId 续接启动（用于 AC-10.3 续接失败自动冷启动降级） */
+  resumedSessionId: string | null;
+  /** 本轮文本输出尾部缓存（用于提取沙箱 EPERM / 路径拒绝） */
+  textBuffer: string;
   /** 被 kill / 已结束后置为 true，之后到达的事件一律丢弃 */
   detached: boolean;
   pendingApproval: { dbId: string; adapterId: string; timer: NodeJS.Timeout } | null;
@@ -172,6 +377,8 @@ interface ManagerTurn {
   readonly adapterType: string;
   readonly token: string;
   readonly summary: boolean;
+  readonly reasons: readonly string[];
+  readonly resumedSessionId: string | null;
   readonly clock: WallClock;
   readonly meter: UsageMeter;
   /** 轮次开始时主管看到的待答问题（任务 id → 问题版本）：本轮结束时仍是同一个问题且未代答的，升级给老板 */
@@ -184,6 +391,12 @@ interface ManagerState {
   summary: boolean;
   /** 去抖计时中 */
   timer: NodeJS.Timeout | null;
+  /** 限流冷却重唤醒计时中 */
+  cooldownTimer: NodeJS.Timeout | null;
+  /** 过夜限流连续重试次数（独立于员工计数与唤醒上限） */
+  rateLimitRetries: number;
+  /** 过夜会话续接失败单次冷启动防循环标记 */
+  coldRetried: boolean;
   /** 已进入等待并发槽队列 */
   queued: boolean;
   running: ManagerTurn | null;
@@ -197,6 +410,30 @@ export interface McpGrant {
 const isTerminal = (s: TaskState): boolean => TASK_TERMINAL_STATES.includes(s);
 const isExternalMcpAdapter = (adapter: string): boolean => adapter.startsWith('mcp-');
 
+function expandHomePath(raw: string, homeDir: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === '~') return homeDir;
+  if (trimmed.startsWith('~/')) return path.join(homeDir, trimmed.slice(2));
+  return trimmed;
+}
+
+function resolveTurnPgid(handle: TurnHandle, adapter: AgentRuntimeAdapter, turnId: string): number | null {
+  const h = handle as unknown as { pgid?: unknown; pid?: unknown };
+  if (typeof h.pgid === 'number' && Number.isInteger(h.pgid) && h.pgid > 0) return h.pgid;
+  if (typeof h.pid === 'number' && Number.isInteger(h.pid) && h.pid > 0) return h.pid;
+  const a = adapter as unknown as {
+    getTurnPgid?: (id: string) => number | null | undefined;
+    turns?: Map<string, { proc?: { child?: { pid?: unknown } } }>;
+  };
+  if (typeof a.getTurnPgid === 'function') {
+    const p = a.getTurnPgid(turnId);
+    if (typeof p === 'number' && Number.isInteger(p) && p > 0) return p;
+  }
+  const pid = a.turns?.get(turnId)?.proc?.child?.pid;
+  if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) return pid;
+  return null;
+}
+
 export class Orchestrator {
   readonly limits: OrchestratorLimits;
   private readonly store: Store;
@@ -209,6 +446,15 @@ export class Orchestrator {
   private readonly risk: RiskPolicyEngine;
   private readonly slots: SlotPool;
   private readonly rawLog: RawLog | null;
+  private readonly sleepGuard: SleepGuard;
+  private readonly now: () => number;
+  private readonly random: () => number;
+  private readonly procControl: ProcessControl;
+  private readonly machineIdHash: string | undefined;
+  private readonly readPowerStatusFn: (() => Promise<ReadinessPowerStatus>) | undefined;
+  private readonly runVerifyProbeFn: ((worktreePath: string, command: string) => Promise<ReadinessVerifyProbeResult>) | undefined;
+  private readonly osSandboxAvailableFn: (() => boolean) | undefined;
+  private readonly rateLimitBackoffMs: readonly number[];
 
   private chain: Promise<unknown> = Promise.resolve();
   private readonly background = new Set<Promise<unknown>>();
@@ -225,6 +471,19 @@ export class Orchestrator {
   private readonly mcpGrants = new Map<string, McpGrant>();
   private readonly adapterFailures = new Map<string, number>();
   private readonly offlineAdapters = new Set<string>();
+  /** 适配器统一限流冷却截止时间戳（ms）：员工与主管共用 */
+  private readonly adapterCooldownUntil = new Map<string, number>();
+  private readonly adapterCooldownTimers = new Map<string, NodeJS.Timeout>();
+  /** 任务自动续跑定时器（限流冷却 / 崩溃重试） */
+  private readonly taskResumeTimers = new Map<string, NodeJS.Timeout>();
+  /** 过夜计划 12h 截止时间守护定时器 */
+  private readonly overnightDeadlineTimers = new Map<string, NodeJS.Timeout>();
+  /** 已通知过过夜截止到达的计划，避免重复刷屏 */
+  private readonly deadlineNotified = new Set<string>();
+  /** 待冷启动降级上下文（AC-10.3）：下一轮启动时注入并消费 */
+  private readonly pendingColdStart = new Map<string, { readonly reason: string; readonly previousSummary: string | null }>();
+  /** 老板手动 RETRY 标记：人工重试不受自动崩溃上限阻拦 */
+  private readonly manualRetryTasks = new Set<string>();
   /** 已经提醒过“无法派发”的任务，避免每次 pump 刷屏 */
   private readonly undispatchableNotified = new Set<string>();
   /** 已触发 ALL_TASKS_TERMINAL 的计划；新增任务时清除 */
@@ -244,6 +503,15 @@ export class Orchestrator {
     this.homeDir = deps.homeDir ?? homedir();
     this.risk = deps.risk ?? new RiskPolicyEngine();
     this.rawLog = deps.rawLog ?? null;
+    this.sleepGuard = deps.sleepGuard ?? new SleepGuard();
+    this.now = deps.now ?? Date.now;
+    this.random = deps.random ?? Math.random;
+    this.procControl = deps.processControl ?? defaultProcessControl;
+    this.machineIdHash = deps.machineIdHash;
+    this.readPowerStatusFn = deps.readPowerStatus;
+    this.runVerifyProbeFn = deps.runVerifyProbe;
+    this.osSandboxAvailableFn = deps.osSandboxAvailable;
+    this.rateLimitBackoffMs = deps.rateLimitBackoffMs ?? DEFAULT_RATE_LIMIT_BACKOFF_MS;
     this.limits = { ...DEFAULT_LIMITS, ...deps.limits };
     this.slots = new SlotPool(() => {
       const c = this.config.snapshot.company.concurrency;
@@ -257,6 +525,15 @@ export class Orchestrator {
   rawLogRef(turnId: string): { rawLog?: string } {
     const file = this.rawLog?.pathFor(turnId);
     return file ? { rawLog: file } : {};
+  }
+
+  private gitWriteCtx(projectId: string): GitWriteContext {
+    return { recorder: this.store, projectId };
+  }
+
+  private hasOsSandbox(): boolean {
+    if (this.osSandboxAvailableFn) return this.osSandboxAvailableFn();
+    return agentSandboxAvailable() && !agentSandboxDisabledByEnv();
   }
 
   /** 串行执行控制面操作（不可重入：锁内只调用 *Locked / 私有方法） */
@@ -301,7 +578,20 @@ export class Orchestrator {
 
   async close(): Promise<void> {
     this.closed = true;
-    for (const m of this.managers.values()) if (m.timer) clearTimeout(m.timer);
+    for (const m of this.managers.values()) {
+      if (m.timer) clearTimeout(m.timer);
+      m.timer = null;
+      if (m.cooldownTimer) clearTimeout(m.cooldownTimer);
+      m.cooldownTimer = null;
+    }
+    for (const timer of this.adapterCooldownTimers.values()) clearTimeout(timer);
+    this.adapterCooldownTimers.clear();
+    for (const timer of this.taskResumeTimers.values()) clearTimeout(timer);
+    this.taskResumeTimers.clear();
+    for (const timer of this.overnightDeadlineTimers.values()) clearTimeout(timer);
+    this.overnightDeadlineTimers.clear();
+    this.sleepGuard.releaseAll();
+
     await this.lock(async () => {
       for (const t of this.employeeTurns.values()) await this.detachEmployeeTurn(t);
       for (const m of this.managers.values()) if (m.running) await this.detachManagerTurn(m.running);
@@ -332,15 +622,592 @@ export class Orchestrator {
     this.store.patchTask(taskId, { pendingNote: t.pendingNote ? `${t.pendingNote}\n\n${text}` : text });
   }
 
+  /** 仅消费本轮实际读到并注入 Prompt 的那段 pendingNote，保留轮次期间新追加的说明（AC-9.1） */
+  private consumePendingNote(taskId: string, consumed: string | null): void {
+    if (!consumed) return;
+    const current = this.task(taskId).pendingNote;
+    if (!current) return;
+    if (current === consumed) {
+      this.store.patchTask(taskId, { pendingNote: null });
+    } else if (current.startsWith(`${consumed}\n\n`)) {
+      this.store.patchTask(taskId, { pendingNote: current.slice(consumed.length + 2) || null });
+    }
+  }
+
   private worktreeRoot(planId: string): string {
     return path.join(this.dataDir, 'worktrees', planId);
+  }
+
+  private isOvernightDeadlineReached(plan: PlanRow): boolean {
+    if (!plan.overnightEnabled || !plan.overnightDeadlineAt) return false;
+    const deadlineMs = Date.parse(plan.overnightDeadlineAt);
+    return Number.isFinite(deadlineMs) && this.now() >= deadlineMs;
+  }
+
+  private notifyOvernightDeadlineOnce(plan: PlanRow): void {
+    if (this.deadlineNotified.has(plan.id)) return;
+    this.deadlineNotified.add(plan.id);
+    this.store.appendEvent({
+      entityType: 'plan',
+      entityId: plan.id,
+      type: 'plan.overnight_deadline_reached',
+      payload: { deadlineAt: plan.overnightDeadlineAt },
+    });
+    this.notify('plan', plan.id, 'overnight_deadline_reached', { deadlineAt: plan.overnightDeadlineAt });
+  }
+
+  private clearTaskResumeTimer(taskId: string): void {
+    const timer = this.taskResumeTimers.get(taskId);
+    if (timer) {
+      clearTimeout(timer);
+      this.taskResumeTimers.delete(taskId);
+    }
+  }
+
+  private clearPlanTimers(planId: string): void {
+    const dt = this.overnightDeadlineTimers.get(planId);
+    if (dt) {
+      clearTimeout(dt);
+      this.overnightDeadlineTimers.delete(planId);
+    }
+    const m = this.managers.get(planId);
+    if (m?.cooldownTimer) {
+      clearTimeout(m.cooldownTimer);
+      m.cooldownTimer = null;
+    }
+    for (const t of this.store.listTasks(planId)) {
+      this.clearTaskResumeTimer(t.id);
+    }
+  }
+
+  private syncOvernightDeadlineTimer(plan: PlanRow): void {
+    const existing = this.overnightDeadlineTimers.get(plan.id);
+    if (existing) {
+      clearTimeout(existing);
+      this.overnightDeadlineTimers.delete(plan.id);
+    }
+    if (this.closed || !plan.overnightEnabled || !plan.overnightDeadlineAt) return;
+    if (PLAN_TERMINAL_STATES.includes(plan.state) || plan.state === 'READY_FOR_BOSS') return;
+    const delayMs = Date.parse(plan.overnightDeadlineAt) - this.now();
+    if (!Number.isFinite(delayMs)) return;
+    if (delayMs <= 0) {
+      this.notifyOvernightDeadlineOnce(plan);
+      this.syncSleepGuard();
+      return;
+    }
+    // Node setTimeout 上限 2^31-1 ms（~24.8 天）
+    const capped = Math.min(delayMs, 2_147_000_000);
+    const timer = setTimeout(() => {
+      this.overnightDeadlineTimers.delete(plan.id);
+      if (this.closed) return;
+      void this.lock(() => {
+        const cur = this.store.getPlan(plan.id);
+        if (!cur) return;
+        if (this.isOvernightDeadlineReached(cur)) {
+          this.notifyOvernightDeadlineOnce(cur);
+          this.syncSleepGuard();
+        } else {
+          this.syncOvernightDeadlineTimer(cur);
+        }
+      });
+    }, capped);
+    timer.unref();
+    this.overnightDeadlineTimers.set(plan.id, timer);
+  }
+
+  /** 判断某任务是否仍处于自动推进或待自动续跑状态（用于计算活跃过夜计划与全失败收口） */
+  private isTaskProgressingOrResumable(plan: PlanRow, task: TaskRow): boolean {
+    if (['QUEUED', 'RUNNING', 'VERIFYING', 'REVIEWING'].includes(task.state)) return true;
+    if (task.state === 'RATE_LIMITED') {
+      return (
+        this.taskResumeTimers.has(task.id) ||
+        (task.resumeAfterAt !== null && (!plan.overnightDeadlineAt || Date.parse(task.resumeAfterAt) <= Date.parse(plan.overnightDeadlineAt)))
+      );
+    }
+    if (['INTERRUPTED', 'FAILED', 'TIMED_OUT'].includes(task.state)) {
+      return this.taskResumeTimers.has(task.id);
+    }
+    return false;
+  }
+
+  private countActiveOvernightPlans(): number {
+    if (this.closed) return 0;
+    let count = 0;
+    for (const plan of this.store.listPlans()) {
+      if (!plan.overnightEnabled) continue;
+      if (plan.frozenReason !== null) continue;
+      if (this.isOvernightDeadlineReached(plan)) continue;
+      if (PLAN_TERMINAL_STATES.includes(plan.state)) continue;
+      if (plan.state === 'READY_FOR_BOSS' || plan.state === 'PLAN_PENDING' || plan.state === 'AWAITING_BOSS' || plan.state === 'CREATED') continue;
+      if (plan.state === 'PLANNING') {
+        count++;
+        continue;
+      }
+      // EXECUTING：存在活跃/待自动续跑任务、主管运行/冷却中、或刚开启尚无任务时计为活跃
+      const m = this.managers.get(plan.id);
+      if (m && (m.running || m.queued || m.timer || m.cooldownTimer)) {
+        count++;
+        continue;
+      }
+      const tasks = this.store.listTasks(plan.id);
+      if (tasks.length === 0 || tasks.some((t) => this.isTaskProgressingOrResumable(plan, t) || t.state === 'PENDING')) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  private syncSleepGuard(): SleepGuardStatus {
+    const status = this.sleepGuard.sync(this.countActiveOvernightPlans());
+    return status;
+  }
+
+  /** 对外暴露（T007 / CLI / 监控）：获取当前防休眠守护状态 */
+  getSleepGuardStatus(): SleepGuardStatus {
+    return this.sleepGuard.status();
+  }
+
+  /** 对外暴露（T007 / CLI）：开启或关闭指定计划的过夜续航，并同步防休眠守护 */
+  setPlanOvernight(
+    planId: string,
+    opts: {
+      enabled: boolean;
+      deadlineAt?: string | null;
+      maxOvernightMs?: number;
+      maxCrashResumes?: number;
+      maxAutoResumes?: number;
+    },
+  ): Promise<PlanRow> {
+    return this.lock(async () => {
+      const plan = this.plan(planId);
+      const maxCrashResumes = opts.maxCrashResumes ?? opts.maxAutoResumes;
+      if (maxCrashResumes !== undefined && (!Number.isInteger(maxCrashResumes) || maxCrashResumes < 0)) {
+        throw new CommandInvalidError(`maxCrashResumes 必须为非负整数，收到：${String(maxCrashResumes)}`);
+      }
+      let deadlineAt: string | null;
+      if (opts.enabled) {
+        if (opts.deadlineAt !== undefined) {
+          if (opts.deadlineAt !== null && !Number.isFinite(Date.parse(opts.deadlineAt))) {
+            throw new CommandInvalidError(`无效的 deadlineAt 时间戳：${opts.deadlineAt}`);
+          }
+          deadlineAt = opts.deadlineAt;
+        } else {
+          const windowMs = opts.maxOvernightMs ?? this.limits.defaultOvernightMs;
+          if (!Number.isFinite(windowMs) || windowMs <= 0) {
+            throw new CommandInvalidError(`maxOvernightMs 必须为正数，收到：${String(windowMs)}`);
+          }
+          deadlineAt = new Date(this.now() + windowMs).toISOString();
+        }
+      } else {
+        deadlineAt = opts.deadlineAt !== undefined ? opts.deadlineAt : null;
+        this.clearPlanTimers(plan.id);
+      }
+
+      const updated = this.store.setPlanOvernight(planId, {
+        enabled: opts.enabled,
+        deadlineAt,
+        ...(maxCrashResumes !== undefined ? { maxCrashResumes } : {}),
+      });
+      this.deadlineNotified.delete(planId);
+      this.store.appendEvent({
+        entityType: 'plan',
+        entityId: planId,
+        type: 'plan.overnight_updated',
+        payload: { enabled: updated.overnightEnabled, deadlineAt: updated.overnightDeadlineAt, maxCrashResumes: updated.maxCrashResumes },
+      });
+      this.syncOvernightDeadlineTimer(updated);
+      this.syncSleepGuard();
+      if (updated.overnightEnabled && updated.state === 'EXECUTING' && updated.frozenReason === null && !this.isOvernightDeadlineReached(updated)) {
+        for (const t of this.store.listTasks(planId)) {
+          if (t.state === 'RATE_LIMITED' && !this.taskResumeTimers.has(t.id)) {
+            const emp = t.employeeId ? this.config.snapshot.employees.get(t.employeeId) : undefined;
+            if (emp) this.onTaskRateLimitedLocked(t.id, emp.adapter, null);
+          }
+        }
+        this.pump();
+      }
+      return updated;
+    });
+  }
+
+  /** 对外暴露（T007 / 控制台）：老板核查完主仓事后核对差异后显式解冻计划 */
+  unfreezePlan(planId: string): Promise<PlanRow> {
+    return this.lock(async () => {
+      const existing = this.plan(planId);
+      const previousReason = existing.frozenReason;
+      const updated = this.store.unfreezePlan(planId);
+      if (previousReason !== null) {
+        this.store.appendEvent({
+          entityType: 'plan',
+          entityId: planId,
+          type: 'plan.security_unfrozen',
+          payload: { previousReason },
+        });
+      }
+      if (updated.state === 'PLANNING') {
+        this.wakeManager(planId, '老板已核查并解冻计划，继续规划');
+      } else if (updated.state === 'EXECUTING') {
+        const tasks = this.store.listTasks(planId);
+        if (tasks.some((t) => t.state === 'REVIEWING' && t.ctx.reviewer === 'manager')) {
+          this.wakeManager(planId, '老板已核查并解冻计划，继续验收');
+        }
+        await this.enqueueReady(planId);
+      }
+      this.syncOvernightDeadlineTimer(updated);
+      this.syncSleepGuard();
+      this.pump();
+      return updated;
+    });
+  }
+
+  /** 对外暴露（T007 / CLI）：两阶段睡前就绪检查（锁外执行探活，避免阻塞控制面） */
+  async runPlanReadiness(
+    planId: string,
+    opts: { stage: 'pre_dispatch' | 'pre_execute'; skipVerifyProbe?: boolean },
+  ): Promise<ReadinessReport> {
+    const snapshot = await this.lock(() => {
+      const plan = this.plan(planId);
+      const project = this.project(plan);
+      const tasks = this.store.listTasks(planId);
+      const adapterKeys = new Set<string>();
+      if (plan.ctx.reviewer === 'manager') {
+        const mgr = this.config.snapshot.employees.get(project.manager);
+        if (mgr && !isExternalMcpAdapter(mgr.adapter)) adapterKeys.add(mgr.adapter);
+      }
+      for (const t of tasks) {
+        if (isTerminal(t.state) || !t.employeeId) continue;
+        const emp = this.config.snapshot.employees.get(t.employeeId);
+        if (emp && !isExternalMcpAdapter(emp.adapter)) adapterKeys.add(emp.adapter);
+      }
+      return {
+        plan,
+        project,
+        tasks,
+        adapterKeys: [...adapterKeys],
+        trustGrant: this.store.getProjectTrustGrant(project.id),
+        sleepGuardStatus: this.sleepGuard.status(),
+        pendingApprovalsCount: tasks.filter((t) => t.state === 'APPROVAL_PENDING').length,
+      };
+    });
+
+    const adapterChecks: ReadinessAdapterCheck[] = [];
+    if (opts.stage === 'pre_dispatch') {
+      for (const key of snapshot.adapterKeys) {
+        const adapter = this.adapters.get(key);
+        const online = Boolean(adapter) && !this.offlineAdapters.has(key);
+        const cooldownUntilMs = this.adapterCooldownUntilMs(key);
+        let loggedIn: boolean | undefined;
+        let detail: string | undefined;
+        if (!adapter) {
+          detail = '未接入';
+        } else if (this.offlineAdapters.has(key)) {
+          detail = '已连续失败熔断';
+        } else {
+          try {
+            const p = await adapter.probe();
+            loggedIn = p.installed && p.loggedIn;
+            if (!p.installed) detail = '未安装';
+            else if (!p.loggedIn) detail = '未登录';
+          } catch (e) {
+            loggedIn = false;
+            detail = e instanceof Error ? e.message : String(e);
+          }
+        }
+        adapterChecks.push({
+          adapter: key,
+          online,
+          ...(loggedIn !== undefined ? { loggedIn } : {}),
+          cooldownUntilMs,
+          ...(detail ? { detail } : {}),
+        });
+      }
+    }
+
+    return runReadinessCheck({
+      stage: opts.stage,
+      plan: snapshot.plan,
+      project: snapshot.project,
+      tasks: snapshot.tasks,
+      sleepGuardStatus: snapshot.sleepGuardStatus,
+      adapters: adapterChecks,
+      trustGrant: snapshot.trustGrant,
+      pendingApprovalsCount: snapshot.pendingApprovalsCount,
+      now: new Date(this.now()),
+      homeDir: this.homeDir,
+      companyDir: this.config.companyDir,
+      verifyTimeoutMs: this.limits.verifyTimeoutMs,
+      ...(opts.skipVerifyProbe !== undefined ? { skipVerifyProbe: opts.skipVerifyProbe } : {}),
+      ...(this.machineIdHash ? { machineIdHash: this.machineIdHash } : {}),
+      ...(this.readPowerStatusFn ? { readPowerStatus: this.readPowerStatusFn } : {}),
+      ...(this.runVerifyProbeFn ? { runVerifyProbe: this.runVerifyProbeFn } : {}),
+      ...(this.osSandboxAvailableFn ? { osSandboxAvailable: this.osSandboxAvailableFn() } : {}),
+    });
+  }
+
+  // ───────────────────────── 限流冷却与自动续跑（AC-9） ─────────────────────────
+
+  /** 查询指定适配器当前是否处于限流冷却期；返回冷却截止时间戳（ms）或 null */
+  adapterCooldownUntilMs(adapterType: string): number | null {
+    const until = this.adapterCooldownUntil.get(adapterType);
+    if (until === undefined) return null;
+    if (until <= this.now()) {
+      this.adapterCooldownUntil.delete(adapterType);
+      return null;
+    }
+    return until;
+  }
+
+  private isAdapterCoolingDown(adapterType: string): boolean {
+    return this.adapterCooldownUntilMs(adapterType) !== null;
+  }
+
+  /** 员工或主管命中 rate_limited 后统一写入适配器冷却时间并定时自动唤醒调度泵 */
+  private setAdapterCooldown(adapterType: string, untilMs: number): void {
+    const prev = this.adapterCooldownUntil.get(adapterType) ?? 0;
+    const next = Math.max(prev, untilMs);
+    this.adapterCooldownUntil.set(adapterType, next);
+    const delayMs = Math.max(0, next - this.now());
+    const oldTimer = this.adapterCooldownTimers.get(adapterType);
+    if (oldTimer) clearTimeout(oldTimer);
+    if (this.closed) return;
+    const timer = setTimeout(() => {
+      this.adapterCooldownTimers.delete(adapterType);
+      if (this.closed) return;
+      void this.lock(() => {
+        const cur = this.adapterCooldownUntil.get(adapterType);
+        if (cur !== undefined && cur <= this.now()) {
+          this.adapterCooldownUntil.delete(adapterType);
+        }
+        this.pump();
+      });
+    }, Math.min(delayMs, 2_147_000_000));
+    timer.unref();
+    this.adapterCooldownTimers.set(adapterType, timer);
+  }
+
+  private onTaskRateLimitedLocked(taskId: string, adapterType: string, retryAfterMs: number | null): void {
+    const task = this.task(taskId);
+    const plan = this.plan(task.planId);
+    const nowMs = this.now();
+
+    // 无论是否开启过夜，先按统一退避写入适配器冷却，防止同适配器其他任务立即继续撞 429
+    const delayMs = clampRateLimitDelayMs({
+      attemptIndex: task.rateLimitResumeCount,
+      retryAfterMs,
+      backoffMs: this.rateLimitBackoffMs,
+      jitterMs: [this.limits.rateLimitJitterMinMs, this.limits.rateLimitJitterMaxMs],
+      minRetryAfterMs: this.limits.minRetryAfterMs,
+      maxRetryAfterMs: this.limits.maxRetryAfterMs,
+      random: this.random,
+    });
+    const fallbackCooldownMs =
+      delayMs ??
+      (retryAfterMs !== null && retryAfterMs > 0
+        ? Math.min(this.limits.maxRetryAfterMs, Math.max(this.limits.minRetryAfterMs, retryAfterMs))
+        : (this.rateLimitBackoffMs[0] ?? 5 * 60_000));
+    const resumeAtMs = nowMs + fallbackCooldownMs;
+    this.setAdapterCooldown(adapterType, resumeAtMs);
+
+    if (!plan.overnightEnabled || plan.frozenReason !== null) {
+      this.syncSleepGuard();
+      return;
+    }
+    if (delayMs === null) {
+      this.store.appendEvent({
+        entityType: 'task',
+        entityId: taskId,
+        type: 'task.auto_resume_exhausted',
+        payload: { kind: 'rate_limit', count: task.rateLimitResumeCount, limit: this.rateLimitBackoffMs.length },
+      });
+      void this.checkOvernightPlanClosureLocked(plan.id);
+      this.syncSleepGuard();
+      return;
+    }
+    if (this.isOvernightDeadlineReached(plan) || (plan.overnightDeadlineAt !== null && resumeAtMs > Date.parse(plan.overnightDeadlineAt))) {
+      this.store.appendEvent({
+        entityType: 'task',
+        entityId: taskId,
+        type: 'task.overnight_deadline_reached',
+        payload: { kind: 'rate_limit', resumeAt: new Date(resumeAtMs).toISOString(), deadlineAt: plan.overnightDeadlineAt },
+      });
+      this.notifyOvernightDeadlineOnce(plan);
+      this.syncSleepGuard();
+      return;
+    }
+
+    const resumeAfterAt = new Date(resumeAtMs).toISOString();
+    const updated = this.store.scheduleTaskAutoResume(taskId, { resumeAfterAt, kind: 'rate_limit' });
+    this.store.appendEvent({
+      entityType: 'task',
+      entityId: taskId,
+      type: 'task.rate_limit_scheduled',
+      payload: { adapter: adapterType, retryAfterMs, resumeAfterAt, rateLimitResumeCount: updated.rateLimitResumeCount },
+    });
+    this.armTaskResumeTimer(taskId, resumeAtMs, 'rate_limit');
+    this.syncSleepGuard();
+  }
+
+  private armTaskResumeTimer(taskId: string, resumeAtMs: number, kind: 'rate_limit' | 'crash'): void {
+    this.clearTaskResumeTimer(taskId);
+    if (this.closed) return;
+    const delayMs = Math.max(0, resumeAtMs - this.now());
+    const timer = setTimeout(() => {
+      this.taskResumeTimers.delete(taskId);
+      if (this.closed) return;
+      void this.lock(async () => {
+        const cur = this.store.getTask(taskId);
+        if (!cur) return;
+        const plan = this.store.getPlan(cur.planId);
+        if (!plan || plan.state !== 'EXECUTING' || !plan.overnightEnabled || plan.frozenReason !== null) {
+          this.syncSleepGuard();
+          return;
+        }
+        if (this.isOvernightDeadlineReached(plan)) {
+          this.notifyOvernightDeadlineOnce(plan);
+          this.syncSleepGuard();
+          return;
+        }
+        const expectedStates: readonly TaskState[] = kind === 'rate_limit' ? ['RATE_LIMITED'] : ['INTERRUPTED', 'FAILED', 'TIMED_OUT'];
+        if (!expectedStates.includes(cur.state)) return;
+        this.store.patchTask(taskId, { resumeAfterAt: null });
+        this.store.appendEvent({
+          entityType: 'task',
+          entityId: taskId,
+          type: 'task.auto_resumed',
+          payload: { kind, from: cur.state, rateLimitResumeCount: cur.rateLimitResumeCount, crashResumeCount: cur.crashResumeCount },
+        });
+        await this.taskEventLocked(taskId, { type: 'AUTO_RESUME' });
+        if (!this.task(taskId).worktreePath) {
+          await this.prepareWorktree(this.task(taskId));
+        }
+        this.pump();
+      });
+    }, Math.min(delayMs, 2_147_000_000));
+    timer.unref();
+    this.taskResumeTimers.set(taskId, timer);
+  }
+
+  private async maybeScheduleCrashAutoResumeLocked(taskId: string, reason: string, immediate = false): Promise<boolean> {
+    const task = this.task(taskId);
+    const plan = this.plan(task.planId);
+    if (!plan.overnightEnabled || plan.state !== 'EXECUTING' || plan.frozenReason !== null) {
+      return false;
+    }
+    if (this.isOvernightDeadlineReached(plan)) {
+      this.notifyOvernightDeadlineOnce(plan);
+      this.syncSleepGuard();
+      return false;
+    }
+    if (!['INTERRUPTED', 'FAILED', 'TIMED_OUT'].includes(task.state)) return false;
+    if (task.crashResumeCount >= plan.maxCrashResumes) {
+      this.store.appendEvent({
+        entityType: 'task',
+        entityId: taskId,
+        type: 'task.auto_resume_exhausted',
+        payload: { kind: 'crash', count: task.crashResumeCount, limit: plan.maxCrashResumes, reason },
+      });
+      await this.checkOvernightPlanClosureLocked(plan.id);
+      this.syncSleepGuard();
+      return false;
+    }
+
+    const delayMs = immediate ? 0 : this.limits.crashResumeDelayMs;
+    const resumeAtMs = this.now() + delayMs;
+    if (plan.overnightDeadlineAt !== null && resumeAtMs > Date.parse(plan.overnightDeadlineAt)) {
+      this.notifyOvernightDeadlineOnce(plan);
+      this.syncSleepGuard();
+      return false;
+    }
+
+    const resumeAfterAt = immediate ? null : new Date(resumeAtMs).toISOString();
+    const updated = this.store.scheduleTaskAutoResume(taskId, { resumeAfterAt, kind: 'crash' });
+    this.store.appendEvent({
+      entityType: 'task',
+      entityId: taskId,
+      type: 'task.crash_resume_scheduled',
+      payload: { reason, resumeAfterAt, crashResumeCount: updated.crashResumeCount, maxCrashResumes: plan.maxCrashResumes },
+    });
+
+    if (immediate) {
+      await this.taskEventLocked(taskId, { type: 'AUTO_RESUME' });
+      if (!this.task(taskId).worktreePath) {
+        await this.prepareWorktree(this.task(taskId));
+      }
+    } else {
+      this.armTaskResumeTimer(taskId, resumeAtMs, 'crash');
+    }
+    this.syncSleepGuard();
+    return true;
+  }
+
+  /**
+   * 过夜计划全终态/全失败自动收口检查（AC-7 & AC-10.2）：
+   * - 全部任务已进入终态（COMPLETED/CANCELLED）→ 按 completedCount 唤醒主管汇总进 READY_FOR_BOSS 或直接收口 FAILED；
+   * - 过夜计划全部任务已无进展可能（含全部 FAILED/TIMED_OUT/BLOCKED/CANCELLED 且无待自动续跑任务，且 0 COMPLETED）→ 直接收口为 FAILED 并释放 SleepGuard。
+   */
+  private async checkOvernightPlanClosureLocked(planId: string): Promise<void> {
+    const plan = this.store.getPlan(planId);
+    if (!plan || plan.state !== 'EXECUTING' || plan.frozenReason !== null) return;
+    if (this.allTerminalFired.has(planId)) return;
+    const tasks = this.store.listTasks(planId);
+    if (!tasks.length) return;
+
+    const completedCount = tasks.filter((t) => t.state === 'COMPLETED').length;
+
+    // 1. 全部任务处于标准终态（COMPLETED / CANCELLED）
+    if (tasks.every((t) => isTerminal(t.state))) {
+      this.allTerminalFired.add(planId);
+      await this.planEventLocked(planId, { type: 'ALL_TASKS_TERMINAL', completedCount });
+      this.syncSleepGuard();
+      return;
+    }
+
+    // 2. 过夜计划全失败收口：0 COMPLETED 且没有任何任务处于活跃/审批/澄清/待自动恢复状态（剩余 PENDING 仅因上游已死而不可达）；
+    //    若已到达过夜截止时间，则保留计划与未开始任务现场交由老板决定，仅由 syncSleepGuard 释放防休眠
+    if (!plan.overnightEnabled || completedCount > 0 || this.isOvernightDeadlineReached(plan)) return;
+    const settledFailure = new Set<TaskState>(['FAILED', 'TIMED_OUT', 'BLOCKED', 'INTERRUPTED', 'RATE_LIMITED', 'CANCELLED']);
+    const hasProgress = tasks.some(
+      (t) =>
+        this.isTaskProgressingOrResumable(plan, t) ||
+        t.state === 'APPROVAL_PENDING' ||
+        t.state === 'NEEDS_INPUT' ||
+        t.state === 'MERGE_CONFLICT' ||
+        t.state === 'STALE',
+    );
+    if (hasProgress) return;
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    const allDead = tasks.every((t) => {
+      if (settledFailure.has(t.state)) return true;
+      if (t.state === 'PENDING') {
+        // 只要依赖链上有已结算失败的任务，此 PENDING 永远不可能就绪
+        const visited = new Set<string>();
+        const stack = [...t.dependsOn];
+        while (stack.length) {
+          const id = stack.pop()!;
+          if (visited.has(id)) continue;
+          visited.add(id);
+          const dep = byId.get(id);
+          if (!dep) continue;
+          if (settledFailure.has(dep.state)) return true;
+          stack.push(...dep.dependsOn);
+        }
+      }
+      return false;
+    });
+    if (!allDead) return;
+
+    this.allTerminalFired.add(planId);
+    await this.planEventLocked(planId, { type: 'ALL_TASKS_TERMINAL', completedCount: 0 });
+    this.syncSleepGuard();
   }
 
   // ───────────────────────── 转移 + 副作用 ─────────────────────────
 
   private async planEventLocked(planId: string, event: PlanEvent, note?: string): Promise<PlanRow> {
     const r = this.workflow.transitionPlan(planId, event);
-    await this.runPlanEffects(r.row, r.effects, note);
+    await this.runPlanEffects(r.row, r.effects, note, event);
+    this.syncOvernightDeadlineTimer(r.row);
+    this.syncSleepGuard();
     this.pump();
     return this.plan(planId);
   }
@@ -349,11 +1216,12 @@ export class Orchestrator {
     const r = this.workflow.transitionTask(taskId, event);
     await this.runTaskEffects(r.row, r.effects, note);
     if (isTerminal(r.row.state)) await this.onTaskTerminal(r.row);
+    this.syncSleepGuard();
     this.pump();
     return this.task(taskId);
   }
 
-  private async runPlanEffects(plan: PlanRow, effects: readonly PlanEffect[], note: string | undefined): Promise<void> {
+  private async runPlanEffects(plan: PlanRow, effects: readonly PlanEffect[], note: string | undefined, triggerEvent?: PlanEvent): Promise<void> {
     for (const effect of effects) {
       switch (effect) {
         case 'ACQUIRE_PLAN_LOCK_AND_WAKE_MANAGER':
@@ -366,7 +1234,7 @@ export class Orchestrator {
           if (plan.integrationPath && existsSync(plan.integrationPath)) break;
           const project = this.project(plan);
           const wt = path.join(this.worktreeRoot(plan.id), 'integration');
-          await createIntegrationWorktree(project.repo, project.targetBranch, plan.id, wt);
+          await createIntegrationWorktree(project.repo, project.targetBranch, plan.id, wt, this.gitWriteCtx(plan.projectId));
           this.store.patchPlan(plan.id, { integrationPath: wt });
           break;
         }
@@ -380,7 +1248,10 @@ export class Orchestrator {
           await this.cancelOpenTasks(plan.id);
           break;
         case 'ARCHIVE_AND_NOTIFY_BOSS': {
-          await this.cancelOpenTasks(plan.id);
+          this.clearPlanTimers(plan.id);
+          // 过夜全失败收口（ALL_TASKS_TERMINAL completedCount=0）保留 FAILED/TIMED_OUT/BLOCKED 任务现场，只取消不可达 PENDING 等未完任务
+          const preserveSettledFailures = triggerEvent?.type === 'ALL_TASKS_TERMINAL' && triggerEvent.completedCount === 0;
+          await this.cancelOpenTasks(plan.id, preserveSettledFailures);
           const m = this.managers.get(plan.id);
           if (m?.running) await this.detachManagerTurn(m.running);
           this.notify('plan', plan.id, 'plan_closed', { state: plan.state });
@@ -424,12 +1295,20 @@ export class Orchestrator {
         case 'START_TURN':
           this.startEmployeeTurn(task.id);
           break;
-        case 'PAUSE_WALL_CLOCK':
+        case 'PAUSE_WALL_CLOCK': {
           this.employeeTurns.get(task.id)?.clock.pause();
+          // AC-8.2 单分支隔离：APPROVAL_PENDING 释放逻辑并发槽，不拖死同引擎无关并行任务（活进程由 maxPendingApprovalTurns 硬上限保护）
+          this.releaseTaskSlot(task.id);
           break;
-        case 'RESUME_WALL_CLOCK':
-          this.employeeTurns.get(task.id)?.clock.start();
+        }
+        case 'RESUME_WALL_CLOCK': {
+          const turn = this.employeeTurns.get(task.id);
+          turn?.clock.start();
+          if (turn && !this.slotHeld.has(task.id) && this.slots.tryAcquire(turn.adapterType)) {
+            this.slotHeld.set(task.id, turn.adapterType);
+          }
           break;
+        }
         case 'RETURN_ALLOW':
           await this.answerApproval(task.id, 'allowed', { behavior: 'allow' });
           break;
@@ -445,6 +1324,11 @@ export class Orchestrator {
         case 'KILL_PROCESS_GROUP': {
           const t = this.employeeTurns.get(task.id);
           if (t) await this.detachEmployeeTurn(t);
+          this.clearTaskResumeTimer(task.id);
+          // 无沙箱任务即使被老板取消/打断/超时终止，同样执行事后主仓核对（幂等清空快照）
+          if (!this.closed) {
+            await this.verifyUnsandboxedPostRunLocked(task.id);
+          }
           break;
         }
         case 'RELEASE_SLOT':
@@ -497,28 +1381,84 @@ export class Orchestrator {
     }
   }
 
-  // ───────────────────────── 老板命令（HTTP 调用） ─────────────────────────
+  // ───────────────────────── 老板命令（HTTP / CLI 调用） ─────────────────────────
 
-  createPlan(input: { projectId: string; title: string; goal: string }): Promise<PlanRow> {
+  createPlan(input: {
+    projectId: string;
+    title: string;
+    goal: string;
+    inputTrust?: InputTrust;
+    overnightEnabled?: boolean;
+    overnightDeadlineAt?: string | null;
+    maxCrashResumes?: number;
+    overnight?: {
+      readonly enabled: boolean;
+      readonly deadlineAt?: string | null;
+      readonly maxOvernightMs?: number;
+      readonly maxCrashResumes?: number;
+      readonly maxAutoResumes?: number;
+    };
+  }): Promise<PlanRow> {
     return this.lock(() => {
       if (!this.config.snapshot.projects.has(input.projectId)) throw new CommandInvalidError(`项目「${input.projectId}」不存在`);
-      return this.workflow.createPlan(input);
+      const overnightEnabled = input.overnight?.enabled ?? input.overnightEnabled ?? false;
+      const maxCrashResumes = input.overnight?.maxCrashResumes ?? input.overnight?.maxAutoResumes ?? input.maxCrashResumes;
+      const overnightDeadlineAt = overnightEnabled
+        ? input.overnight?.deadlineAt !== undefined
+          ? input.overnight.deadlineAt
+          : input.overnightDeadlineAt !== undefined
+            ? input.overnightDeadlineAt
+            : new Date(this.now() + (input.overnight?.maxOvernightMs ?? this.limits.defaultOvernightMs)).toISOString()
+        : (input.overnight?.deadlineAt ?? input.overnightDeadlineAt ?? null);
+      // AC-4.3：createPlan 未显式声明来源时透传 undefined，由 workflow/store 默认收紧为 untrusted_external
+      const plan = this.workflow.createPlan({
+        projectId: input.projectId,
+        title: input.title,
+        goal: input.goal,
+        ...(input.inputTrust !== undefined ? { inputTrust: normalizeInputTrust(input.inputTrust) } : {}),
+        ...(overnightEnabled ? { overnightEnabled: true, overnightDeadlineAt } : {}),
+        ...(maxCrashResumes !== undefined ? { maxCrashResumes } : {}),
+      });
+      this.syncOvernightDeadlineTimer(plan);
+      this.syncSleepGuard();
+      return plan;
     });
   }
 
-  addTask(planId: string, input: { title: string; brief: string; employeeId: string | null; dependsOn: readonly string[]; ownedPaths?: readonly string[] }): Promise<TaskRow> {
+  addTask(
+    planId: string,
+    input: {
+      title: string;
+      brief: string;
+      employeeId: string | null;
+      dependsOn: readonly string[];
+      ownedPaths?: readonly string[];
+      requestedMode?: ExecutionMode | null;
+    },
+  ): Promise<TaskRow> {
     return this.lock(async () => {
+      const plan = this.plan(planId);
+      if (plan.frozenReason !== null) throw new CommandRejectedError(`计划已因安全核对异常冻结，禁止新增任务：${plan.frozenReason}`);
       if (input.employeeId) this.requireEmployee(input.employeeId);
       const ownedPaths = input.ownedPaths?.map(normalizeOwnedPath).filter((p): p is string => p !== null);
-      const task = this.workflow.addTask(planId, { ...input, ...(ownedPaths ? { ownedPaths } : {}) });
+      const task = this.workflow.addTask(planId, {
+        ...input,
+        ...(ownedPaths ? { ownedPaths } : {}),
+        ...(input.requestedMode !== undefined ? { requestedMode: input.requestedMode } : {}),
+      });
       this.allTerminalFired.delete(planId);
       if (this.plan(planId).state === 'EXECUTING') await this.enqueueReady(planId);
+      this.syncSleepGuard();
       this.pump();
       return this.task(task.id);
     });
   }
 
-  /** wallClockMs：按任务覆盖单轮墙钟（定时自动化的 timeoutMinutes），不超过全局 turnTimeoutMs */
+  /**
+   * 老板 / CLI / 定时自动化单兵直派：
+   * - 严禁刷新项目无沙箱授权 `last_used_at`（仅控制台 HttpOnly Cookie 审批/续期接口可刷新）；
+   * - `wallClockMs`：按任务覆盖单轮墙钟，不超过全局 `turnTimeoutMs`。
+   */
   directDispatch(input: {
     projectId: string;
     title: string;
@@ -526,13 +1466,39 @@ export class Orchestrator {
     employeeId: string;
     ownedPaths?: readonly string[] | undefined;
     wallClockMs?: number | undefined;
+    inputTrust?: InputTrust | undefined;
+    requestedMode?: ExecutionMode | null | undefined;
+    overnight?: {
+      readonly enabled: boolean;
+      readonly deadlineAt?: string | null;
+      readonly maxOvernightMs?: number;
+      readonly maxCrashResumes?: number;
+      readonly maxAutoResumes?: number;
+    } | undefined;
   }): Promise<{ plan: PlanRow; task: TaskRow }> {
     return this.lock(async () => {
       if (!this.config.snapshot.projects.has(input.projectId)) throw new CommandInvalidError(`项目「${input.projectId}」不存在`);
       this.requireEmployee(input.employeeId);
       const ownedPaths = input.ownedPaths?.map(normalizeOwnedPath).filter((p): p is string => p !== null);
+      // BOSS_DIRECT_DISPATCH 为本地直派入口，缺省 trusted_local；显式传入值经 normalizeInputTrust 严格归一化
+      const inputTrust: InputTrust = input.inputTrust === undefined ? 'trusted_local' : normalizeInputTrust(input.inputTrust);
+      const overnightEnabled = input.overnight?.enabled ?? false;
+      const maxCrashResumes = input.overnight?.maxCrashResumes ?? input.overnight?.maxAutoResumes;
+      const overnightDeadlineAt = overnightEnabled
+        ? input.overnight?.deadlineAt !== undefined
+          ? input.overnight.deadlineAt
+          : new Date(this.now() + (input.overnight?.maxOvernightMs ?? this.limits.defaultOvernightMs)).toISOString()
+        : null;
+
       const { planId, taskId, effects } = this.store.transaction(() => {
-        const plan = this.workflow.createPlan({ projectId: input.projectId, title: input.title, goal: input.brief });
+        const plan = this.workflow.createPlan({
+          projectId: input.projectId,
+          title: input.title,
+          goal: input.brief,
+          inputTrust,
+          ...(overnightEnabled ? { overnightEnabled: true, overnightDeadlineAt } : {}),
+          ...(maxCrashResumes !== undefined ? { maxCrashResumes } : {}),
+        });
         const r = this.workflow.transitionPlan(plan.id, { type: 'BOSS_DIRECT_DISPATCH' });
         const task = this.workflow.addTask(plan.id, {
           title: input.title,
@@ -540,11 +1506,14 @@ export class Orchestrator {
           employeeId: input.employeeId,
           dependsOn: [],
           ...(ownedPaths?.length ? { ownedPaths } : {}),
+          ...(input.requestedMode !== undefined ? { requestedMode: input.requestedMode } : {}),
         });
         if (input.wallClockMs !== undefined) this.store.patchTask(task.id, { wallClockMs: Math.min(input.wallClockMs, this.limits.turnTimeoutMs) });
         return { planId: plan.id, taskId: task.id, effects: r.effects };
       });
       await this.runPlanEffects(this.plan(planId), effects, undefined);
+      this.syncOvernightDeadlineTimer(this.plan(planId));
+      this.syncSleepGuard();
       this.pump();
       return { plan: this.plan(planId), task: this.task(taskId) };
     });
@@ -554,13 +1523,20 @@ export class Orchestrator {
   bossPlanEvent(planId: string, type: PlanEvent['type'], note?: string, answers?: Answers): Promise<PlanRow> {
     return this.lock(async () => {
       const plan = this.plan(planId);
+      // 冻结检查点（mergePlan / PLAN_APPROVED）：严禁对已冻结计划执行最终合并或批准开工
+      if (plan.frozenReason !== null && (type === 'BOSS_MERGE_CONFIRMED' || type === 'PLAN_APPROVED')) {
+        throw new CommandRejectedError(`计划已因安全事后核对异常冻结，禁止执行 ${type}：${plan.frozenReason}`);
+      }
       if (answers) {
         if (type !== 'BOSS_ANSWERED' || plan.state !== 'AWAITING_BOSS') throw new CommandRejectedError('只有待老板答复的问题才能结构化作答');
         note = this.formatOrReject(questionOfBossAsk(plan.bossQuestion), answers, '老板', note);
       }
       if (type === 'BOSS_MERGE_CONFIRMED' && plan.state === 'READY_FOR_BOSS') {
         const project = this.project(plan);
-        const outcome = await finalizeIntoTarget(project.repo, project.targetBranch, plan.id, { managed: project.kind === 'managed' });
+        const outcome = await finalizeIntoTarget(project.repo, project.targetBranch, plan.id, {
+          managed: project.kind === 'managed',
+          writeCtx: this.gitWriteCtx(plan.projectId),
+        });
         if (outcome.status === 'manual_merge_required') throw new CommandRejectedError(outcome.reason);
         this.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'plan.final_merge', payload: outcome });
       }
@@ -586,9 +1562,15 @@ export class Orchestrator {
       }
       if (type === 'CONFLICT_RESOLVED_BY_BOSS' && task.state === 'MERGE_CONFLICT') {
         const plan = this.plan(task.planId);
+        if (plan.frozenReason !== null) throw new CommandRejectedError(`计划已因安全事后核对异常冻结，禁止确认合并：${plan.frozenReason}`);
         if (!plan.integrationPath || !(await integrationContainsTask(plan.integrationPath, task.id))) {
           throw new CommandRejectedError(`集成分支尚未包含该任务的改动或仍有未解决冲突。请在 ${plan.integrationPath ?? '集成 Worktree'} 中完成合并并提交后再确认。`);
         }
+      }
+      if (type === 'RETRY') {
+        this.clearTaskResumeTimer(taskId);
+        this.store.patchTask(taskId, { resumeAfterAt: null });
+        this.manualRetryTasks.add(taskId);
       }
       if (note && ['BOSS_ANSWERED', 'RETRY', 'BOSS_INTERRUPT', 'STALE_REDO', 'CONFLICT_REWORK'].includes(type)) {
         this.appendNote(taskId, `老板：${note}`);
@@ -620,8 +1602,12 @@ export class Orchestrator {
 
       if (decision === 'approve') {
         const plan = this.plan(task.planId);
+        // 冻结检查点（reviewDecision approve）
+        if (plan.frozenReason !== null) {
+          throw new CommandRejectedError(`计划已因安全事后核对异常冻结，禁止批准合并到集成分支：${plan.frozenReason}`);
+        }
         if (!plan.integrationPath) throw new CommandRejectedError('集成分支尚未创建');
-        const merged = await mergeTaskIntoIntegration(plan.integrationPath, task.id, task.title);
+        const merged = await mergeTaskIntoIntegration(plan.integrationPath, task.id, task.title, this.gitWriteCtx(plan.projectId));
         this.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.merge', payload: { by: by.kind, ...merged } });
         return this.taskEventLocked(task.id, { type: merged.ok ? 'REVIEW_APPROVED_MERGED' : 'REVIEW_APPROVED_CONFLICT' });
       }
@@ -710,6 +1696,12 @@ export class Orchestrator {
     return this.lock(() => {
       this.offlineAdapters.delete(adapterType);
       this.adapterFailures.delete(adapterType);
+      this.adapterCooldownUntil.delete(adapterType);
+      const timer = this.adapterCooldownTimers.get(adapterType);
+      if (timer) {
+        clearTimeout(timer);
+        this.adapterCooldownTimers.delete(adapterType);
+      }
       this.undispatchableNotified.clear();
       this.store.appendEvent({ entityType: 'system', entityId: adapterType, type: 'adapter.reset', payload: {} });
       this.pump();
@@ -784,6 +1776,7 @@ export class Orchestrator {
   ): Promise<{ plan: PlanRow; tasks: TaskRow[]; pathConflicts: PathConflictWarning[] }> {
     return this.lock(async () => {
       const plan = this.plan(planId);
+      if (plan.frozenReason !== null) throw new CommandRejectedError(`计划已因安全核对异常冻结，禁止提交规划：${plan.frozenReason}`);
       if (plan.state !== 'PLANNING') throw new CommandRejectedError(`计划当前状态为 ${plan.state}，只有 PLANNING 阶段可以提交计划；超出已批准计划的新工作请先 ask_boss`);
       if (input.tasks.length < 1 || input.tasks.length > 10) throw new CommandInvalidError('子任务数量必须在 1~10 之间（RFC §4.4），请合并粗粒度任务');
       const keys = new Set<string>();
@@ -826,7 +1819,8 @@ export class Orchestrator {
 
   /**
    * 外部 IDE / 桌面端 MCP 员工认领 DAG 任务（零命令行同台协作）：
-   * 严格走 Task FSM（QUEUED → RUNNING），下发隔离 Worktree 路径与文件写入边界。
+   * 严格走 Task FSM（QUEUED → RUNNING），下发隔离 Worktree 路径与文件写入边界；
+   * 冻结检查点 & AC-4.3 来源检查：拒绝已冻结计划或 inputTrust !== 'trusted_local' 的任务。
    */
   claimExternalTask(
     taskId: string,
@@ -849,6 +1843,15 @@ export class Orchestrator {
     return this.lock(() => {
       const task = this.task(taskId);
       const plan = this.plan(task.planId);
+      if (plan.frozenReason !== null) {
+        throw new CommandRejectedError(`计划已因安全核对异常冻结，禁止外部 MCP 认领：${plan.frozenReason}`);
+      }
+      if (plan.inputTrust !== 'trusted_local') {
+        throw new CommandRejectedError('计划来源非 trusted_local（untrusted_external），禁止外部 MCP 员工认领');
+      }
+      if (this.isOvernightDeadlineReached(plan)) {
+        throw new CommandRejectedError('计划已达到过夜截止时间，禁止认领新任务');
+      }
       if (plan.state !== 'EXECUTING') throw new CommandRejectedError(`计划当前状态为 ${plan.state}，只有 EXECUTING 中的任务可被认领`);
       if (task.state !== 'QUEUED') throw new CommandRejectedError(`任务当前状态为 ${task.state}，只有 QUEUED 状态才可认领`);
       if (!task.employeeId) throw new CommandRejectedError('任务尚未指派负责人');
@@ -904,6 +1907,10 @@ export class Orchestrator {
   }): Promise<{ task_id: string; state: TaskState; worktree_path: string | null; message: string }> {
     return this.lock(async () => {
       const task = this.task(input.taskId);
+      const plan = this.plan(task.planId);
+      if (plan.frozenReason !== null) {
+        throw new CommandRejectedError(`计划已因安全核对异常冻结，禁止外部交卷：${plan.frozenReason}`);
+      }
       if (task.state !== 'RUNNING') throw new CommandRejectedError(`任务当前状态为 ${task.state}，只有 RUNNING 中的任务可交卷`);
       if (!task.employeeId) throw new CommandRejectedError('任务尚未指派负责人');
       if (input.employeeId && task.employeeId !== input.employeeId) {
@@ -1033,6 +2040,8 @@ export class Orchestrator {
   // ───────────────────────── 派发（DAG + 并发槽） ─────────────────────────
 
   private async enqueueReady(planId: string): Promise<void> {
+    const plan = this.plan(planId);
+    if (plan.frozenReason !== null) return;
     const tasks = this.store.listTasks(planId);
     const byId = new Map(tasks.map((t) => [t.id, t]));
     for (const t of tasks) {
@@ -1051,18 +2060,16 @@ export class Orchestrator {
     const plan = this.plan(task.planId);
     if (plan.state !== 'EXECUTING') return;
     await this.enqueueReady(plan.id);
-    const tasks = this.store.listTasks(plan.id);
-    if (tasks.length && tasks.every((t) => isTerminal(t.state))) {
-      // 嵌套取消（依赖被取消的下游）会递归进来，同一批“全部终结”只能触发一次
-      if (this.plan(plan.id).state !== 'EXECUTING' || this.allTerminalFired.has(plan.id)) return;
-      this.allTerminalFired.add(plan.id);
-      await this.planEventLocked(plan.id, { type: 'ALL_TASKS_TERMINAL', completedCount: tasks.filter((t) => t.state === 'COMPLETED').length });
-    }
+    await this.checkOvernightPlanClosureLocked(plan.id);
   }
 
-  private async cancelOpenTasks(planId: string): Promise<void> {
+  private async cancelOpenTasks(planId: string, preserveSettledFailures = false): Promise<void> {
+    const settled = new Set<TaskState>(['FAILED', 'TIMED_OUT', 'BLOCKED']);
     for (const t of this.store.listTasks(planId)) {
-      if (!isTerminal(this.task(t.id).state)) await this.taskEventLocked(t.id, { type: 'BOSS_CANCEL' });
+      const cur = this.task(t.id);
+      if (isTerminal(cur.state)) continue;
+      if (preserveSettledFailures && settled.has(cur.state)) continue;
+      await this.taskEventLocked(t.id, { type: 'BOSS_CANCEL' });
     }
   }
 
@@ -1080,6 +2087,14 @@ export class Orchestrator {
       const t = this.task(id);
       if (t.state !== 'PENDING' && !isTerminal(t.state) && t.state !== 'STALE') await this.taskEventLocked(id, { type: 'UPSTREAM_REWORKED' });
     }
+  }
+
+  private pendingApprovalCount(adapterType: string): number {
+    let count = 0;
+    for (const turn of this.employeeTurns.values()) {
+      if (!turn.detached && turn.adapterType === adapterType && turn.pendingApproval !== null) count++;
+    }
+    return count;
   }
 
   /** 派发泵：主管轮次优先，其次按创建顺序（FIFO）派发 EXECUTING 计划中的 QUEUED 任务 */
@@ -1103,7 +2118,13 @@ export class Orchestrator {
 
   private pumpEmployees(): void {
     for (const plan of this.store.listPlans().reverse()) {
-      if (plan.state !== 'EXECUTING') continue;
+      // 冻结检查点（pumpEmployees）+ 过夜 12h 截止时间检查
+      if (plan.state !== 'EXECUTING' || plan.frozenReason !== null) continue;
+      if (this.isOvernightDeadlineReached(plan)) {
+        this.notifyOvernightDeadlineOnce(plan);
+        this.syncSleepGuard();
+        continue;
+      }
       for (const t of this.store.listTasks(plan.id)) {
         if (t.state !== 'QUEUED' || !t.worktreePath || this.preparing.has(t.id)) continue;
         const emp = t.employeeId ? this.config.snapshot.employees.get(t.employeeId) : undefined;
@@ -1118,6 +2139,10 @@ export class Orchestrator {
           }
           continue;
         }
+        // 适配器处于限流冷却期：等待冷却计时器自动唤醒
+        if (this.isAdapterCoolingDown(adapterType)) continue;
+        // AC-8.2：APPROVAL_PENDING 挂起活进程硬上限保护（防止无限堆积）
+        if (this.pendingApprovalCount(adapterType) >= this.limits.maxPendingApprovalTurns) continue;
         if (!this.slots.tryAcquire(adapterType)) continue;
         this.slotHeld.set(t.id, adapterType);
         this.undispatchableNotified.delete(t.id);
@@ -1220,7 +2245,7 @@ export class Orchestrator {
     const project = this.project(plan);
     if (!task.worktreePath) {
       const wt = path.join(this.worktreeRoot(plan.id), task.id);
-      const copied = await createTaskWorktree(project.repo, plan.id, task.id, wt, project.worktree.copy);
+      const copied = await createTaskWorktree(project.repo, plan.id, task.id, wt, project.worktree.copy, this.gitWriteCtx(plan.projectId));
       this.store.patchTask(task.id, { worktreePath: wt });
       this.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.worktree_created', payload: { path: wt, ...copied } });
     }
@@ -1245,6 +2270,7 @@ export class Orchestrator {
         this.preparing.delete(task.id);
         this.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.setup', payload: summary });
         if (!summary.ok) {
+          this.captureSandboxDenials(task.id, String(summary.output ?? summary.error ?? ''));
           this.appendNote(task.id, `注意：worktree.setup 执行失败，环境可能不完整：\n${String(summary.output ?? summary.error)}`);
           this.notify('task', task.id, 'setup_failed');
         }
@@ -1255,9 +2281,10 @@ export class Orchestrator {
 
   private async rebaseOnIntegration(task: TaskRow): Promise<void> {
     if (!task.worktreePath) return this.prepareWorktree(task);
+    const plan = this.plan(task.planId);
     this.preparing.add(task.id);
     try {
-      const { conflicts } = await syncTaskWithIntegration(task.worktreePath, task.planId);
+      const { conflicts } = await syncTaskWithIntegration(task.worktreePath, task.planId, this.gitWriteCtx(plan.projectId));
       if (conflicts.length) {
         this.appendNote(task.id, `已把最新集成分支合并进你的分支，以下文件存在冲突，请先解决冲突并提交：\n${conflicts.map((f) => `- ${f}`).join('\n')}`);
       } else {
@@ -1278,6 +2305,84 @@ export class Orchestrator {
     this.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'plan.cleanup', payload: results });
   }
 
+  // ───────────────────────── 沙箱拒绝回传 & 无沙箱事后核对（AC-4.4 & AC-5） ─────────────────────────
+
+  private captureSandboxDenials(taskId: string, ...texts: Array<string | null | undefined>): void {
+    const combined = texts.filter((s): s is string => typeof s === 'string' && s.length > 0).join('\n');
+    if (!combined) return;
+    const denials = extractSandboxDenials(combined);
+    if (!denials.length) return;
+    const updated = this.store.appendTaskSandboxDenials(taskId, denials);
+    this.store.appendEvent({
+      entityType: 'task',
+      entityId: taskId,
+      type: 'task.sandbox_denials',
+      payload: { added: denials, total: updated.sandboxDenials.length },
+    });
+  }
+
+  /**
+   * 核对无沙箱任务运行前后主仓快照（AC-4.4）：
+   * - 返回 true 表示无异常（或无需核对）；
+   * - 返回 false 表示检出篡改并已立即冻结所属 Plan、发出 plan.security_frozen 事件。
+   */
+  private async verifyUnsandboxedPostRunLocked(taskId: string): Promise<boolean> {
+    const task = this.store.getTask(taskId);
+    if (!task || !task.preRunGitSnapshotJson) return true;
+    const plan = this.store.getPlan(task.planId);
+    if (!plan) {
+      this.store.setTaskPreRunGitSnapshot(taskId, null);
+      return true;
+    }
+
+    let before: PreRunGitSnapshot;
+    try {
+      before = JSON.parse(task.preRunGitSnapshotJson) as PreRunGitSnapshot;
+    } catch {
+      this.store.setTaskPreRunGitSnapshot(taskId, null);
+      const reason = `无沙箱任务「${task.title}」运行前主仓快照损坏，已强制冻结计划`;
+      this.store.freezePlan(plan.id, reason);
+      this.store.appendEvent({
+        entityType: 'plan',
+        entityId: plan.id,
+        type: 'plan.security_frozen',
+        payload: { taskId, projectId: plan.projectId, violations: ['pre_run_git_snapshot_json 解析失败'], reason },
+      });
+      this.notify('plan', plan.id, 'plan_security_frozen', { taskId, reason });
+      this.syncSleepGuard();
+      return false;
+    }
+
+    const project = this.config.snapshot.projects.get(plan.projectId);
+    if (!project) {
+      this.store.setTaskPreRunGitSnapshot(taskId, null);
+      return true;
+    }
+    const daemonGitWrites = this.store.listDaemonGitWrites(project.id, before.capturedAt);
+    const res = await verifyRepoAfterRun(before, project.repo, {
+      taskBranch: taskBranch(taskId),
+      daemonGitWrites,
+      runGit: runSafeGit,
+      now: new Date(this.now()),
+    });
+    // 无论通过或冻结，核对完成后清空一次性运行前快照（避免老板解冻后重启再次误冻结）
+    this.store.setTaskPreRunGitSnapshot(taskId, null);
+    if (res.ok) return true;
+
+    const reason = `无沙箱任务「${task.title}」事后核对发现主仓异常变更：${res.violations.join('；')}`;
+    this.store.freezePlan(plan.id, reason);
+    this.store.appendEvent({
+      entityType: 'plan',
+      entityId: plan.id,
+      type: 'plan.security_frozen',
+      payload: { taskId, projectId: project.id, violations: res.violations, reason },
+    });
+    this.notify('plan', plan.id, 'plan_security_frozen', { taskId, violations: res.violations, reason });
+    this.clearPlanTimers(plan.id);
+    this.syncSleepGuard();
+    return false;
+  }
+
   // ───────────────────────── 员工轮次 ─────────────────────────
 
   private startEmployeeTurn(taskId: string): void {
@@ -1286,17 +2391,7 @@ export class Orchestrator {
     const adapter = this.adapters.get(emp.adapter);
     if (!adapter || !task.worktreePath) throw new Error(`任务 ${taskId} 无法启动：适配器或 Worktree 缺失`);
     const plan = this.plan(task.planId);
-    const resumed = Boolean(task.sessionId);
     const wallClockMs = Math.min(task.wallClockMs ?? this.limits.turnTimeoutMs, this.limits.turnTimeoutMs);
-    const prompt = buildEmployeePrompt({
-      task,
-      employee: emp,
-      role: this.config.snapshot.roles.get(emp.role),
-      overrides: this.store.listBossOverrides(plan.id, task.id),
-      resumed,
-      profile: resumed ? '' : profileBlock(this.config.companyDir, emp.id),
-    });
-    this.store.patchTask(taskId, { pendingNote: null });
 
     const turnId = randomUUID();
     const turn: EmployeeTurn = {
@@ -1304,6 +2399,10 @@ export class Orchestrator {
       turnId,
       adapter,
       adapterType: emp.adapter,
+      effectiveMode: task.effectiveMode,
+      consumedPendingNote: task.pendingNote,
+      resumedSessionId: task.sessionId,
+      textBuffer: '',
       detached: false,
       pendingApproval: null,
       meter: new UsageMeter(this.store, {
@@ -1322,26 +2421,44 @@ export class Orchestrator {
           turn.meter.mark('timeout');
           this.store.appendEvent({ entityType: 'task', entityId: taskId, type: 'task.timeout', payload: { turnId } });
           await this.taskEventLocked(taskId, { type: 'WALL_CLOCK_TIMEOUT' });
+          const verified = await this.verifyUnsandboxedPostRunLocked(taskId);
+          if (verified) {
+            await this.maybeScheduleCrashAutoResumeLocked(taskId, '单轮墙钟超时');
+          }
         });
       }),
     };
     this.employeeTurns.set(taskId, turn);
-    this.store.appendEvent({ entityType: 'task', entityId: taskId, type: 'task.turn_started', payload: { turnId, adapter: emp.adapter, resumed, ...this.rawLogRef(turnId) } });
 
     this.spawn(`employee turn ${taskId}`, async () => {
       let finished = false;
       try {
-        const handle = await adapter.startTurn({
-          turnId,
-          cwd: task.worktreePath as string,
-          env: {},
-          prompt,
-          ...(task.sessionId ? { sessionId: task.sessionId } : {}),
-          ...(emp.model ? { model: emp.model } : {}),
-          ...(emp.effort ? { effort: emp.effort } : {}),
-          mode: 'employee',
-          wallClockMs,
-        });
+        // 1. 异步运行前信任校验、执行档位解析、无沙箱快照与冷启动准备
+        const prepared = await this.prepareEmployeeTurnLaunch(turn, emp, wallClockMs);
+        if (!prepared || turn.detached || this.closed) {
+          finished = true;
+          return;
+        }
+        const handle = await adapter.startTurn(prepared.spec);
+        if (turn.detached || this.closed) {
+          await adapter.cancel(turnId).catch(() => undefined);
+          finished = true;
+          return;
+        }
+
+        // 2. 落库活动子进程组身份（active_pgid / lstart / command sig，AC-10.1）
+        const pgid = resolveTurnPgid(handle, adapter, turnId);
+        if (pgid !== null) {
+          const ident = await this.procControl.inspect(pgid).catch(() => null);
+          if (ident !== null && !turn.detached && !this.closed) {
+            this.store.setTaskActiveProcess(taskId, {
+              pgid,
+              startedAt: ident.startedAt,
+              cmdSig: cmdSigOf(ident.command),
+            });
+          }
+        }
+
         turn.clock.start();
         for await (const ev of handle.events) {
           turn.meter.observe(ev);
@@ -1350,13 +2467,244 @@ export class Orchestrator {
           if (finished) break;
         }
       } catch (e) {
-        await this.lock(() => this.failEmployeeTurn(turn, `适配器异常：${String(e)}`));
+        const isModeRejected = e instanceof ExecutionModeRejectedError;
+        const msg = e instanceof Error ? e.message : String(e);
+        await this.lock(() =>
+          this.failEmployeeTurn(turn, isModeRejected ? `[mode_rejected] ${msg}` : `适配器异常：${msg}`, {
+            nonRetryable: isModeRejected,
+          }),
+        );
         return;
       } finally {
         turn.clock.stop();
         turn.meter.end();
+        try {
+          if (this.store.getTask(taskId)?.activePgid !== null) {
+            this.store.setTaskActiveProcess(taskId, null);
+          }
+        } catch {
+          // 存储可能已在关停时关闭
+        }
       }
       if (!finished) await this.lock(() => this.failEmployeeTurn(turn, '事件流在交卷前结束'));
+    });
+  }
+
+  /** 启动前异步准备：校验无沙箱租期、解析有效档位、处理换适配器冷启动、捕获无沙箱主仓快照、构造 TurnSpec */
+  private async prepareEmployeeTurnLaunch(
+    turn: EmployeeTurn,
+    emp: EmployeeConfig,
+    wallClockMs: number,
+  ): Promise<{ readonly spec: TurnSpec } | null> {
+    const taskId = turn.taskId;
+    const init = await this.lock(() => {
+      if (!this.isCurrent(turn)) return null;
+      const t = this.task(taskId);
+      const p = this.plan(t.planId);
+      if (p.frozenReason !== null || this.isOvernightDeadlineReached(p)) return null;
+      const proj = this.project(p);
+      const grant = this.store.getProjectTrustGrant(proj.id);
+      return { task: t, plan: p, project: proj, grant };
+    });
+    if (!init) {
+      await this.lock(async () => {
+        if (!this.isCurrent(turn)) return;
+        this.finishEmployeeTurn(turn);
+        this.releaseTaskSlot(taskId);
+        if (this.task(taskId).state === 'RUNNING') {
+          await this.taskEventLocked(taskId, { type: 'ORPHAN_DETECTED' });
+        }
+      });
+      return null;
+    }
+
+    const { plan, project, grant } = init;
+    let grantEval: TrustGrantEvaluation | null = null;
+    if (grant !== null) {
+      grantEval = await evaluateUnsandboxedGrant(grant, project.repo, {
+        now: new Date(this.now()),
+        runGit: runSafeGit,
+        ...(this.machineIdHash ? { machineIdHash: this.machineIdHash } : {}),
+      });
+    }
+
+    const resolved = resolveEffectiveExecutionMode({
+      projectYamlMode: project.executionMode,
+      trustGrantValid: grantEval?.valid ?? false,
+      requestedMode: init.task.requestedMode,
+      planInputTrust: plan.inputTrust,
+      ...(grantEval && !grantEval.valid && grantEval.reason && grantEval.reason !== 'no_grant'
+        ? { trustInvalidReason: grantEval.reason }
+        : {}),
+    });
+
+    let effectiveMode: ExecutionMode = resolved.mode;
+    let downgradedReason = resolved.downgradedReason;
+
+    // 5 款国产 ACP 适配器锁定 guarded（AC-6）
+    if (DOMESTIC_ACP_KEYS.has(emp.adapter) && effectiveMode !== 'guarded') {
+      effectiveMode = 'guarded';
+      downgradedReason = 'domestic_acp_locked_guarded';
+    }
+
+    // AC-3.1：无 OS 沙箱环境拒绝启用 auto_in_sandbox，绝不静默降级
+    if (effectiveMode === 'auto_in_sandbox' && !this.hasOsSandbox()) {
+      throw new ExecutionModeRejectedError(emp.adapter, 'auto_in_sandbox', 'auto_in_sandbox 需要有效的 OS 沙箱，拒绝静默降级');
+    }
+
+    // 检查适配器切换触发的冷启动（AC-10.3）
+    let adapterMismatchColdStart = false;
+    let coldStartContext: ColdStartRecoveryContext | undefined;
+    const storedColdStart = this.pendingColdStart.get(taskId);
+    if (init.task.sessionId !== null && init.task.sessionAdapter !== null && init.task.sessionAdapter !== emp.adapter) {
+      adapterMismatchColdStart = true;
+    }
+
+    if (adapterMismatchColdStart || storedColdStart) {
+      const worktreePath = init.task.worktreePath as string;
+      const summary = await getWorktreeChangeSummary(worktreePath, planBranch(plan.id));
+      const prevResultSummary =
+        storedColdStart?.previousSummary ??
+        (typeof (init.task.result as TaskResult | null)?.summary === 'string'
+          ? (init.task.result as TaskResult).summary
+          : null);
+      coldStartContext = {
+        reason: adapterMismatchColdStart
+          ? `员工适配器已由 ${init.task.sessionAdapter} 切换为 ${emp.adapter}，原会话不可跨引擎续接`
+          : (storedColdStart?.reason ?? '原会话续接失败'),
+        gitStatus: summary.gitStatus,
+        gitDiffStat: summary.gitDiffStat,
+        previousSummary: prevResultSummary,
+      };
+    }
+
+    // 无沙箱模式运行前捕获主仓快照（AC-4.4）
+    let preRunSnapshotJson: string | null = null;
+    if (effectiveMode === 'unsandboxed') {
+      const snap = await capturePreRunGitSnapshot(project.repo, project.targetBranch, taskBranch(taskId), {
+        runGit: runSafeGit,
+        now: new Date(this.now()),
+      });
+      preRunSnapshotJson = JSON.stringify(snap);
+    }
+
+    // 回到控制锁落库、发事件并构造最终 TurnSpec
+    return this.lock(async () => {
+      if (!this.isCurrent(turn) || this.closed) return null;
+      const freshPlan = this.plan(plan.id);
+      if (freshPlan.frozenReason !== null || this.isOvernightDeadlineReached(freshPlan)) {
+        this.finishEmployeeTurn(turn);
+        this.releaseTaskSlot(taskId);
+        if (this.task(taskId).state === 'RUNNING') {
+          await this.taskEventLocked(taskId, { type: 'ORPHAN_DETECTED' });
+        }
+        return null;
+      }
+
+      if (grant !== null && grantEval && !grantEval.valid && grantEval.shouldRevoke && grant.revokedAt === null) {
+        this.store.revokeProjectTrustGrant(project.id, grantEval.reason ?? 'invalid', new Date(this.now()).toISOString());
+        this.store.appendEvent({
+          entityType: 'plan',
+          entityId: plan.id,
+          type: 'trust.downgraded',
+          payload: {
+            projectId: project.id,
+            planId: plan.id,
+            taskId,
+            reason: grantEval.reason,
+            detail: grantEval.detail,
+            from: 'unsandboxed',
+            to: effectiveMode,
+          },
+        });
+      } else if (downgradedReason) {
+        this.store.appendEvent({
+          entityType: 'plan',
+          entityId: plan.id,
+          type: 'trust.downgraded',
+          payload: {
+            projectId: project.id,
+            planId: plan.id,
+            taskId,
+            reason: downgradedReason,
+            requestedMode: init.task.requestedMode,
+            to: effectiveMode,
+          },
+        });
+      }
+
+      const isManualRetry = this.manualRetryTasks.delete(taskId);
+      if (adapterMismatchColdStart) {
+        const curTask = this.task(taskId);
+        if (!isManualRetry && curTask.crashResumeCount >= freshPlan.maxCrashResumes) {
+          await this.failEmployeeTurn(turn, `适配器切换触发冷启动但已达崩溃/冷启动上限（${freshPlan.maxCrashResumes}），转人工裁决`, {
+            nonRetryable: true,
+          });
+          return null;
+        }
+        this.store.setTaskSession(taskId, null, null);
+        this.store.scheduleTaskAutoResume(taskId, { resumeAfterAt: null, kind: 'crash' });
+        this.store.appendEvent({
+          entityType: 'task',
+          entityId: taskId,
+          type: 'task.session_cold_start',
+          payload: { reason: 'adapter_changed', previousAdapter: curTask.sessionAdapter, currentAdapter: emp.adapter },
+        });
+      }
+      this.pendingColdStart.delete(taskId);
+
+      this.store.setTaskEffectiveMode(taskId, effectiveMode);
+      this.store.setTaskPreRunGitSnapshot(taskId, preRunSnapshotJson);
+      turn.effectiveMode = effectiveMode;
+
+      const freshTask = this.task(taskId);
+      const resumed = Boolean(freshTask.sessionId);
+      turn.resumedSessionId = freshTask.sessionId;
+      turn.consumedPendingNote = freshTask.pendingNote;
+
+      const prompt = buildEmployeePrompt({
+        task: freshTask,
+        employee: emp,
+        role: this.config.snapshot.roles.get(emp.role),
+        overrides: this.store.listBossOverrides(plan.id, taskId),
+        resumed,
+        profile: resumed ? '' : profileBlock(this.config.companyDir, emp.id),
+        ...(coldStartContext ? { coldStartRecovery: coldStartContext } : {}),
+      });
+
+      const cacheDir = projectCacheDirFor(this.dataDir, project.id, projectCacheTierFor(effectiveMode));
+      const hasExtraPaths = project.sandbox.extraRead.length > 0 || project.sandbox.extraWrite.length > 0;
+      const spec: TurnSpec = {
+        turnId: turn.turnId,
+        cwd: freshTask.worktreePath as string,
+        env: {},
+        prompt,
+        ...(freshTask.sessionId ? { sessionId: freshTask.sessionId } : {}),
+        ...(emp.model ? { model: emp.model } : {}),
+        ...(emp.effort ? { effort: emp.effort } : {}),
+        mode: 'employee',
+        wallClockMs,
+        executionMode: effectiveMode,
+        projectCacheDir: cacheDir,
+        ...(hasExtraPaths
+          ? { sandboxExtraPaths: { read: project.sandbox.extraRead, write: project.sandbox.extraWrite } }
+          : {}),
+      };
+
+      this.store.appendEvent({
+        entityType: 'task',
+        entityId: taskId,
+        type: 'task.turn_started',
+        payload: {
+          turnId: turn.turnId,
+          adapter: emp.adapter,
+          resumed,
+          effectiveMode,
+          ...(coldStartContext ? { coldStart: true } : {}),
+          ...this.rawLogRef(turn.turnId),
+        },
+      });
+      return { spec };
     });
   }
 
@@ -1364,17 +2712,81 @@ export class Orchestrator {
     return !turn.detached && this.employeeTurns.get(turn.taskId) === turn;
   }
 
-  private async failEmployeeTurn(turn: EmployeeTurn, error: string): Promise<void> {
+  private async failEmployeeTurn(turn: EmployeeTurn, error: string, opts?: { readonly nonRetryable?: boolean }): Promise<void> {
     if (!this.isCurrent(turn)) return;
+    const taskId = turn.taskId;
     this.finishEmployeeTurn(turn);
-    this.store.patchTask(turn.taskId, { result: { error } });
-    if (this.task(turn.taskId).state === 'RUNNING') await this.taskEventLocked(turn.taskId, { type: 'PROCESS_FAILED' });
+    this.captureSandboxDenials(taskId, error, turn.textBuffer);
+
+    // 无沙箱任务异常退出同样执行事后主仓核对
+    const verified = await this.verifyUnsandboxedPostRunLocked(taskId);
+    const prevResult = this.task(taskId).result;
+    const prevSummary = typeof (prevResult as TaskResult | null)?.summary === 'string' ? (prevResult as TaskResult).summary : null;
+    this.store.patchTask(taskId, { result: { error } });
+
+    const billingFatal = isBillingFatalTurnError(error);
+    if (billingFatal) {
+      this.store.appendEvent({ entityType: 'task', entityId: taskId, type: 'task.billing_fatal', payload: { error } });
+    }
+
+    if (this.task(taskId).state === 'RUNNING') {
+      await this.taskEventLocked(taskId, { type: 'PROCESS_FAILED' });
+      // 配置/执行档位拒绝属于项目或环境配置问题，不应连累同一适配器在其他项目上触发熔断
+      if (opts?.nonRetryable && error.startsWith('[mode_rejected]')) {
+        const fails = this.adapterFailures.get(turn.adapterType) ?? 0;
+        if (fails <= 1) this.adapterFailures.delete(turn.adapterType);
+        else this.adapterFailures.set(turn.adapterType, fails - 1);
+      }
+    }
+
+    if (!verified || billingFatal || opts?.nonRetryable) {
+      await this.checkOvernightPlanClosureLocked(this.task(taskId).planId);
+      this.syncSleepGuard();
+      return;
+    }
+
+    // AC-10.3：带 sessionId 续接失败时，清空 sessionId 并附 Worktree 改动摘要冷启动一次（计入 crash_resume_count）
+    const curTask = this.task(taskId);
+    const curPlan = this.plan(curTask.planId);
+    if (
+      turn.resumedSessionId !== null &&
+      curPlan.frozenReason === null &&
+      !this.isOvernightDeadlineReached(curPlan) &&
+      curTask.crashResumeCount < curPlan.maxCrashResumes &&
+      curTask.state === 'FAILED'
+    ) {
+      this.store.setTaskSession(taskId, null, null);
+      this.pendingColdStart.set(taskId, { reason: `原会话续接失败：${error.slice(0, 240)}`, previousSummary: prevSummary });
+      this.store.appendEvent({
+        entityType: 'task',
+        entityId: taskId,
+        type: 'task.session_cold_start',
+        payload: { reason: 'resume_failed', previousSessionId: turn.resumedSessionId, error: error.slice(0, 240) },
+      });
+      // 冷启动直接计入 crash_resume_count 并经 AUTO_RESUME 重入队列（不消耗 reworkCount）
+      this.store.scheduleTaskAutoResume(taskId, { resumeAfterAt: null, kind: 'crash' });
+      // 续接失败冷启动不应触发适配器永久熔断误伤（回退本次失败计数）
+      const fails = this.adapterFailures.get(turn.adapterType) ?? 0;
+      if (fails > 0 && !this.offlineAdapters.has(turn.adapterType)) {
+        if (fails === 1) this.adapterFailures.delete(turn.adapterType);
+        else this.adapterFailures.set(turn.adapterType, fails - 1);
+      }
+      await this.taskEventLocked(taskId, { type: 'AUTO_RESUME' });
+      return;
+    }
+
+    // AC-9.3 / AC-10.2：过夜模式下非致命 FAILED 经 AUTO_RESUME 自动续跑（不消耗 reworkCount）
+    const scheduled = await this.maybeScheduleCrashAutoResumeLocked(taskId, error.slice(0, 240));
+    if (!scheduled) {
+      await this.checkOvernightPlanClosureLocked(curPlan.id);
+    }
   }
 
   private finishEmployeeTurn(turn: EmployeeTurn): void {
     turn.detached = true;
     turn.clock.stop();
     if (turn.pendingApproval) clearTimeout(turn.pendingApproval.timer);
+    turn.pendingApproval = null;
     if (this.employeeTurns.get(turn.taskId) === turn) this.employeeTurns.delete(turn.taskId);
   }
 
@@ -1387,28 +2799,48 @@ export class Orchestrator {
       if (row?.status === 'pending') this.store.decideApproval(approval.dbId, 'cancelled');
     }
     await turn.adapter.cancel(turn.turnId).catch((e: unknown) => console.error('[xkeel] 取消轮次失败：', e));
+    try {
+      if (this.store.getTask(turn.taskId)?.activePgid !== null) {
+        this.store.setTaskActiveProcess(turn.taskId, null);
+      }
+    } catch {
+      // 存储已关闭
+    }
   }
 
   /** 返回 true 表示本轮已结束 */
   private async onEmployeeEvent(turn: EmployeeTurn, ev: AgentEvent): Promise<boolean> {
     if (!this.isCurrent(turn)) return true;
     const taskId = turn.taskId;
+    if (ev.type === 'text_delta') {
+      turn.textBuffer = (turn.textBuffer + ev.text).slice(-MAX_TEXT_BUFFER_CHARS);
+    }
     if (ev.type !== 'text_delta' && ev.type !== 'thinking') {
       this.store.appendEvent({ entityType: 'task', entityId: taskId, type: `agent.${ev.type}`, payload: redactAgentEvent(ev) });
     }
     switch (ev.type) {
       case 'session_started':
-        this.store.patchTask(taskId, { sessionId: ev.sessionId });
+        // AC-10.1：同步落库 session_id 与 session_adapter
+        this.store.setTaskSession(taskId, ev.sessionId, turn.adapterType);
         return false;
       case 'approval_required': {
         const task = this.task(taskId);
+        const project = this.project(this.plan(task.planId));
+        const allowedOutsideReadDirs = project.sandbox.extraRead.map((p) => expandHomePath(p, this.homeDir));
         const verdict = this.risk.evaluate(toToolCall(ev.request.toolName, ev.request.input), {
           worktreeRoot: task.worktreePath as string,
           homeDir: this.homeDir,
           companyDir: this.config.companyDir,
-          auditedSensitiveFiles: this.project(this.plan(task.planId)).worktree.copy,
+          auditedSensitiveFiles: project.worktree.copy,
+          allowedOutsideReadDirs,
+          mode: turn.effectiveMode,
         });
-        this.store.appendEvent({ entityType: 'task', entityId: taskId, type: 'task.risk', payload: { toolName: ev.request.toolName, ...verdict } });
+        this.store.appendEvent({
+          entityType: 'task',
+          entityId: taskId,
+          type: 'task.risk',
+          payload: { toolName: ev.request.toolName, mode: turn.effectiveMode, ...verdict },
+        });
         if (verdict.decision === 'ALLOW') {
           await turn.adapter.respondApproval(ev.request.approvalId, { behavior: 'allow' });
           return false;
@@ -1429,14 +2861,44 @@ export class Orchestrator {
         await this.taskEventLocked(taskId, { type: 'RISK_ASK_BOSS' });
         return false;
       }
-      case 'rate_limited':
+      case 'rate_limited': {
         turn.meter.mark('failed');
+        this.captureSandboxDenials(taskId, turn.textBuffer);
         await this.detachEmployeeTurn(turn);
-        await this.taskEventLocked(taskId, { type: 'RATE_LIMIT_HIT' });
+        await this.verifyUnsandboxedPostRunLocked(taskId);
+        // AC-9.1：限流时绝不清空 pendingNote，留待恢复轮次继续消费
+        if (this.task(taskId).state === 'RUNNING') {
+          await this.taskEventLocked(taskId, { type: 'RATE_LIMIT_HIT' });
+        }
+        this.onTaskRateLimitedLocked(taskId, turn.adapterType, ev.retryAfterMs);
         return true;
+      }
       case 'completed': {
         this.finishEmployeeTurn(turn);
         this.adapterFailures.delete(turn.adapterType);
+        this.captureSandboxDenials(taskId, turn.textBuffer, ev.finalText, ev.result?.summary, ev.result?.verification_notes);
+
+        // 无沙箱事后核对：发现主仓篡改立即冻结计划，阻断后续提交、验证与合并
+        const verified = await this.verifyUnsandboxedPostRunLocked(taskId);
+        if (!verified) {
+          this.store.patchTask(taskId, {
+            result: {
+              status: 'blocked',
+              summary: '无沙箱事后核对检测到主仓异常变更，计划已冻结，等待老板核查。',
+              changed_files: [],
+              verification_notes: '',
+              open_questions: [],
+            },
+          });
+          if (this.task(taskId).state === 'RUNNING') {
+            await this.taskEventLocked(taskId, { type: 'RESULT_BLOCKED' });
+          }
+          return true;
+        }
+
+        // AC-9.1：轮次真正完成才消费 pendingNote
+        this.consumePendingNote(taskId, turn.consumedPendingNote);
+
         const result: TaskResult = ev.result ?? {
           status: 'completed',
           summary: ev.finalText,
@@ -1476,16 +2938,28 @@ export class Orchestrator {
     await turn.adapter.respondApproval(pending.adapterId, decision);
   }
 
-  /** 员工忘记提交的改动由 Daemon 代为提交（.gitignore 内的复制文件不会被纳入） */
+  /** 员工忘记提交的改动由 Daemon 代为提交，并将已核验的本任务分支最新 HEAD 登记到 daemon_git_writes 避免并行无沙箱任务误冻结 */
   private async commitLeftovers(taskId: string): Promise<void> {
-    const wt = this.task(taskId).worktreePath;
-    if (!wt || !(await hasUncommittedChanges(wt))) return;
-    await runGit(['add', '-A'], { cwd: wt });
-    await runGit(['commit', '-q', '-m', 'xkeel: 提交员工未提交的改动'], {
-      cwd: wt,
-      extraEnv: { GIT_AUTHOR_NAME: 'XKeel Daemon', GIT_AUTHOR_EMAIL: 'daemon@xkeel.invalid', GIT_COMMITTER_NAME: 'XKeel Daemon', GIT_COMMITTER_EMAIL: 'daemon@xkeel.invalid' },
-    });
-    this.store.appendEvent({ entityType: 'task', entityId: taskId, type: 'task.auto_commit', payload: {} });
+    const task = this.task(taskId);
+    const wt = task.worktreePath;
+    if (!wt) return;
+    const plan = this.plan(task.planId);
+    if (await hasUncommittedChanges(wt)) {
+      await runSafeGit(['add', '-A'], { cwd: wt });
+      await runSafeGit(['commit', '-q', '-m', 'xkeel: 提交员工未提交的改动'], {
+        cwd: wt,
+        extraEnv: DAEMON_IDENTITY,
+      });
+      this.store.appendEvent({ entityType: 'task', entityId: taskId, type: 'task.auto_commit', payload: {} });
+    }
+    try {
+      const newOid = (await runSafeGit(['rev-parse', '--verify', 'HEAD^{commit}'], { cwd: wt })).stdout.trim();
+      if (newOid) {
+        this.store.recordDaemonGitWrite({ projectId: plan.projectId, refName: `refs/heads/${taskBranch(taskId)}`, newOid });
+      }
+    } catch {
+      // 忽略异常
+    }
   }
 
   private runVerify(taskId: string): void {
@@ -1518,19 +2992,23 @@ export class Orchestrator {
         if (outcome.passed) {
           await this.taskEventLocked(taskId, { type: 'VERIFY_PASSED' });
         } else {
+          this.captureSandboxDenials(taskId, String(outcome.detail.output ?? outcome.detail.error ?? ''));
           this.appendNote(taskId, `verify_cmd 未通过，请修复后重新提交：\n${String(outcome.detail.output ?? outcome.detail.error)}`);
           await this.taskEventLocked(taskId, { type: 'VERIFY_FAILED' });
+          if (this.task(taskId).state === 'FAILED') {
+            await this.checkOvernightPlanClosureLocked(this.task(taskId).planId);
+          }
         }
       });
     });
   }
 
-  // ───────────────────────── 主管轮次（Per-Plan 锁 + 去抖） ─────────────────────────
+  // ───────────────────────── 主管轮次（Per-Plan 锁 + 去抖 + 全链路限流） ─────────────────────────
 
   private managerState(planId: string): ManagerState {
     let m = this.managers.get(planId);
     if (!m) {
-      m = { reasons: [], summary: false, timer: null, queued: false, running: null };
+      m = { reasons: [], summary: false, timer: null, cooldownTimer: null, rateLimitRetries: 0, coldRetried: false, queued: false, running: null };
       this.managers.set(planId, m);
     }
     return m;
@@ -1538,11 +3016,14 @@ export class Orchestrator {
 
   private wakeManager(planId: string, reason: string, summary = false): void {
     if (this.closed) return;
+    const plan = this.store.getPlan(planId);
+    // 冻结检查点：已冻结计划暂存原因但不触发主管调度，待解冻后重新唤醒
+    if (plan?.frozenReason !== null && plan?.frozenReason !== undefined) return;
     const m = this.managerState(planId);
     m.reasons.push(reason);
     if (summary) m.summary = true;
-    // 轮次运行中：只排队，轮次结束后合并唤醒（绝不并发 resume 同一会话）
-    if (m.running || m.queued || m.timer) return;
+    // 轮次运行中或冷却等待中：只排队，轮次结束 / 冷却结束后合并唤醒（绝不并发 resume 同一会话）
+    if (m.running || m.queued || m.timer || m.cooldownTimer) return;
     m.timer = setTimeout(() => {
       m.timer = null;
       void this.lock(() => {
@@ -1563,6 +3044,17 @@ export class Orchestrator {
         this.managerQueue.splice(i, 1);
         m.queued = false;
       };
+      // 冻结检查点（pumpManagers）+ 过夜截止时间检查
+      if (plan && plan.frozenReason !== null) {
+        drop();
+        continue;
+      }
+      if (plan && this.isOvernightDeadlineReached(plan)) {
+        drop();
+        this.notifyOvernightDeadlineOnce(plan);
+        this.syncSleepGuard();
+        continue;
+      }
       if (!plan || (plan.state !== 'PLANNING' && plan.state !== 'EXECUTING')) {
         m.reasons = [];
         m.summary = false;
@@ -1580,6 +3072,11 @@ export class Orchestrator {
         this.store.appendEvent({ entityType: 'plan', entityId: planId, type: 'plan.manager_unavailable', payload: { reason } });
         // pump 是同步的；需要 await 的转移放到下一个锁周期执行
         void this.lock(() => this.handleManagerUnavailable(planId, reason));
+        continue;
+      }
+      // 主管适配器处于统一限流冷却期：留在队列等待冷却定时器自动唤醒
+      if (this.isAdapterCoolingDown(manager.adapter)) {
+        i++;
         continue;
       }
       if (plan.state === 'EXECUTING' && plan.managerWakes >= this.limits.maxManagerWakes) {
@@ -1642,6 +3139,8 @@ export class Orchestrator {
       adapterType: manager.adapter,
       token,
       summary,
+      reasons,
+      resumedSessionId: plan.managerSessionId,
       questions: new Map(
         this.store
           .listTasks(plan.id)
@@ -1683,7 +3182,10 @@ export class Orchestrator {
     this.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'plan.manager_turn_started', payload: { turnId, reasons, summary, wake: plan.managerWakes + 1, ...this.rawLogRef(turnId) } });
 
     this.spawn(`manager turn ${plan.id}`, async () => {
-      let outcome: { ok: true } | { ok: false; error: string } = { ok: false, error: '事件流在轮次结束前中断' };
+      let outcome: { ok: true } | { ok: false; error: string; rateLimited?: { readonly retryAfterMs: number | null } } = {
+        ok: false,
+        error: '事件流在轮次结束前中断',
+      };
       try {
         const handle = await adapter.startTurn({
           turnId,
@@ -1695,6 +3197,8 @@ export class Orchestrator {
           ...(manager.effort ? { effort: manager.effort } : {}),
           mcpServers: [{ name: 'xkeel', url: this.mcpUrl(), bearer: token }],
           mode: 'manager',
+          // 主管轮次恒定锁定 guarded + 物理只读，不受项目无沙箱授权影响
+          executionMode: 'guarded',
           wallClockMs: this.limits.turnTimeoutMs,
         });
         turn.clock.start();
@@ -1705,15 +3209,35 @@ export class Orchestrator {
           if (ev.type === 'usage') {
             await this.lock(() => void this.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'agent.usage', payload: ev }));
           }
+          if (ev.type === 'rate_limited') {
+            turn.meter.mark('failed');
+            await this.lock(() => void this.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'agent.rate_limited', payload: ev }));
+            outcome = { ok: false, error: '主管触发限流', rateLimited: { retryAfterMs: ev.retryAfterMs } };
+            await adapter.cancel(turnId).catch(() => undefined);
+            break;
+          }
           if (ev.type === 'approval_required') {
             // 主管轮次物理只读：写文件、执行命令一律拒绝，不打扰老板
-            const v = managerToolVerdict(this.risk, ev.request.toolName, ev.request.input, {
-              worktreeRoot: project.repo,
-              homeDir: this.homeDir,
-              companyDir: this.config.companyDir,
-            }, ['xkeel']);
+            const v = managerToolVerdict(
+              this.risk,
+              ev.request.toolName,
+              ev.request.input,
+              {
+                worktreeRoot: project.repo,
+                homeDir: this.homeDir,
+                companyDir: this.config.companyDir,
+              },
+              ['xkeel'],
+            );
             if (!v.allow) {
-              await this.lock(() => void this.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'plan.manager_tool_denied', payload: { turnId, toolName: ev.request.toolName, reason: v.reason, ...deniedCommand(ev.request.input) } }));
+              await this.lock(() =>
+                void this.store.appendEvent({
+                  entityType: 'plan',
+                  entityId: plan.id,
+                  type: 'plan.manager_tool_denied',
+                  payload: { turnId, toolName: ev.request.toolName, reason: v.reason, ...deniedCommand(ev.request.input) },
+                }),
+              );
             }
             await adapter.respondApproval(ev.request.approvalId, v.allow ? { behavior: 'allow' } : { behavior: 'deny', message: v.reason });
           }
@@ -1758,9 +3282,101 @@ export class Orchestrator {
     await turn.adapter.cancel(turn.turnId).catch((e: unknown) => console.error('[xkeel] 取消主管轮次失败：', e));
   }
 
-  private async afterManagerTurn(turn: ManagerTurn, outcome: { ok: true } | { ok: false; error: string }): Promise<void> {
+  private async afterManagerTurn(
+    turn: ManagerTurn,
+    outcome: { ok: true } | { ok: false; error: string; rateLimited?: { readonly retryAfterMs: number | null } },
+  ): Promise<void> {
     const plan = this.plan(turn.planId);
+    const m = this.managerState(plan.id);
     this.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'plan.manager_turn_ended', payload: { turnId: turn.turnId, ...outcome } });
+
+    // AC-9.1：主管轮次触发限流 → 写入全链路统一适配器冷却；过夜计划在窗口内不转 FAILED/AWAITING_BOSS，冷却后自动重唤醒
+    if (!outcome.ok && outcome.rateLimited) {
+      const delayMs = clampRateLimitDelayMs({
+        attemptIndex: m.rateLimitRetries,
+        retryAfterMs: outcome.rateLimited.retryAfterMs,
+        backoffMs: this.rateLimitBackoffMs,
+        jitterMs: [this.limits.rateLimitJitterMinMs, this.limits.rateLimitJitterMaxMs],
+        minRetryAfterMs: this.limits.minRetryAfterMs,
+        maxRetryAfterMs: this.limits.maxRetryAfterMs,
+        random: this.random,
+      });
+      const fallbackCooldownMs =
+        delayMs ??
+        (outcome.rateLimited.retryAfterMs !== null && outcome.rateLimited.retryAfterMs > 0
+          ? Math.min(this.limits.maxRetryAfterMs, Math.max(this.limits.minRetryAfterMs, outcome.rateLimited.retryAfterMs))
+          : (this.rateLimitBackoffMs[0] ?? 5 * 60_000));
+      const resumeAtMs = this.now() + fallbackCooldownMs;
+      this.setAdapterCooldown(turn.adapterType, resumeAtMs);
+
+      const withinDeadline = !this.isOvernightDeadlineReached(plan) && (plan.overnightDeadlineAt === null || resumeAtMs <= Date.parse(plan.overnightDeadlineAt));
+      if (plan.overnightEnabled && plan.frozenReason === null && delayMs !== null && withinDeadline && (plan.state === 'PLANNING' || plan.state === 'EXECUTING')) {
+        m.rateLimitRetries++;
+        // 限流重试不消耗主管自动唤醒上限
+        if (plan.managerWakes > 0) this.store.patchPlan(plan.id, { managerWakes: plan.managerWakes - 1 });
+        m.reasons.unshift(...turn.reasons);
+        if (turn.summary) m.summary = true;
+        this.store.appendEvent({
+          entityType: 'plan',
+          entityId: plan.id,
+          type: 'plan.manager_rate_limited',
+          payload: { adapter: turn.adapterType, retryAfterMs: outcome.rateLimited.retryAfterMs, resumeAfterAt: new Date(resumeAtMs).toISOString(), attempt: m.rateLimitRetries },
+        });
+        if (m.cooldownTimer) clearTimeout(m.cooldownTimer);
+        const timer = setTimeout(() => {
+          m.cooldownTimer = null;
+          if (this.closed) return;
+          void this.lock(() => {
+            const fresh = this.store.getPlan(plan.id);
+            if (!fresh || fresh.frozenReason !== null || this.isOvernightDeadlineReached(fresh)) {
+              this.syncSleepGuard();
+              return;
+            }
+            if (!m.running && !m.queued && (fresh.state === 'PLANNING' || fresh.state === 'EXECUTING')) {
+              m.queued = true;
+              this.managerQueue.push(plan.id);
+              this.pump();
+            }
+          });
+        }, Math.max(0, Math.min(resumeAtMs - this.now(), 2_147_000_000)));
+        timer.unref();
+        m.cooldownTimer = timer;
+        this.syncSleepGuard();
+        this.pump();
+        return;
+      }
+    }
+
+    if (outcome.ok) {
+      m.rateLimitRetries = 0;
+      m.coldRetried = false;
+      this.adapterFailures.delete(turn.adapterType);
+    } else if (
+      !outcome.rateLimited &&
+      !isBillingFatalTurnError(outcome.error) &&
+      turn.resumedSessionId !== null &&
+      !m.coldRetried &&
+      plan.overnightEnabled &&
+      plan.frozenReason === null &&
+      !this.isOvernightDeadlineReached(plan) &&
+      (plan.state === 'PLANNING' || plan.state === 'EXECUTING')
+    ) {
+      // 过夜模式下主管会话续接失败：清空 managerSessionId 冷启动重试一次
+      m.coldRetried = true;
+      this.store.patchPlan(plan.id, { managerSessionId: null, managerWakes: Math.max(0, plan.managerWakes - 1) });
+      m.reasons.unshift(...turn.reasons);
+      if (turn.summary) m.summary = true;
+      this.store.appendEvent({
+        entityType: 'plan',
+        entityId: plan.id,
+        type: 'plan.manager_session_cold_start',
+        payload: { previousSessionId: turn.resumedSessionId, error: outcome.error.slice(0, 240) },
+      });
+      this.wakeManager(plan.id, '主管原会话续接失败，已冷启动重试', m.summary);
+      this.pump();
+      return;
+    }
+
     // 升级链：主管本轮看到了却没有代答的问题，转给老板
     this.escalateQuestions(plan.id, turn.questions, outcome.ok ? '主管无法依据知识库代答' : `主管轮次失败：${outcome.error}`);
     if (!outcome.ok) {
@@ -1782,44 +3398,201 @@ export class Orchestrator {
       }
     }
     // 轮次运行期间排队的唤醒原因：合并成下一次唤醒
-    const m = this.managerState(plan.id);
-    if (m.reasons.length && !m.timer && !m.queued) {
+    if (m.reasons.length && !m.timer && !m.queued && !m.cooldownTimer) {
       const pending = m.reasons.splice(0);
       const summary = m.summary;
       m.summary = false;
       for (const r of pending) this.wakeManager(plan.id, r, summary);
     }
+    this.syncSleepGuard();
     this.pump();
   }
 
-  // ───────────────────────── 启动恢复 ─────────────────────────
+  // ───────────────────────── 启动恢复与进程身份防误杀（AC-10） ─────────────────────────
 
-  /** Daemon 重启后对账：运行中的进程已不存在，按 FSM 标记为 INTERRUPTED；可继续的计划重新唤醒 */
+  /** 清理上次崩溃残留的旧进程组：先经 `ps -o lstart=,command= -p <pgid>` 核对身份防 PID 复用误杀 */
+  private async cleanupOrphanProcessLocked(task: TaskRow): Promise<void> {
+    const pgid = task.activePgid;
+    if (pgid === null) return;
+    try {
+      const actual = await this.procControl.inspect(pgid);
+      if (actual === null) {
+        return;
+      }
+      const matched = matchesProcessIdentity(
+        { startedAt: task.activeProcStartedAt, cmdSig: task.activeProcCmdSig },
+        actual,
+      );
+      if (!matched) {
+        this.store.appendEvent({
+          entityType: 'task',
+          entityId: task.id,
+          type: 'task.orphan_process_skipped',
+          payload: {
+            pgid,
+            reason: 'identity_mismatch',
+            expected: { startedAt: task.activeProcStartedAt, cmdSig: task.activeProcCmdSig },
+            actual,
+          },
+        });
+        return;
+      }
+
+      this.procControl.killGroup(pgid, 'SIGTERM');
+      const graceMs = this.procControl.graceMs ?? PROCESS_KILL_GRACE_MS;
+      const sleep = this.procControl.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+      if (graceMs > 0) await sleep(graceMs);
+
+      let escalatedSigkill = false;
+      const stillAlive = await this.procControl.inspect(pgid);
+      if (
+        stillAlive !== null &&
+        matchesProcessIdentity({ startedAt: task.activeProcStartedAt, cmdSig: task.activeProcCmdSig }, stillAlive)
+      ) {
+        this.procControl.killGroup(pgid, 'SIGKILL');
+        escalatedSigkill = true;
+      }
+      this.store.appendEvent({
+        entityType: 'task',
+        entityId: task.id,
+        type: 'task.orphan_process_cleaned',
+        payload: { pgid, startedAt: task.activeProcStartedAt, cmdSig: task.activeProcCmdSig, escalatedSigkill },
+      });
+    } finally {
+      this.store.setTaskActiveProcess(task.id, null);
+    }
+  }
+
+  /** 单计划隔离恢复：单项目异常绝不拖垮整个 Daemon 启动（AC-10.1） */
+  private async recoverPlanLocked(planId: string): Promise<void> {
+    let plan = this.plan(planId);
+    const allTasks = this.store.listTasks(planId);
+
+    // 1. 清理崩溃遗留子进程组（带身份校验）+ 无沙箱事后主仓核对
+    for (const t of allTasks) {
+      if (t.activePgid !== null) {
+        await this.cleanupOrphanProcessLocked(t);
+      }
+      if (t.preRunGitSnapshotJson !== null) {
+        await this.verifyUnsandboxedPostRunLocked(t.id);
+      }
+    }
+
+    plan = this.plan(planId);
+    if (PLAN_TERMINAL_STATES.includes(plan.state)) return;
+
+    // 2. 处理崩溃时正在运行 / 审批中 / 验证中的任务
+    for (const t of this.store.listTasks(planId)) {
+      if (t.state === 'APPROVAL_PENDING') {
+        const a = this.store.pendingApprovalForTask(t.id);
+        if (a) this.store.decideApproval(a.id, 'expired');
+        await this.taskEventLocked(t.id, { type: 'APPROVAL_WAIT_EXPIRED' });
+      }
+      const cur = this.task(t.id);
+      if (cur.state === 'VERIFYING') {
+        // AC-10.2：过夜计划下 VERIFYING 崩溃不先标为 INTERRUPTED，直接经 VERIFYING + AUTO_RESUME -> VERIFYING 只重跑验证
+        if (
+          plan.overnightEnabled &&
+          plan.frozenReason === null &&
+          !this.isOvernightDeadlineReached(plan) &&
+          cur.crashResumeCount < plan.maxCrashResumes
+        ) {
+          this.store.scheduleTaskAutoResume(cur.id, { resumeAfterAt: null, kind: 'crash' });
+          this.store.appendEvent({
+            entityType: 'task',
+            entityId: cur.id,
+            type: 'task.verify_auto_resumed',
+            payload: { crashResumeCount: cur.crashResumeCount + 1 },
+          });
+          await this.taskEventLocked(cur.id, { type: 'AUTO_RESUME' });
+        } else {
+          await this.taskEventLocked(cur.id, { type: 'ORPHAN_DETECTED' });
+        }
+      } else if (cur.state === 'RUNNING') {
+        await this.taskEventLocked(cur.id, { type: 'ORPHAN_DETECTED' });
+      }
+    }
+
+    plan = this.plan(planId);
+    if (plan.frozenReason !== null) {
+      // 已冻结计划禁止任何自动恢复或主管唤醒
+      return;
+    }
+
+    this.syncOvernightDeadlineTimer(plan);
+
+    if (plan.state === 'PLANNING') {
+      this.wakeManager(plan.id, 'Daemon 重启，继续规划');
+      return;
+    }
+
+    // 未升级的员工问题重新走升级链（计划暂停中时，唤醒会直接转给老板）
+    if (this.store.listTasks(plan.id).some((t) => t.state === 'NEEDS_INPUT' && t.ctx.reviewer === 'manager' && t.escalatedAt === null)) {
+      this.wakeManager(plan.id, 'Daemon 重启，继续处理员工的澄清问题');
+    }
+
+    if (plan.state !== 'EXECUTING') return;
+
+    // 3. 补建缺失 Worktree & 恢复主管验收
+    for (const t of this.store.listTasks(plan.id)) {
+      if (t.state === 'QUEUED' && !t.worktreePath) await this.prepareWorktree(t);
+      if (t.state === 'REVIEWING' && t.ctx.reviewer === 'manager') this.wakeManager(plan.id, 'Daemon 重启，继续验收');
+    }
+
+    // 4. 过夜计划自动断点续跑（限流等待 / INTERRUPTED / 非致命 FAILED / TIMED_OUT，不消耗 reworkCount）
+    if (plan.overnightEnabled) {
+      if (this.isOvernightDeadlineReached(plan)) {
+        this.notifyOvernightDeadlineOnce(plan);
+      } else {
+        for (const t of this.store.listTasks(plan.id)) {
+          if (t.state === 'RATE_LIMITED') {
+            const emp = t.employeeId ? this.config.snapshot.employees.get(t.employeeId) : undefined;
+            if (t.resumeAfterAt !== null) {
+              const targetMs = Date.parse(t.resumeAfterAt);
+              if (Number.isFinite(targetMs) && (!plan.overnightDeadlineAt || targetMs <= Date.parse(plan.overnightDeadlineAt))) {
+                if (emp && targetMs > this.now()) this.setAdapterCooldown(emp.adapter, targetMs);
+                this.armTaskResumeTimer(t.id, targetMs, 'rate_limit');
+              }
+            } else if (emp) {
+              this.onTaskRateLimitedLocked(t.id, emp.adapter, null);
+            }
+          } else if (t.state === 'INTERRUPTED' || t.state === 'TIMED_OUT' || t.state === 'FAILED') {
+            const errText = typeof (t.result as { error?: unknown } | null)?.error === 'string' ? ((t.result as { error: string }).error) : '';
+            const isVerifyExhausted =
+              t.state === 'FAILED' &&
+              t.ctx.reworkCount >= MAX_REWORK &&
+              (t.verify as { passed?: unknown } | null)?.passed === false;
+            const isModeRejected = errText.startsWith('[mode_rejected]');
+            if (!isBillingFatalTurnError(errText) && !isVerifyExhausted && !isModeRejected) {
+              await this.maybeScheduleCrashAutoResumeLocked(t.id, `Daemon 重启自动续跑（原状态 ${t.state}）`, true);
+            }
+          }
+        }
+      }
+    }
+
+    await this.enqueueReady(plan.id);
+    // 5. 全终态 / 全失败计划自动收口（≥1 COMPLETED 唤醒主管汇总进 READY_FOR_BOSS；0 COMPLETED 收口为 FAILED 释放防休眠）
+    await this.checkOvernightPlanClosureLocked(plan.id);
+  }
+
+  /** Daemon 重启后对账：按计划独立隔离恢复、身份校验清理旧进程组、无沙箱事后核对、过夜断点续跑与全终态收口 */
   recover(): Promise<void> {
     return this.lock(async () => {
-      for (const t of this.store.listTasks()) {
-        if (t.state === 'APPROVAL_PENDING') {
-          const a = this.store.pendingApprovalForTask(t.id);
-          if (a) this.store.decideApproval(a.id, 'expired');
-          await this.taskEventLocked(t.id, { type: 'APPROVAL_WAIT_EXPIRED' });
-        }
-        const s = this.task(t.id).state;
-        if (s === 'RUNNING' || s === 'VERIFYING') await this.taskEventLocked(t.id, { type: 'ORPHAN_DETECTED' });
-      }
       for (const plan of this.store.listPlans()) {
-        if (plan.state === 'PLANNING') this.wakeManager(plan.id, 'Daemon 重启，继续规划');
-        // 未升级的员工问题重新走升级链（计划暂停中时，唤醒会直接转给老板）
-        if (this.store.listTasks(plan.id).some((t) => t.state === 'NEEDS_INPUT' && t.ctx.reviewer === 'manager' && t.escalatedAt === null)) {
-          this.wakeManager(plan.id, 'Daemon 重启，继续处理员工的澄清问题');
+        try {
+          await this.recoverPlanLocked(plan.id);
+        } catch (err) {
+          console.error(`[xkeel] 恢复计划 ${plan.id} 失败（已隔离，不影响其他计划）：`, err);
+          this.store.appendEvent({
+            entityType: 'plan',
+            entityId: plan.id,
+            type: 'plan.recover_error',
+            payload: { error: err instanceof Error ? err.message : String(err) },
+          });
         }
-        if (plan.state !== 'EXECUTING') continue;
-        for (const t of this.store.listTasks(plan.id)) {
-          // Worktree 创建前崩溃的任务补建；已建好的直接复用
-          if (t.state === 'QUEUED' && !t.worktreePath) await this.prepareWorktree(t);
-          if (t.state === 'REVIEWING' && t.ctx.reviewer === 'manager') this.wakeManager(plan.id, 'Daemon 重启，继续验收');
-        }
-        await this.enqueueReady(plan.id);
       }
+      this.syncSleepGuard();
       this.pump();
     });
   }

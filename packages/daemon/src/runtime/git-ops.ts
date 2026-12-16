@@ -1,11 +1,15 @@
 /**
- * 集成分支与任务 Worktree 的 Git 操作（RFC §4.3、§6.1、§6.2-2）。
- * 全部经过 core 的 runGit（禁仓库钩子 + env 白名单）；永不修改、检出或覆写用户主工作区，永不 --force。
+ * 集成分支与任务 Worktree 的 Git 操作（RFC §4.3、§6.1、§6.2-2，M1 AC-4.4 & AC-8.1）。
+ * - 全部经过 runSafeGit（在 core.hooksPath=/dev/null 基础上叠加 core.fsmonitor=，防止恶意仓配置在 Daemon 侧执行）；
+ * - 永不修改、检出或覆写用户主工作区，永不 --force（除专用只读临时探活 Worktree 清理外）；
+ * - 每次 Daemon 写入集成分支 / 任务分支 / 目标分支后调用 store.recordDaemonGitWrite 登记合法写入，
+ *   防止并行任务推进 refs/heads/xkeel/* 触发无沙箱事后核对误冻结。
  */
-import { copyFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { GitError, disablePushForWorktree, isWorktreeClean, runGit } from '@xkeel/core';
+import { GitError, disablePushForWorktree, runGit, type GitResult, type RunGitOptions } from '@xkeel/core';
 
 export const planBranch = (planId: string): string => `xkeel/plan-${planId}`;
 export const taskBranch = (taskId: string): string => `xkeel/task-${taskId}`;
@@ -18,14 +22,56 @@ export const DAEMON_IDENTITY = {
   GIT_COMMITTER_EMAIL: 'daemon@xkeel.invalid',
 };
 
+export interface DaemonGitWriteRecorder {
+  recordDaemonGitWrite(entry: { projectId: string; refName: string; newOid: string; recordedAt?: string }): unknown;
+}
+
+export interface GitWriteContext {
+  readonly recorder?: DaemonGitWriteRecorder | undefined;
+  readonly projectId?: string | undefined;
+}
+
+/** 叠加 `-c core.fsmonitor=`（core 的 runGit 已自带 `-c core.hooksPath=/dev/null`）的安全 Git 调用 */
+export function runSafeGit(args: readonly string[], options: RunGitOptions): Promise<GitResult> {
+  return runGit(['-c', 'core.fsmonitor=', ...args], options);
+}
+
 async function revParse(cwd: string, ref: string): Promise<string> {
-  return (await runGit(['rev-parse', '--verify', `${ref}^{commit}`], { cwd })).stdout.trim();
+  return (await runSafeGit(['rev-parse', '--verify', `${ref}^{commit}`], { cwd })).stdout.trim();
+}
+
+async function currentFullRef(cwd: string): Promise<string | null> {
+  try {
+    const ref = (await runSafeGit(['rev-parse', '--symbolic-full-name', 'HEAD'], { cwd })).stdout.trim();
+    return ref && ref !== 'HEAD' ? ref : null;
+  } catch {
+    return null;
+  }
+}
+
+function recordRefWrite(writeCtx: GitWriteContext | undefined, refName: string, newOid: string): void {
+  if (!writeCtx?.recorder || !writeCtx.projectId || !refName || !newOid) return;
+  const fullRef = refName.startsWith('refs/') ? refName : `refs/heads/${refName}`;
+  writeCtx.recorder.recordDaemonGitWrite({ projectId: writeCtx.projectId, refName: fullRef, newOid });
+}
+
+async function isCleanSafe(worktreePath: string): Promise<boolean> {
+  const { stdout } = await runSafeGit(['status', '--porcelain'], { cwd: worktreePath });
+  return stdout.trim() === '';
 }
 
 /** 基于目标分支最新提交创建集成分支与专用集成 Worktree */
-export async function createIntegrationWorktree(repo: string, targetBranch: string, planId: string, worktreePath: string): Promise<void> {
+export async function createIntegrationWorktree(
+  repo: string,
+  targetBranch: string,
+  planId: string,
+  worktreePath: string,
+  writeCtx?: GitWriteContext,
+): Promise<void> {
   mkdirSync(path.dirname(worktreePath), { recursive: true });
-  await runGit(['worktree', 'add', '-q', '-b', planBranch(planId), worktreePath, targetBranch], { cwd: repo });
+  await runSafeGit(['worktree', 'add', '-q', '-b', planBranch(planId), worktreePath, targetBranch], { cwd: repo });
+  const oid = await revParse(worktreePath, 'HEAD');
+  recordRefWrite(writeCtx, planBranch(planId), oid);
   await disablePushForWorktree(worktreePath);
 }
 
@@ -36,9 +82,12 @@ export async function createTaskWorktree(
   taskId: string,
   worktreePath: string,
   copyFiles: readonly string[],
+  writeCtx?: GitWriteContext,
 ): Promise<{ copied: string[]; missing: string[] }> {
   mkdirSync(path.dirname(worktreePath), { recursive: true });
-  await runGit(['worktree', 'add', '-q', '-b', taskBranch(taskId), worktreePath, planBranch(planId)], { cwd: repo });
+  await runSafeGit(['worktree', 'add', '-q', '-b', taskBranch(taskId), worktreePath, planBranch(planId)], { cwd: repo });
+  const oid = await revParse(worktreePath, 'HEAD');
+  recordRefWrite(writeCtx, taskBranch(taskId), oid);
   await disablePushForWorktree(worktreePath);
   const copied: string[] = [];
   const missing: string[] = [];
@@ -49,7 +98,7 @@ export async function createTaskWorktree(
       continue;
     }
     // 复制项必须被 .gitignore 忽略，防止凭据被员工提交进分支
-    const ignored = await runGit(['check-ignore', '-q', rel], { cwd: worktreePath }).then(
+    const ignored = await runSafeGit(['check-ignore', '-q', rel], { cwd: worktreePath }).then(
       () => true,
       () => false,
     );
@@ -61,9 +110,80 @@ export async function createTaskWorktree(
   return { copied, missing };
 }
 
+/**
+ * 在独立临时分离头（detached HEAD）Worktree 中执行探活回调（供 readiness.ts 基线 verify_cmd 使用，AC-8.1）：
+ * - 绝不触碰用户主工作区；
+ * - 使用 `--detach` 不创建任何新分支、不修改 `.git/config` 或 `config.worktree`；
+ * - 无论回调成功或抛错，结束后自动移除临时 Worktree、删除临时目录并执行 `git worktree prune`。
+ */
+export async function withTempVerifyWorktree<T>(
+  repo: string,
+  ref: string,
+  fn: (worktreePath: string) => Promise<T>,
+  opts?: { readonly tempRoot?: string; readonly copyFiles?: readonly string[] },
+): Promise<T> {
+  const baseTmp = opts?.tempRoot ? (mkdirSync(opts.tempRoot, { recursive: true }), realpathSync(opts.tempRoot)) : realpathSync(tmpdir());
+  const probeRoot = mkdtempSync(path.join(baseTmp, 'xkeel-verify-probe-'));
+  const wtPath = path.join(probeRoot, 'wt');
+  let added = false;
+  try {
+    await runSafeGit(['worktree', 'add', '--detach', '-q', wtPath, ref], { cwd: repo });
+    added = true;
+    for (const rel of opts?.copyFiles ?? []) {
+      const src = path.join(repo, rel);
+      if (!existsSync(src)) continue;
+      const ignored = await runSafeGit(['check-ignore', '-q', rel], { cwd: wtPath }).then(
+        () => true,
+        () => false,
+      );
+      if (!ignored) continue;
+      mkdirSync(path.dirname(path.join(wtPath, rel)), { recursive: true });
+      copyFileSync(src, path.join(wtPath, rel));
+    }
+    return await fn(wtPath);
+  } finally {
+    if (added) {
+      await runSafeGit(['worktree', 'remove', '--force', wtPath], { cwd: repo }).catch(() => undefined);
+    }
+    rmSync(probeRoot, { recursive: true, force: true });
+    await runSafeGit(['worktree', 'prune'], { cwd: repo }).catch(() => undefined);
+  }
+}
+
+/** 采集任务 Worktree 当前已有改动摘要（供会话失效冷启动降级注入，AC-10.3） */
+export async function getWorktreeChangeSummary(
+  worktreePath: string,
+  baseRef?: string,
+): Promise<{ readonly gitStatus: string; readonly gitDiffStat: string }> {
+  let gitStatus = '';
+  let gitDiffStat = '';
+  try {
+    gitStatus = (await runSafeGit(['status', '--short'], { cwd: worktreePath })).stdout.trim();
+  } catch {
+    gitStatus = '';
+  }
+  const statParts: string[] = [];
+  if (baseRef) {
+    try {
+      const committed = (await runSafeGit(['diff', '--stat', `${baseRef}...HEAD`], { cwd: worktreePath })).stdout.trim();
+      if (committed) statParts.push(committed);
+    } catch {
+      // 基线不存在时忽略
+    }
+  }
+  try {
+    const unstaged = (await runSafeGit(['diff', '--stat'], { cwd: worktreePath })).stdout.trim();
+    if (unstaged) statParts.push(`（未提交改动）\n${unstaged}`);
+  } catch {
+    // 忽略
+  }
+  gitDiffStat = statParts.join('\n');
+  return { gitStatus, gitDiffStat };
+}
+
 /** 任务分支相对集成分支的变更统计（Daemon 客观采集，不依赖员工自述） */
 export async function diffStat(taskWorktree: string, planId: string): Promise<string> {
-  return (await runGit(['diff', '--stat', `${planBranch(planId)}...HEAD`], { cwd: taskWorktree })).stdout.trim();
+  return (await runSafeGit(['diff', '--stat', `${planBranch(planId)}...HEAD`], { cwd: taskWorktree })).stdout.trim();
 }
 
 /** 存入台账的文件数上限：超大改动只记前 N 个，界面另显示总数 */
@@ -92,42 +212,57 @@ export function parseNumstatZ(out: string): Array<{ path: string; added: number 
 }
 
 export async function diffFiles(taskWorktree: string, planId: string): Promise<Array<{ path: string; added: number | null; deleted: number | null }>> {
-  const out = (await runGit(['diff', '--numstat', '-z', '-M', `${planBranch(planId)}...HEAD`], { cwd: taskWorktree })).stdout;
+  const out = (await runSafeGit(['diff', '--numstat', '-z', '-M', `${planBranch(planId)}...HEAD`], { cwd: taskWorktree })).stdout;
   return parseNumstatZ(out).slice(0, DIFF_FILES_MAX);
 }
 
 /** 任务 Worktree 是否有未提交改动（员工交卷前应自行提交） */
 export async function hasUncommittedChanges(taskWorktree: string): Promise<boolean> {
-  return !(await isWorktreeClean(taskWorktree));
+  return !(await isCleanSafe(taskWorktree));
 }
 
 export type MergeOutcome = { ok: true; commit: string } | { ok: false; conflictFiles: string[] };
 
 /** 在集成 Worktree 中把任务分支合并进集成分支；冲突时 merge --abort 保留现场 */
-export async function mergeTaskIntoIntegration(integrationPath: string, taskId: string, title: string): Promise<MergeOutcome> {
+export async function mergeTaskIntoIntegration(
+  integrationPath: string,
+  taskId: string,
+  title: string,
+  writeCtx?: GitWriteContext,
+): Promise<MergeOutcome> {
   try {
-    await runGit(['merge', '--no-ff', '-m', `merge ${taskBranch(taskId)}: ${title}`, taskBranch(taskId)], {
+    await runSafeGit(['merge', '--no-ff', '-m', `merge ${taskBranch(taskId)}: ${title}`, taskBranch(taskId)], {
       cwd: integrationPath,
       extraEnv: DAEMON_IDENTITY,
     });
-    return { ok: true, commit: await revParse(integrationPath, 'HEAD') };
+    const commit = await revParse(integrationPath, 'HEAD');
+    const ref = await currentFullRef(integrationPath);
+    if (ref) recordRefWrite(writeCtx, ref, commit);
+    return { ok: true, commit };
   } catch (e) {
     if (!(e instanceof GitError)) throw e;
-    const unmerged = (await runGit(['diff', '--name-only', '--diff-filter=U'], { cwd: integrationPath })).stdout.trim();
-    await runGit(['merge', '--abort'], { cwd: integrationPath }).catch(() => undefined);
+    const unmerged = (await runSafeGit(['diff', '--name-only', '--diff-filter=U'], { cwd: integrationPath })).stdout.trim();
+    await runSafeGit(['merge', '--abort'], { cwd: integrationPath }).catch(() => undefined);
     if (!unmerged) throw e;
     return { ok: false, conflictFiles: unmerged.split('\n') };
   }
 }
 
 /** 把最新集成分支合并进任务 Worktree（冲突返工 / 基线过期时使用）；有冲突则保留冲突标记交给员工解决 */
-export async function syncTaskWithIntegration(taskWorktree: string, planId: string): Promise<{ conflicts: string[] }> {
+export async function syncTaskWithIntegration(
+  taskWorktree: string,
+  planId: string,
+  writeCtx?: GitWriteContext,
+): Promise<{ conflicts: string[] }> {
   try {
-    await runGit(['merge', '--no-edit', planBranch(planId)], { cwd: taskWorktree, extraEnv: DAEMON_IDENTITY });
+    await runSafeGit(['merge', '--no-edit', planBranch(planId)], { cwd: taskWorktree, extraEnv: DAEMON_IDENTITY });
+    const commit = await revParse(taskWorktree, 'HEAD');
+    const ref = await currentFullRef(taskWorktree);
+    if (ref) recordRefWrite(writeCtx, ref, commit);
     return { conflicts: [] };
   } catch (e) {
     if (!(e instanceof GitError)) throw e;
-    const unmerged = (await runGit(['diff', '--name-only', '--diff-filter=U'], { cwd: taskWorktree })).stdout.trim();
+    const unmerged = (await runSafeGit(['diff', '--name-only', '--diff-filter=U'], { cwd: taskWorktree })).stdout.trim();
     if (!unmerged) throw e;
     return { conflicts: unmerged.split('\n') };
   }
@@ -135,9 +270,9 @@ export async function syncTaskWithIntegration(taskWorktree: string, planId: stri
 
 /** 老板在 IDE 中手动解决冲突后：集成分支已包含任务分支，且没有未解决的冲突 */
 export async function integrationContainsTask(integrationPath: string, taskId: string): Promise<boolean> {
-  const unmerged = (await runGit(['ls-files', '-u'], { cwd: integrationPath })).stdout.trim();
+  const unmerged = (await runSafeGit(['ls-files', '-u'], { cwd: integrationPath })).stdout.trim();
   if (unmerged) return false;
-  return runGit(['merge-base', '--is-ancestor', taskBranch(taskId), 'HEAD'], { cwd: integrationPath }).then(
+  return runSafeGit(['merge-base', '--is-ancestor', taskBranch(taskId), 'HEAD'], { cwd: integrationPath }).then(
     () => true,
     () => false,
   );
@@ -155,7 +290,7 @@ function samePath(a: string, b: string): boolean {
 }
 
 async function branchCheckedOutSomewhere(repo: string, branch: string): Promise<string | null> {
-  const out = (await runGit(['worktree', 'list', '--porcelain'], { cwd: repo })).stdout;
+  const out = (await runSafeGit(['worktree', 'list', '--porcelain'], { cwd: repo })).stdout;
   let current: string | null = null;
   for (const line of out.split('\n')) {
     if (line.startsWith('worktree ')) current = line.slice(9);
@@ -177,11 +312,16 @@ export type FinalMergeOutcome =
  *   → 在工作区里 `merge --ff-only`（禁钩子）；有任何改动或已分叉一律拒绝，不做合并提交、不覆盖；
  * - 其余情况（目标分支正被检出 / 已分叉）→ 要求老板在自己的工作区手动合并。
  */
-export async function finalizeIntoTarget(repo: string, targetBranch: string, planId: string, opts: { managed?: boolean } = {}): Promise<FinalMergeOutcome> {
+export async function finalizeIntoTarget(
+  repo: string,
+  targetBranch: string,
+  planId: string,
+  opts: { managed?: boolean; writeCtx?: GitWriteContext } = {},
+): Promise<FinalMergeOutcome> {
   const plan = await revParse(repo, planBranch(planId));
   const target = await revParse(repo, targetBranch);
   const isAncestor = (a: string, b: string): Promise<boolean> =>
-    runGit(['merge-base', '--is-ancestor', a, b], { cwd: repo }).then(
+    runSafeGit(['merge-base', '--is-ancestor', a, b], { cwd: repo }).then(
       () => true,
       () => false,
     );
@@ -192,14 +332,15 @@ export async function finalizeIntoTarget(repo: string, targetBranch: string, pla
     if (!(await isAncestor(target, plan))) {
       return { status: 'manual_merge_required', reason: `托管工作区的 ${targetBranch} 已有新的提交，无法快进；请在 ${repo} 中手动合并 ${planBranch(planId)} 后再确认。` };
     }
-    if (!(await isWorktreeClean(repo))) {
+    if (!(await isCleanSafe(repo))) {
       return { status: 'manual_merge_required', reason: `托管工作区 ${repo} 有未提交的改动，XKeel 不会覆盖。请先提交或清理后再确认。` };
     }
     try {
-      await runGit(['merge', '--ff-only', '--no-edit', plan], { cwd: repo });
+      await runSafeGit(['merge', '--ff-only', '--no-edit', plan], { cwd: repo });
     } catch (e) {
       return { status: 'manual_merge_required', reason: `托管工作区快进失败：${e instanceof Error ? e.message : String(e)}` };
     }
+    recordRefWrite(opts.writeCtx, targetBranch, plan);
     return { status: 'fast_forwarded', commit: plan };
   }
   if (checkedOutAt) {
@@ -211,14 +352,15 @@ export async function finalizeIntoTarget(repo: string, targetBranch: string, pla
   if (!(await isAncestor(target, plan))) {
     return { status: 'manual_merge_required', reason: `目标分支 ${targetBranch} 已有新的提交，无法快进；请手动合并 ${planBranch(planId)} 后再确认。` };
   }
-  await runGit(['update-ref', `refs/heads/${targetBranch}`, plan, target], { cwd: repo });
+  await runSafeGit(['update-ref', `refs/heads/${targetBranch}`, plan, target], { cwd: repo });
+  recordRefWrite(opts.writeCtx, targetBranch, plan);
   return { status: 'fast_forwarded', commit: plan };
 }
 
 /** 清理干净的 Worktree（不加 --force：有未提交改动的工作区一律保留） */
 export async function removeWorktreeIfClean(repo: string, worktreePath: string): Promise<'removed' | 'kept_dirty' | 'missing'> {
   if (!existsSync(worktreePath)) return 'missing';
-  if (!(await isWorktreeClean(worktreePath))) return 'kept_dirty';
-  await runGit(['worktree', 'remove', worktreePath], { cwd: repo });
+  if (!(await isCleanSafe(worktreePath))) return 'kept_dirty';
+  await runSafeGit(['worktree', 'remove', worktreePath], { cwd: repo });
   return 'removed';
 }

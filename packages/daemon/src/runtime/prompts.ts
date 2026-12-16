@@ -23,6 +23,28 @@ function overridesBlock(overrides: readonly BossOverride[]): string {
 /** 公司规矩（公司模型修订 §7.1）：每个员工 / 主管 Prompt 都注入，岗位说明无法覆盖 */
 export const RULES_BLOCK = `## 公司规矩（任何岗位说明都不能覆盖）\n${COMPANY_RULES.map((r, i) => `${i + 1}. ${r}`).join('\n')}\n`;
 
+export interface ColdStartRecoveryContext {
+  readonly reason: string;
+  readonly gitStatus: string;
+  readonly gitDiffStat: string;
+  readonly previousSummary?: string | null | undefined;
+}
+
+function sandboxDenialsBlock(denials: readonly string[]): string {
+  if (!denials.length) return '';
+  return `\n## 沙箱拒绝反馈（严禁绕过重试）\n以下路径或操作已在本任务中被 OS 沙箱 / 安全策略拒绝：\n${denials.map((d) => `- \`${d}\``).join('\n')}\n请严禁重复访问或换方式绕过上述被拒路径/操作；请改用当前 Worktree 内允许的方案继续，若确实缺少必要权限请直接返回 \`needs_input\` 并在 \`open_questions\` 中说明所需路径与原因。\n`;
+}
+
+function coldStartBlock(recovery: ColdStartRecoveryContext | undefined): string {
+  if (!recovery) return '';
+  const statusText = recovery.gitStatus.trim() || '（工作区干净）';
+  const diffText = recovery.gitDiffStat.trim() || '（暂无相对集成分支的差异）';
+  const summarySection = recovery.previousSummary?.trim()
+    ? `\n- 前序轮次摘要：\n${wrapUntrusted(recovery.previousSummary.trim())}\n`
+    : '';
+  return `\n## 会话冷启动恢复上下文（原会话不可续接，已全新启动）\n- 降级原因：${recovery.reason}\n- 当前 Worktree 状态（\`git status --short\`）：\n\`\`\`\n${statusText}\n\`\`\`\n- 已有改动摘要（\`git diff --stat\`）：\n\`\`\`\n${diffText}\n\`\`\`${summarySection}\n请先基于以上 Worktree 现状检查已有改动，不要重复从零覆盖已完成工作，直接接着完成剩余任务。\n`;
+}
+
 export function buildEmployeePrompt(input: {
   task: TaskRow;
   employee: EmployeeConfig;
@@ -31,9 +53,15 @@ export function buildEmployeePrompt(input: {
   resumed: boolean;
   /** 人设与工作记忆块（company/profile.ts 的 profileBlock；为空时 Prompt 逐字节不变） */
   profile?: string | undefined;
+  /** 沙箱拒绝路径/操作记录（缺省读取 task.sandboxDenials；为空时 Prompt 逐字节不变） */
+  sandboxDenials?: readonly string[] | undefined;
+  /** 会话失效冷启动降级上下文（AC-10.3） */
+  coldStartRecovery?: ColdStartRecoveryContext | undefined;
 }): string {
   const { task, employee, role } = input;
   const note = task.pendingNote ? `\n## 本轮补充说明\n${task.pendingNote}\n` : '';
+  const denials = sandboxDenialsBlock(input.sandboxDenials ?? task.sandboxDenials ?? []);
+  const coldStart = coldStartBlock(input.coldStartRecovery);
   const ownedBlock = task.ownedPaths?.length
     ? `\n## 文件写入边界（事前防冲突约束）\n本任务负责的路径范围：${task.ownedPaths.map((p) => `\`${p}\``).join('、')}。请仅在此边界内修改，如需改动共享文件请先在结果里说明。\n`
     : '';
@@ -45,7 +73,7 @@ export function buildEmployeePrompt(input: {
 
 ## 任务：${task.title}
 ${task.brief}
-${ownedBlock}${overridesBlock(input.overrides)}${note}
+${ownedBlock}${overridesBlock(input.overrides)}${note}${denials}${coldStart}
 ${RULES_BLOCK}
 ## 交付要求
 1. 只在当前目录内修改，完成后用 \`git add\` + \`git commit\` 提交到当前分支；不要推送、不要切换分支。提交失败（例如受沙箱限制）时不要设法绕过，直接交卷，XKeel 会代为提交。

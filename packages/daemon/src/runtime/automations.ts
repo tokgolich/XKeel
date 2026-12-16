@@ -225,12 +225,14 @@ export class AutomationScheduler {
     const lastOk = this.store.listAutomationRuns(a.id, 200).find((r) => r.status === 'succeeded');
     const since = lastOk ? Date.parse(lastOk.scheduledFor) : null;
     try {
+      // 安全红线（AC-4.2 / Q1）：定时自动化仅走本地既有直派口径，绝不刷新项目无沙箱授权的 last_used_at（不调用 touchProjectTrustGrantUsed）
       const { plan, task } = await this.orchestrator.directDispatch({
         projectId: a.action.project,
         employeeId: a.action.employee,
         title: renderTemplate(a.action.title, t, since, tz).slice(0, 200),
         brief: renderTemplate(a.action.brief, t, since, tz),
         wallClockMs: a.limits.timeoutMinutes * 60_000,
+        inputTrust: 'trusted_local',
       });
       this.store.patchAutomationRun(run.id, { planId: plan.id, taskId: task.id });
       this.store.appendEvent({ entityType: 'system', entityId: `automation:${a.id}`, type: 'automation.started', payload: { runId: run.id, trigger, planId: plan.id, taskId: task.id } });
