@@ -1,7 +1,8 @@
 /**
- * 统一适配层契约 —— 对应 RFC v1.0 §7.1 / §7.2。
+ * 统一适配层契约 —— 对应 RFC v1.0 §7.1 / §7.2（含 M1 逐轮执行档位与独立缓存增量）。
  * 内核只依赖本契约，绝不耦合任何具体 Agent 工具。
  */
+import type { ExecutionMode } from '../risk/risk-policy.ts';
 
 export interface AdapterCapabilities {
   /** 结构化实时事件流 */
@@ -73,6 +74,12 @@ export interface TurnSpec {
   readonly effort?: string;
   /** 墙钟超时（毫秒），由 Daemon 统一执行 kill(-pgid) */
   readonly wallClockMs: number;
+  /** 本轮实际生效的执行档位；mode === 'manager' 时适配器必须忽略并锁死为只读 + OS 沙箱 */
+  readonly executionMode?: ExecutionMode;
+  /** 项目手动配置的额外沙箱白名单（仅启用 OS 沙箱时生效，已过受保护路径校验） */
+  readonly sandboxExtraPaths?: { readonly read?: readonly string[]; readonly write?: readonly string[] };
+  /** 按项目与信任档位隔离的独立缓存目录（绝对路径），由沙箱放行并经环境变量注入 */
+  readonly projectCacheDir?: string;
 }
 
 /**

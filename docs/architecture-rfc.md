@@ -2,7 +2,9 @@
 
 - **日期**：2026-12-01（2026-12-02 融合二审安全/状态机/集成分支修订与第二轮 Spike 实证；同日按三审补：安全保证边界与 OS 级沙箱 §6.4、FSM 缺口）
 - **状态**：`A 档定稿 v1.0 —— 老板已于 2026-12-02 签字确认（已吸收三轮 Claude 红队评审与本机 8 项实测摸底/Spike）；进入 v0.1 脚手架开发。后续变更须走 A 档增量修订`
-- **增量修订**：2026-12-02 老板确认《[公司模型与 v0.1 产品闭环设计](./20261202-公司模型与v0.1产品闭环设计.md)》（下称“公司模型修订”），涉及 §1.1、§3.3、§4.2、§7.3、§8.1、§8.2，各处已就地标注
+- **增量修订**：
+  - 2026-12-02 老板确认《[公司模型与 v0.1 产品闭环设计](./20261202-公司模型与v0.1产品闭环设计.md)》（下称“公司模型修订”），涉及 §1.1、§3.3、§4.2、§7.3、§8.1、§8.2，各处已就地标注；
+  - 2026-12-16 经 `ADR-0001` 与 M1 过夜续航设计确认增量修订（下称“M1 增量”）：定位校准为“睡前派活，醒来验收”的本机多 Agent 无人值守协作与编排控制平面，涉及 §4.2（`AUTO_RESUME`）、§5（v9 信任与续跑表列）、§6.3（风控漏判修复与三档执行模式）与 §6.4（H4 信号/Mach/Unix Socket 加固与隔离缓存原语），各处已就地标注。
 - **前置依据与评审链**：
   - 全景生态调研：[20261201-同类开源项目调研.md](./20261201-同类开源项目调研.md)
   - 双巨头（Paperclip / Orca）拆解：[20261201-头部标杆拆解-Paperclip与Orca.md](./20261201-头部标杆拆解-Paperclip与Orca.md)
@@ -228,10 +230,12 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 | `BLOCKED` | 老板决定跳过 | `CANCELLED` | 终态，下游依赖任务一并提示老板裁决 |
 | `RATE_LIMITED` | 老板一键重试或改派 | `QUEUED` | 改派时更新 `employee_snapshot`，并附 Daemon 客观采集的交接摘要（v0.1 人工改派） |
 | `TIMED_OUT` / `FAILED` / `INTERRUPTED` | 老板手动重试 | `QUEUED` | 优先 `resume` 原会话，失败则冷启并注入 `TaskResult` 摘要；计入重做上限 |
+| `RATE_LIMITED` / `INTERRUPTED` / `TIMED_OUT` / `FAILED` | 过夜自动续跑（`AUTO_RESUME`，M1 增量；非账单致命错且未超上限/截止时间） | `QUEUED` | **不消耗 `reworkCount`**；由 Daemon 分离限流等待与崩溃重试计数并优先 `resume` 原会话 |
+| `VERIFYING` | 过夜崩溃仅重验（`AUTO_RESUME`，M1 增量） | `VERIFYING` | Daemon 重启恢复时直接重跑沙箱 `verify_cmd`，不重跑员工、**不消耗 `reworkCount`** |
 | 任意非终态 | 老板手动取消 | `CANCELLED` | `kill(-pgid)`，终态 |
 
-**Task FSM 补充规则（三审）**：
-- **终态只有 `COMPLETED` / `CANCELLED`**。`FAILED` / `TIMED_OUT` / `INTERRUPTED` / `BLOCKED` / `RATE_LIMITED` / `MERGE_CONFLICT` 都是“待裁决态”：不会自动流转，必须由主管或老板给出出口。
+**Task FSM 补充规则（三审 + M1 增量）**：
+- **终态只有 `COMPLETED` / `CANCELLED`**。`FAILED` / `TIMED_OUT` / `INTERRUPTED` / `BLOCKED` / `RATE_LIMITED` / `MERGE_CONFLICT` 在普通模式下都是“待裁决态”：不会自动流转，必须由主管或老板给出出口；**M1 过夜续航模式例外**：仅允许 Daemon 在过夜截止时间与分离计数（限流等待计数 / 崩溃重试计数）护栏内，对 `RATE_LIMITED` / `INTERRUPTED` / `TIMED_OUT` / 非账单致命 `FAILED` 及 `VERIFYING` 触发 `AUTO_RESUME`（不消耗 `reworkCount`），超限或遇账单致命错后仍停在待裁决态转人工。回归用例：`samples/fsm-golden/task/auto-resume.json`。
 - **审核人**：主管统筹的 Plan 由主管验收；`reviewer=boss`（单兵直派）的 Plan 由老板在 Boss Inbox 中验收，不唤醒主管。
 - **升级链（公司模型修订，第 4 批已落地）**：规则 `task.running.needs_input` 的副作用按审核人区分（主管 → `WAKE_MANAGER`，老板 → `PUSH_QUESTION_CARD`）；新增规则 `task.needs_input.manager_answered`（守卫：`reviewer=manager`）。主管答不了时的升级由 Daemon 执行（§3.4 判定 21），不新增状态。回归用例：`samples/fsm-golden/task/needs-input-*.json`。
 - **计时规则**：墙钟超时只计 `RUNNING` 的实际执行时间；`APPROVAL_PENDING` 期间暂停墙钟，另计审批等待上限。审批等待上限必须小于适配器审批回调自身的超时，确保先由 Daemon 主动 deny。第 3 批落地时，Claude 改为 `PreToolUse` Hook 审批（§3.4 判定 11），Hook 超时设为“审批等待上限 + 120 秒”，实测挂起 75 秒仍正常放行；agy 的 ACP 回调和 Codex app-server 的审批请求都由 XKeel 自己答复，没有对端超时。
@@ -264,7 +268,7 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 | 存储层 | 路径 | 职责 | 一致性规则 |
 |---|---|---|---|
 | **静态公司资产（配置唯一真相）** | `<company-dir>/.xkeel/` | `company.yaml`、`projects/*.yaml`（含 `verify_cmd` 与 `worktree` 声明，**位于公司目录而非业务 Worktree 内，员工不可篡改**）、`CHARTER.md`、`employees/*.yaml`、`knowledge/*.md` | **SQLite 不缓存配置副本**；文件监听 + Zod 校验，热改校验失败时**保留旧配置并弹窗告警** |
-| **动态运行态** | `~/.xkeel/xkeel.db`（`node:sqlite` WAL） | `projects`、`runs`、`plans`、`tasks`（含 `employee_snapshot`）、`worktrees`、`approvals`、`events`（自增 `seq`）、`usage_stats` | **派单时将员工配置快照写入 `tasks.employee_snapshot`**，运行中任务不受热改 YAML 影响；员工归档/删除走软删除字符串引用，不做外键级联 |
+| **动态运行态** | `~/.xkeel/xkeel.db`（`node:sqlite` WAL） | `projects`、`runs`、`plans`、`tasks`（含 `employee_snapshot`）、`worktrees`、`approvals`、`events`（自增 `seq`）、`usage_stats`；M1 迁移 v9 新增 `project_trust_grants`（项目级无沙箱硬件指纹与租期，不入业务仓库）、`daemon_git_writes`（Daemon 合法 Git 写入登记）及 `plans`/`tasks` 过夜配置、计划级来源信任、异常冻结态、活动子进程组身份与分离自动续跑计数 | **派单时将员工配置快照写入 `tasks.employee_snapshot`**，运行中任务不受热改 YAML 影响；员工归档/删除走软删除字符串引用，不做外键级联；无沙箱授权仅落本机 SQLite，绝不写入业务仓 YAML |
 | **原始事件流日志** | `~/.xkeel/runs/<YYYYMMDD>/<turn-id>.jsonl`（第 7 批已落地） | 保留与 CLI 收发的原始帧与 stderr（写盘前脱敏 MCP 凭据） | 用于排错与回放，按保留天数（默认 14 天，`XKEEL_RAW_LOG_DAYS`）自动清理，`XKEEL_RAW_LOG=off` 关闭；SQLite `events` 表只存轻量化标准事件支持 `after_seq` 增量 SSE |
 
 ---
@@ -304,9 +308,15 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 
 | 判定档位 | 适用场景 / 匹配规则（默认规则，项目可在 `.xkeel/` 仅作收紧不可放宽） | 控制平面执行动作 |
 |---|---|---|
-| **`HARD_DENY`（硬拒，不弹窗直接拦截）** | ① 读写或列出 `~/.xkeel/`、`~/.ssh/`、`~/.aws/`、`~/.gnupg/`、本机钥匙串/凭据目录；①' 访问 Agent 工具自身的明文凭据（`~/.codex/`、`~/.claude.json`，规则 `deny.agent_credentials`，第 6 批 Spike S6；只在意图层拦，工具进程自己要读，不进 OS 沙箱禁读名单）；② 修改 Worktree 外任意路径的文件（`realpath` 规范化后逃逸 `worktree_root`）；③ 修改 `<company-dir>/.xkeel/` 或 `.git/config` / `.git/hooks/`；④ 执行 `git push` / `git push --force` / `git reset --hard` / 清理宿主根目录命令 | 直接返回 `deny` / `reject_once` 并记安全审计日志，不打扰老板 |
-| **`ASK_BOSS`（同步挂起，直达 Boss Inbox）** | ① 触发外部网络写操作（`curl -X POST/PUT/DELETE`、`gh pr/issue create`、发包/发消息）；② 读取 Worktree 内未列入审计白名单的 `.env*` / `*.pem` / `*.key` 文件；③ 批量删除 Worktree 内已追踪文件（如 `rm -rf` 命中源码目录）或安装/升级系统级全局依赖；④ 员工尝试访问 Worktree 外且不在 `HARD_DENY` 列表的只读路径 | 任务转 `APPROVAL_PENDING`，同步挂起工具调用直至老板在浏览器 Cookie 会话中点击 Allow / Deny |
+| **`HARD_DENY`（硬拒，不弹窗直接拦截，任意执行档位不可跳过）** | ① 读写或列出 `~/.xkeel/`、`~/.ssh/`、`~/.aws/`、`~/.gnupg/`、本机钥匙串/凭据目录，以及 M1 补全的 `~/.config/gh`、`~/.netrc`、`~/.git-credentials`、`~/.npmrc`、`~/.docker/config.json`、`~/.kube`、`~/.config/gcloud`、`~/.claude/.credentials.json`（均同步纳入 §6.4 OS 沙箱默认禁读清单）；①' 访问 Agent 工具自身的明文凭据（`~/.codex/`、`~/.claude.json`，规则 `deny.agent_credentials`，第 6 批 Spike S6；只在意图层拦，工具进程自己要读，不进 OS 沙箱禁读名单）；② 修改 Worktree 外任意路径的文件（`realpath` 规范化后逃逸 `worktree_root`）；③ 修改 `<company-dir>/.xkeel/` 或 `.git/config` / `.git/hooks/`；④ 经词法/多段拆解（含单 `&` 与 `bash -c`）、包装命令剥离（环境变量赋值、`command`/`env`/`nohup`/`time`/`xargs`、绝对路径）与 `git` 全局参数解析后命中的危险命令：`git push`、`git send-pack`、`git -c alias.*` 注入、`git remote set-url/add/remove/rename`、`git reset --hard`、`git update-ref`、`git branch -f`、`git symbolic-ref`、`git config` 写操作（仅纯读 `--get`/`--list` 豁免，防参数位置误判）及清理宿主根目录/主目录命令 | 直接返回 `deny` / `reject_once` 并记安全审计日志，不打扰老板（即使 `unsandboxed` 档也绝不跳过） |
+| **`ASK_BOSS`（同步挂起，直达 Boss Inbox）** | ① 触发外部网络写操作（`curl -X POST/PUT/DELETE`、`gh pr/issue create`、发包/发消息）；② 读取 Worktree 内未列入审计白名单的 `.env*` / `*.pem` / `*.key` 文件；③ 批量删除 Worktree 内已追踪文件（如 `rm -rf` 命中源码目录）或安装/升级系统级全局依赖；④ 员工尝试访问 Worktree 外且不在 `HARD_DENY` 列表的只读路径 | 任务转 `APPROVAL_PENDING`，同步挂起工具调用直至老板在浏览器 Cookie 会话中点击 Allow / Deny（见下文三档执行模式降噪规则） |
 | **`ALLOW`（沙箱内自动放行，防审批疲劳）** | ① Worktree 内的常规代码读写（`Read` / `Edit` / `Write` / `Glob` / `Grep`）；② Worktree 内的本地构建、测试、只读 `git status/diff/log` 与 `git add/commit`（限任务分支）；注：`npm install` 等联网动作本身是潜在外泄通道，由 §6.4 联网策略兜底 | 静默放行，记录标准化 `tool_call` 事件流 |
+
+**三档执行模式（2026-12-16 M1 增量，`ExecutionMode`）**：
+- **`guarded`（受控沙箱，默认）**：完整启用 OS 沙箱 + 全量 `HARD_DENY` / `ASK_BOSS` 拦截，高危与越界动作须经控制台人工确认。
+- **`auto_in_sandbox`（沙箱免打扰，仅在 OS 沙箱可用时允许）**：引擎先收集全部命中规则 `matches[]`（含项目附加规则，杜绝同级规则遮蔽）；仅当无 `HARD_DENY`、无项目附加 `ASK_BOSS`，且全部 `ASK_BOSS` 命中均属于以下两类之一时自动放行：① 单段纯 `rm` 命令（禁止 `cd`/控制符/变量/通配符/花括号/`~`/heredoc，且对每一级路径执行 `lstat` 拒绝符号链接并验证严格位于当前 Worktree 内且非 `.git` 或根目录自身）；② 路径显式命中项目正向白名单 `allowedOutsideReadDirs` 的外部只读。其余 `ask.network_write` / `ask.sensitive_file` / `ask.system_install` / `ask.unknown_tool` 一律维持 `ASK_BOSS`。
+- **`unsandboxed`（无沙箱模式，仅高信任项目在控制台授权）**：去掉外层 OS 沙箱，但**保留意图层审批桥且 `HARD_DENY` 绝不跳过**；常规 `ASK_BOSS` 自动放行并保留原 `matches[]` 供审计。须配套 Daemon 侧 4 项护栏（硬件指纹与脱敏 remote 绑定、30 天/14 天控制台租期与发版 tag/部署配置检测、计划级按输入来源单调取严、主仓关键配置/hooks/`packed-refs`/受保护分支事后核对与异常冻结）。主管与只读咨询轮次恒定锁死只读 + OS 沙箱，不受此档影响。
+- **诚实边界补充**：在未接入出网域名白名单代理前，`guarded` 与 `auto_in_sandbox` 均不防具备 Bash 混淆能力的恶意 Prompt 经合法出网渠道（如 `curl` GET URL 参数）外泄 `AGENT_CREDENTIAL_PATHS`。
 
 ### 6.4 OS 级沙箱与绕过类回归（三审新增）
 
@@ -332,6 +342,11 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
   - **已落地**：`runSandboxedShell`（`sandbox-exec -p` + 独立进程组超时 `kill(-pgid)` + 每次运行专属 `TMPDIR` + 输出截断）、`runVerifyCmd`（网络 `localhost`）、`runWorktreeSetup`（网络 `all` + 包管理器缓存可写）、`probeSandbox`（用哨兵文件实测生效后，才允许上报 `capabilities.sandbox=true`）。上面 ①~③ 号用例已经转为真实断言：先用无沙箱对照组证明同一命令确实能读到哨兵，再断言沙箱内读取失败且标记不泄露；④ 号由 `safe-git` 测试覆盖。
   - **网络规则实测坑**：`(allow network* (local ip "localhost:*"))` 会连带放行对外网的出站连接（测试抓到）。正确写法是 `deny network*` 之后，按方向分别放行：`network-outbound (remote ip "localhost:*")`、`network-bind` / `network-inbound (local ip "localhost:*")`。
   - **员工 / 主管 Agent 进程整体包裹**：已落地（第 3 批 Claude / agy，第 6 批 Codex），默认开启，实测见摸底报告 §6.5 / §6.6，边界测试见 `packages/daemon/test/agent-sandbox.test.ts`。
+  - **H4 进程信号、系统服务与 Unix Socket 加固及隔离缓存原语（2026-12-16 M1 实测落地）**：
+    - `defaultDeniedReadDirs` 同步覆盖 §6.3 新增的 8 类本机凭据路径（`.config/gh`、`.netrc`、`.git-credentials`、`.npmrc`、`.docker/config.json`、`.kube`、`.config/gcloud`、`.claude/.credentials.json`）；
+    - 默认开启 `hardenProcessAndMach=true`：追加 `(deny signal)` + `(allow signal (target self))` + `(allow signal (target children))`（阻断沙箱内 `kill -USR1` 触发外部 Node 开启 `127.0.0.1:9229` 调试口，配合所有 Daemon 启动入口启用 `--disable-sigusr1`；不影响外部 `kill(-pgid)` 回收进程组）；禁止 `LaunchServices` / `launchd.domain.user` / `AppleEvents` Mach 服务查找，并禁止 `process-exec` 执行 `/bin/launchctl`、`/usr/bin/open`、`/usr/bin/osascript`（拷贝二进制执行同样被 Mach 规则阻断）；
+    - `network=all` 时默认全拒所有 `remote unix-socket` 出站连接（阻断 `docker.sock`、`$SSH_AUTH_SOCK`、GPG/1Password agent、`<dataDir>/cli.sock` 及 `/tmp` 回落 socket），仅放行最小系统白名单（默认 `/private/var/run/mDNSResponder`，可通过 `allowedUnixSocketPaths` 追加）；
+    - 新增受控 `isolatedReadWriteDirs` 字段：在 `deniedRead`/`deniedWrite` 之后放行运行态目录之下的专属隔离目录（用于按项目与信任档位隔离的工具链缓存，防止沙箱内缓存投毒影响沙箱外环境），并强制拒绝传入运行态根目录自身、任何受保护凭据目录及其子路径或包含 `deniedWritePaths` 的目录。
   - **未落地**：非 macOS 平台直接抛 `SandboxUnavailableError`，绝不静默降级成无沙箱执行（Linux 方案后续另议）。
 - **残余风险（记录在案）**：① Agent 工具的明文凭据（如 `~/.codex/config.toml` 中的上游渠道 token）工具进程必须能读，OS 沙箱作用于整个进程树，拦不住其子命令；意图层 `deny.agent_credentials` 只能挡住直接写出路径的读取，混淆路径的命令拦不住（2026-12-02 老板确认按此处理）。② 主管 MCP Session Token 在主管轮次期间以配置文件或参数形式存在。同用户员工如果绕过拦截读到它，理论上可以对自己的任务调用 `task_review_decision(approve)`；由于合并进主分支前还有老板审阅总 Diff 这一关，影响可控。
 

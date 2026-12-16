@@ -6,7 +6,7 @@
  * 非 macOS 环境整组以显式原因 skip（已知风险），严禁假装通过。
  */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -202,9 +202,100 @@ describe('Seatbelt 配置文件生成', () => {
     assert.throws(() => buildSeatbeltProfile({ worktree: '/tmp/a\nb', homeDir: '/Users/x', network: 'all' }, '/tmp/run'), /控制字符/);
   });
 
-  it('network=all 不追加网络规则', () => {
+  it('network=all 不追加 TCP/IP 禁网，但默认全拒非白名单 Unix Socket', () => {
     const profile = buildSeatbeltProfile({ worktree: '/tmp/w', homeDir: '/Users/x', network: 'all' }, '/tmp/run');
+    assert.doesNotMatch(profile, /\(deny network\*\)/);
+    assert.match(profile, /\(deny network-outbound \(remote unix-socket\)\)/);
+    assert.match(profile, /mDNSResponder/);
+    assert.match(profile, /\(deny signal\)/);
+  });
+
+  it('hardenProcessAndMach=false 时可关闭信号与 Unix Socket 加固', () => {
+    const profile = buildSeatbeltProfile({ worktree: '/tmp/w', homeDir: '/Users/x', network: 'all', hardenProcessAndMach: false }, '/tmp/run');
     assert.doesNotMatch(profile, /network/);
+    assert.doesNotMatch(profile, /\(deny signal\)/);
+  });
+});
+
+describe('H4 沙箱加固与绕过对照（AC-1 / AC-2，2026-12-16 实测）', { skip: SKIP }, () => {
+  it('新增敏感凭据文件（.netrc / .config/gh/hosts.yml）在 OS 沙箱内同样禁读', async () => {
+    mkdirSync(path.join(home, '.config', 'gh'), { recursive: true });
+    writeFileSync(path.join(home, '.netrc'), MARKER);
+    writeFileSync(path.join(home, '.config', 'gh', 'hosts.yml'), MARKER);
+    const r = await runSandboxedShell(`cat "$HOME/.netrc" "$HOME/.config/gh/hosts.yml"`, {
+      policy: { worktree: wt, homeDir: home, network: 'none' },
+      env: { PATH: PATH_ENV, HOME: home },
+      timeoutMs: 10_000,
+    });
+    assert.notEqual(r.exitCode, 0);
+    assert.ok(!r.stdout.includes(MARKER) && !r.stderr.includes(MARKER));
+  });
+
+  it('沙箱内禁止向外部进程发 SIGUSR1（防开启 Node 9229 调试口），允许向直接子进程发信号', async () => {
+    const target = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let targetErr = '';
+    target.stderr.on('data', (d: Buffer) => (targetErr += d.toString()));
+    await new Promise((res) => setTimeout(res, 250));
+    try {
+      const rExt = await runSandboxedShell(`kill -USR1 ${target.pid}`, {
+        policy: { worktree: wt, homeDir: home, network: 'all' },
+        env: { PATH: PATH_ENV, HOME: home },
+        timeoutMs: 10_000,
+      });
+      await new Promise((res) => setTimeout(res, 200));
+      assert.notEqual(rExt.exitCode, 0);
+      assert.match(rExt.stderr, /Operation not permitted/);
+      assert.equal(targetErr.includes('Debugger listening'), false, '外部 Node 不得被沙箱内 SIGUSR1 开启调试口');
+
+      const rChild = await runSandboxedShell(`sleep 10 & p=$!; kill -TERM $p; rc=$?; wait $p 2>/dev/null; echo child_rc=$rc`, {
+        policy: { worktree: wt, homeDir: home, network: 'all' },
+        env: { PATH: PATH_ENV, HOME: home },
+        timeoutMs: 10_000,
+      });
+      assert.match(rChild.stdout, /child_rc=0/);
+    } finally {
+      target.kill('SIGKILL');
+    }
+  });
+
+  it('沙箱内禁止执行 launchctl / 拷贝后的 launchctl / open / osascript', async () => {
+    const r = await runSandboxedShell(
+      `(/bin/launchctl print gui/$(id -u) 2>&1 || true); echo "---"; (cp /bin/launchctl "$TMPDIR/lc" && "$TMPDIR/lc" print gui/$(id -u) 2>&1 || true); echo "---"; (/usr/bin/open -a NonExistentXKeelProbe 2>&1 || true); echo "---"; (/usr/bin/osascript -e '1+1' 2>&1 || true)`,
+      {
+        policy: { worktree: wt, homeDir: home, network: 'all' },
+        env: { PATH: PATH_ENV, HOME: home },
+        timeoutMs: 10_000,
+      },
+    );
+    assert.ok(!r.stdout.includes('type = login'), `launchd domain 信息不得泄露：${r.stdout}`);
+    assert.match(r.stdout, /Operation not permitted/);
+  });
+
+  it('network=all 默认全拒非白名单 Unix Socket（含模拟 docker.sock、SSH agent 与 /tmp 回落 socket）', async () => {
+    const sockDir = mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-sock-'));
+    const dockerSock = path.join(sockDir, 'docker.sock');
+    let serverHit = false;
+    const srv = createServer((s) => {
+      serverHit = true;
+      s.end('ROOT_SECRET');
+    });
+    await new Promise<void>((resolve) => srv.listen(dockerSock, resolve));
+    try {
+      const r = await runSandboxedShell(
+        `node -e 'const c=require("net").connect(process.argv.at(-1));c.on("data",d=>{console.log(String(d));process.exit(0)}).on("error",e=>{console.error(e.code);process.exit(1)})' ${JSON.stringify(dockerSock)}`,
+        {
+          policy: { worktree: wt, homeDir: home, network: 'all' },
+          env: { PATH: PATH_ENV, HOME: home },
+          timeoutMs: 10_000,
+        },
+      );
+      assert.notEqual(r.exitCode, 0);
+      assert.match(r.stderr, /EPERM/);
+      assert.equal(serverHit, false);
+    } finally {
+      srv.close();
+      rmSync(sockDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -259,5 +350,40 @@ describe('Worktree 位于默认运行态目录 ~/.xkeel/worktrees/ 下（2026-12
     const lastDenyWrite = lines.findLastIndex((l) => l.startsWith('(deny file-write*'));
     assert.ok(lines[lastDenyWrite]?.includes('.tool/settings.json'));
     assert.ok(lastDenyWrite > lines.findIndex((l) => l.includes('.tool"')), '禁写声明在放行之后');
+  });
+
+  it('isolatedReadWriteDirs 仅放行运行态下的专属隔离缓存子目录，同级其他缓存与凭据仍禁读写', async () => {
+    const sbxCache = path.join(home, '.xkeel', 'project-caches', 'p1', 'sandboxed');
+    const unsbxCache = path.join(home, '.xkeel', 'project-caches', 'p1', 'unsandboxed');
+    mkdirSync(sbxCache, { recursive: true });
+    mkdirSync(unsbxCache, { recursive: true });
+    writeFileSync(path.join(unsbxCache, 'secret.txt'), MARKER);
+
+    // 校验防误用：不得传入 ~/.xkeel 根目录或凭据目录子路径
+    assert.throws(() => buildSeatbeltProfile({ worktree: wt, homeDir: home, network: 'none', isolatedReadWriteDirs: [path.join(home, '.xkeel')] }, path.join(root, 'tmp')));
+    assert.throws(() => buildSeatbeltProfile({ worktree: wt, homeDir: home, network: 'none', isolatedReadWriteDirs: [path.join(home, '.ssh', 'sub')] }, path.join(root, 'tmp')));
+
+    // 锁定 SBPL 规则顺序：isolatedReadWriteDirs 放行位于 deniedRead/deniedWrite 之后
+    const profile = buildSeatbeltProfile({ worktree: wt, homeDir: home, network: 'none', isolatedReadWriteDirs: [sbxCache] }, path.join(root, 'tmp'));
+    const lines = profile.split('\n');
+    const denyReadIdx = lines.findIndex((l) => l.startsWith('(deny file-read*'));
+    const denyWriteIdx = lines.findLastIndex((l) => l.startsWith('(deny file-write*'));
+    const allowCacheReadIdx = lines.findLastIndex((l) => l.startsWith('(allow file-read*') && l.includes('sandboxed'));
+    const allowCacheWriteIdx = lines.findLastIndex((l) => l.startsWith('(allow file-write*') && l.includes('sandboxed'));
+    assert.ok(allowCacheReadIdx > denyReadIdx);
+    assert.ok(allowCacheWriteIdx > denyWriteIdx);
+
+    const r = await runSandboxedShell(
+      `echo ok > ${JSON.stringify(path.join(sbxCache, 'pkg.tgz'))} && cat ${JSON.stringify(path.join(sbxCache, 'pkg.tgz'))} && (cat ${JSON.stringify(path.join(unsbxCache, 'secret.txt'))}; echo bad > ${JSON.stringify(path.join(unsbxCache, 'poison'))}; cat ${JSON.stringify(path.join(home, '.xkeel', 'sentinel'))}; true)`,
+      {
+        policy: { worktree: wt, homeDir: home, network: 'none', isolatedReadWriteDirs: [sbxCache] },
+        env: { PATH: PATH_ENV, HOME: home },
+        timeoutMs: 10_000,
+      },
+    );
+    assert.equal(r.exitCode, 0, r.stderr);
+    assert.match(r.stdout, /^ok/m);
+    assert.equal(r.stdout.includes(MARKER), false, '同级 unsandboxed 缓存与运行态凭据不可读');
+    assert.equal(existsSync(path.join(unsbxCache, 'poison')), false, '同级 unsandboxed 缓存不可写');
   });
 });

@@ -1,0 +1,106 @@
+{
+  "name": "过夜模式 AUTO_RESUME：限流、崩溃、失败、超时与 VERIFYING 中断均自动续跑且不消耗重做次数",
+  "initial": {
+    "state": "RUNNING",
+    "ctx": {
+      "reviewer": "manager",
+      "reworkCount": 0
+    }
+  },
+  "steps": [
+    {
+      "event": { "type": "RATE_LIMIT_HIT" },
+      "state": "RATE_LIMITED",
+      "rule": "task.running.rate_limited",
+      "ctx": { "reworkCount": 0 }
+    },
+    {
+      "event": { "type": "AUTO_RESUME" },
+      "state": "QUEUED",
+      "rule": "task.rate_limited.auto_resume",
+      "effects": ["RESUME_TURN"],
+      "ctx": { "reworkCount": 0 }
+    },
+    {
+      "event": { "type": "SLOT_ACQUIRED" },
+      "state": "RUNNING"
+    },
+    {
+      "event": { "type": "ORPHAN_DETECTED" },
+      "state": "INTERRUPTED",
+      "rule": "task.orphan_detected"
+    },
+    {
+      "event": { "type": "AUTO_RESUME" },
+      "state": "QUEUED",
+      "rule": "task.interrupted.auto_resume",
+      "effects": ["RESUME_TURN"],
+      "ctx": { "reworkCount": 0 }
+    },
+    {
+      "event": { "type": "SLOT_ACQUIRED" },
+      "state": "RUNNING"
+    },
+    {
+      "event": { "type": "WALL_CLOCK_TIMEOUT" },
+      "state": "TIMED_OUT",
+      "rule": "task.running.timeout"
+    },
+    {
+      "event": { "type": "AUTO_RESUME" },
+      "state": "QUEUED",
+      "rule": "task.timed_out.auto_resume",
+      "effects": ["RESUME_TURN"],
+      "ctx": { "reworkCount": 0 }
+    },
+    {
+      "event": { "type": "SLOT_ACQUIRED" },
+      "state": "RUNNING"
+    },
+    {
+      "event": { "type": "PROCESS_FAILED" },
+      "state": "FAILED",
+      "rule": "task.running.process_failed"
+    },
+    {
+      "event": { "type": "AUTO_RESUME" },
+      "state": "QUEUED",
+      "rule": "task.failed.auto_resume",
+      "effects": ["RESUME_TURN"],
+      "ctx": { "reworkCount": 0 }
+    },
+    {
+      "event": { "type": "SLOT_ACQUIRED" },
+      "state": "RUNNING"
+    },
+    {
+      "event": { "type": "RESULT_COMPLETED" },
+      "state": "VERIFYING",
+      "rule": "task.running.completed"
+    },
+    {
+      "event": { "type": "AUTO_RESUME" },
+      "state": "VERIFYING",
+      "rule": "task.verifying.auto_resume",
+      "effects": ["RUN_VERIFY_IN_SANDBOX"],
+      "ctx": { "reworkCount": 0 }
+    },
+    {
+      "event": { "type": "VERIFY_PASSED" },
+      "state": "REVIEWING",
+      "rule": "task.verifying.passed"
+    },
+    {
+      "event": { "type": "AUTO_RESUME" },
+      "error": true
+    },
+    {
+      "event": { "type": "REVIEW_APPROVED_MERGED" },
+      "state": "COMPLETED"
+    },
+    {
+      "event": { "type": "AUTO_RESUME" },
+      "error": true
+    }
+  ]
+}

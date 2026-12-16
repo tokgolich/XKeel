@@ -16,6 +16,9 @@ import { PROTECTED_HOME_DIRS } from '../risk/risk-policy.ts';
 
 export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 
+/** macOS 沙箱在 network=all 时默认仅放行的系统必需 Unix Socket（供系统 DNS 解析），其余一律拦截 */
+export const DEFAULT_ALLOWED_UNIX_SOCKETS: readonly string[] = ['/private/var/run/mDNSResponder'];
+
 export type NetworkPolicy = 'none' | 'localhost' | 'all';
 
 export interface SandboxPolicy {
@@ -49,6 +52,16 @@ export interface SandboxPolicy {
   readonly allowPty?: boolean;
   /** 额外按正则放行写入的路径（SBPL regex，须匹配真实路径）；用于名字带不可预知后缀的目录 */
   readonly extraWritableRegexes?: readonly string[];
+  /**
+   * 位于运行态禁读/禁写目录（如 ~/.xkeel 或自定义 dataDir）之下的专属隔离可读写子目录
+   * （例如每项目按信任档位隔离的 `<dataDir>/project-caches/<projectId>/<sandboxed|unsandboxed>`）。
+   * 规则在 deniedRead/deniedWrite 之后显式放行；严格禁止传入根目录自身、凭据目录及其子路径或包含 deniedWritePaths 的目录。
+   */
+  readonly isolatedReadWriteDirs?: readonly string[];
+  /** 允许沙箱内连接的 Unix Domain Socket 精确白名单（仅 network='all' 且启用加固时追加；默认只含 mDNSResponder） */
+  readonly allowedUnixSocketPaths?: readonly string[];
+  /** 是否启用进程信号、Mach 系统服务与 Unix Socket 加固（默认 true；对应 2026-12-16 H4 实测修复） */
+  readonly hardenProcessAndMach?: boolean;
 }
 
 export class SandboxUnavailableError extends Error {
@@ -79,6 +92,11 @@ export function defaultDeniedReadDirs(homeDir: string): string[] {
   return PROTECTED_HOME_DIRS.map((d) => path.join(homeDir, d));
 }
 
+function isSameOrInside(child: string, parent: string): boolean {
+  const rel = path.relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
 /**
  * 生成 Seatbelt 配置文件。规则按“后者优先”求值：先全局放行，再收紧读、写与网络。
  * `runTmpDir` 为本次运行专属临时目录（由调用方创建，同时注入 TMPDIR）。
@@ -92,6 +110,8 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, runTmpDir: string): 
     ...(policy.extraDeniedReadDirs ?? []),
     ...(policy.exemptDefaultDeniedReadDirs ?? []),
     ...(policy.deniedWritePaths ?? []),
+    ...(policy.isolatedReadWriteDirs ?? []),
+    ...(policy.allowedUnixSocketPaths ?? []),
   ];
   for (const p of all) {
     if (!path.isAbsolute(p)) throw new Error(`沙箱规则只接受绝对路径：${p}`);
@@ -100,6 +120,16 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, runTmpDir: string): 
   const deniedRead = [...defaultDeniedReadDirs(policy.homeDir).map(real).filter((d) => !exempt.has(d)), ...(policy.extraDeniedReadDirs ?? []).map(real)];
   const writable = [...(policy.worktreeWritable === false ? [] : [policy.worktree]), runTmpDir, ...(policy.extraWritableDirs ?? [])].map(real);
   const deniedWrite = [...deniedRead, ...(policy.deniedWritePaths ?? []).map(real)];
+  const isolatedRW = (policy.isolatedReadWriteDirs ?? []).map(real);
+  const credDenied = PROTECTED_HOME_DIRS.filter((d) => d !== '.xkeel').map((d) => real(path.join(policy.homeDir, d)));
+  for (const iso of isolatedRW) {
+    if (credDenied.some((c) => isSameOrInside(iso, c) || isSameOrInside(c, iso))) {
+      throw new Error(`isolatedReadWriteDirs 不得涉及受保护凭据目录：${iso}`);
+    }
+    if (deniedWrite.some((d) => isSameOrInside(d, iso))) {
+      throw new Error(`isolatedReadWriteDirs 不得包含禁读/禁写根目录或禁写路径：${iso}`);
+    }
+  }
 
   const lines = [
     '(version 1)',
@@ -116,6 +146,12 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, runTmpDir: string): 
     // 本任务 Worktree 优先：默认运行态目录 ~/.xkeel/worktrees/ 本身在禁读清单里，这里单独放行本 Worktree
     `(allow file-read* (subpath ${sbplString(real(policy.worktree))}))`,
     ...(policy.worktreeWritable === false ? [] : [`(allow file-write* (subpath ${sbplString(real(policy.worktree))}))`]),
+    ...(isolatedRW.length
+      ? [
+          `(allow file-read* ${isolatedRW.map((d) => `(subpath ${sbplString(d)})`).join(' ')})`,
+          `(allow file-write* ${isolatedRW.map((d) => `(subpath ${sbplString(d)})`).join(' ')})`,
+        ]
+      : []),
     ...(policy.allowPty ? ['(allow file-write* (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))'] : []),
     ...(policy.extraWritableRegexes?.length ? [`(allow file-write* ${policy.extraWritableRegexes.map((r) => `(regex #"${r.replaceAll('"', '\\"')}")`).join(' ')})`] : []),
   ];
@@ -130,6 +166,27 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, runTmpDir: string): 
       '(allow network-bind (local ip "localhost:*"))',
       '(allow network-inbound (local ip "localhost:*"))',
     );
+  }
+
+  if (policy.hardenProcessAndMach !== false) {
+    // 2026-12-16 H4 实测加固：
+    // 1. 禁跨进程信号仅放行 self 与直接 children（防沙箱内 kill -USR1 唤醒外部 Node 9229 调试口）；
+    // 2. 禁 LaunchServices / launchd user domain / AppleEvents Mach 查找并禁 exec launchctl/open/osascript（防拷贝二进制与系统服务逃逸）；
+    lines.push(
+      '(deny signal)',
+      '(allow signal (target self))',
+      '(allow signal (target children))',
+      '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.lsd.modifydb") (global-name "com.apple.xpc.launchd.domain.user") (global-name "com.apple.coreservices.appleevents") (global-name-prefix "com.apple.coreservices.launchservices"))',
+      '(deny process-exec (literal "/bin/launchctl") (literal "/usr/bin/open") (literal "/usr/bin/osascript"))',
+    );
+    // 3. network=all 时默认全拒任意 Unix Socket 出站连接（阻断 docker.sock、$SSH_AUTH_SOCK、GPG/1Password agent、全部 cli.sock），仅放行最小白名单
+    if (policy.network === 'all') {
+      const allowedSocks = [...new Set([...DEFAULT_ALLOWED_UNIX_SOCKETS, ...(policy.allowedUnixSocketPaths ?? [])])].map(real);
+      lines.push('(deny network-outbound (remote unix-socket))');
+      if (allowedSocks.length) {
+        lines.push(`(allow network-outbound (remote unix-socket ${allowedSocks.map((s) => `(literal ${sbplString(s)})`).join(' ')}))`);
+      }
+    }
   }
   return lines.join('\n');
 }

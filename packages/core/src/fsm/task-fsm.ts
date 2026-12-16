@@ -25,7 +25,7 @@ export const TASK_STATES = [
 ] as const;
 export type TaskState = (typeof TASK_STATES)[number];
 
-/** 终态只有 COMPLETED / CANCELLED；其余失败类状态为“待裁决态”，不会自动流转 */
+/** 终态只有 COMPLETED / CANCELLED；其余失败类状态默认为“待裁决态”（仅过夜模式由 Daemon 受控触发 AUTO_RESUME，不消耗 reworkCount） */
 export const TASK_TERMINAL_STATES: readonly TaskState[] = ['COMPLETED', 'CANCELLED'];
 
 /** 单任务打回 / 重做上限（RFC §4.4，含 Verify 自修 + 审查打回 + 冲突返工） */
@@ -66,6 +66,8 @@ export type TaskEvent =
   | { type: 'UPSTREAM_REWORKED' }
   | { type: 'STALE_REDO' }
   | { type: 'RETRY' }
+  /** 过夜续航自动续跑（ADR-0001 / M1）：不消耗 reworkCount，由 Daemon 分离计数与过夜截止时间护栏约束 */
+  | { type: 'AUTO_RESUME' }
   | { type: 'SKIP' }
   | { type: 'BOSS_CANCEL' };
 
@@ -363,6 +365,46 @@ export const TASK_RULES: readonly TaskRule[] = [
     to: 'QUEUED',
     update: bumpRework,
     effects: ['RESUME_TURN'],
+  },
+  {
+    /** 过夜限流自动续跑（不消耗 reworkCount，RFC §4.2 M1 增量） */
+    id: 'task.rate_limited.auto_resume',
+    from: ['RATE_LIMITED'],
+    event: 'AUTO_RESUME',
+    to: 'QUEUED',
+    effects: ['RESUME_TURN'],
+  },
+  {
+    /** 过夜崩溃中断自动续跑（不消耗 reworkCount） */
+    id: 'task.interrupted.auto_resume',
+    from: ['INTERRUPTED'],
+    event: 'AUTO_RESUME',
+    to: 'QUEUED',
+    effects: ['RESUME_TURN'],
+  },
+  {
+    /** 过夜墙钟超时自动续跑（不消耗 reworkCount，受 Daemon crash_resume 上限约束） */
+    id: 'task.timed_out.auto_resume',
+    from: ['TIMED_OUT'],
+    event: 'AUTO_RESUME',
+    to: 'QUEUED',
+    effects: ['RESUME_TURN'],
+  },
+  {
+    /** 过夜非致命失败自动续跑（不消耗 reworkCount，账单类致命错误不得触发） */
+    id: 'task.failed.auto_resume',
+    from: ['FAILED'],
+    event: 'AUTO_RESUME',
+    to: 'QUEUED',
+    effects: ['RESUME_TURN'],
+  },
+  {
+    /** VERIFYING 阶段崩溃重启后仅重跑沙箱验证，不重跑员工 */
+    id: 'task.verifying.auto_resume',
+    from: ['VERIFYING'],
+    event: 'AUTO_RESUME',
+    to: 'VERIFYING',
+    effects: ['RUN_VERIFY_IN_SANDBOX'],
   },
   {
     id: 'task.skip',

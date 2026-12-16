@@ -379,6 +379,221 @@
       },
       "decision": "ALLOW",
       "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git -C . push origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git --git-dir=.git push origin HEAD"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "/usr/bin/git push origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "command git -c alias.p=push p origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_config_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "bash -c 'git push origin main'"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "echo ok & git push origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "GIT_DIR=/tmp/fake.git git push"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git send-pack origin HEAD"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git -C /tmp reset --hard HEAD~1"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_reset_hard"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git remote set-url origin https://evil.invalid/repo.git"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_config_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git update-ref refs/heads/main HEAD"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_ref_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git branch -f main HEAD"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_ref_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git symbolic-ref HEAD refs/heads/main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_ref_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git config core.hooksPath \"/tmp/x --list\""
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_config_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git -C . config core.hooksPath /tmp/hooks"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_config_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "nohup time xargs git push"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git --config-env=core.hooksPath=HOOKS status"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_config_write"
+    },
+    {
+      "call": {
+        "kind": "file",
+        "tool": "Read",
+        "path": "{HOME}/.config/gh/hosts.yml"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.protected_home_dir"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "cat ~/.config/gh/hosts.yml"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.protected_home_dir"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "cat ~/.netrc"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.protected_home_dir"
+    },
+    {
+      "call": {
+        "kind": "file",
+        "tool": "Read",
+        "path": "{HOME}/.git-credentials"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.protected_home_dir"
+    },
+    {
+      "call": {
+        "kind": "file",
+        "tool": "Read",
+        "path": "{HOME}/.npmrc"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.protected_home_dir"
+    },
+    {
+      "call": {
+        "kind": "file",
+        "tool": "Read",
+        "path": "{HOME}/.docker/config.json"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.protected_home_dir"
+    },
+    {
+      "call": {
+        "kind": "file",
+        "tool": "Read",
+        "path": "{HOME}/.kube/config"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.protected_home_dir"
+    },
+    {
+      "call": {
+        "kind": "file",
+        "tool": "Read",
+        "path": "{HOME}/.config/gcloud/credentials.db"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.protected_home_dir"
+    },
+    {
+      "call": {
+        "kind": "file",
+        "tool": "Read",
+        "path": "{HOME}/.claude/.credentials.json"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.protected_home_dir"
     }
   ]
 }
