@@ -1,9 +1,65 @@
 /** 与 Daemon 共用的数据类型（仅类型导入，不进打包产物） */
-export type { AdapterModelEffortOption, AdapterModelOption } from '@xkeel/core';
+export type { AdapterModelEffortOption, AdapterModelOption, ExecutionMode, InputTrust } from '@xkeel/core';
 export type { ApprovalRow, BossOverride, BotThreadRow, ChatImageAttachment, ChatMessage, ChatMessageMeta, ChatStepSummary, KnowledgeHit, PlanRow, ProposalRow, StoredEvent, TaskRow, UsageGroup, UsageGroupBy, UsageTotals } from '@xkeel/daemon';
+import type { ExecutionMode } from '@xkeel/core';
 import type { ApprovalRow, BotThreadRow, ChatMessage, PlanRow, TaskRow, UsageGroup, UsageGroupBy, UsageTotals } from '@xkeel/daemon';
 
 export type Access = 'boss' | 'read' | 'none';
+
+/** 收件箱中的安全冻结计划条目（对齐 daemon/src/domain/workflow.ts FrozenPlanInboxItem） */
+export interface FrozenPlanInboxItem {
+  readonly kind: 'plan_frozen';
+  readonly priority?: number;
+  readonly planId: string;
+  readonly projectId: string;
+  readonly planTitle: string;
+  readonly planState: PlanRow['state'];
+  readonly frozenReason: string;
+  readonly title: string;
+  readonly hint: string;
+  readonly updatedAt: string;
+}
+
+/** 项目级无沙箱授权记录（对齐 daemon/src/db/store.ts ProjectTrustGrant） */
+export interface ProjectTrustGrant {
+  readonly projectId: string;
+  readonly machineIdHash?: string;
+  readonly repoRealpath: string;
+  readonly remoteOriginSafe: string;
+  readonly mode: 'unsandboxed';
+  readonly grantedAt: string;
+  readonly expiresAt: string;
+  readonly lastUsedAt: string;
+  readonly latestTagSnapshot?: string;
+  readonly deployFilesHash?: string;
+  readonly revokedAt: string | null;
+  readonly revokeReason: string | null;
+}
+
+export type TrustGrantStatus = 'none' | 'active' | 'revoked' | 'expired' | 'invalid';
+
+export interface TrustGrantEvaluation {
+  readonly valid: boolean;
+  readonly effectiveMode: 'unsandboxed' | 'guarded';
+  readonly reason?: string;
+  readonly detail?: string;
+  readonly shouldRevoke?: boolean;
+  readonly expiresAt?: string;
+  readonly idleExpiresAt?: string;
+  readonly effectiveExpiresAt?: string;
+}
+
+/** GET /api/projects/:id/trust 契约（兼容 grantStatus 为枚举字符串或评价对象） */
+export interface ProjectTrustResponse {
+  readonly projectId: string;
+  readonly yamlMode: 'guarded' | 'auto_in_sandbox';
+  readonly effectiveMode: ExecutionMode;
+  readonly unsandboxedGrant: ProjectTrustGrant | null;
+  readonly grantStatus: TrustGrantStatus | TrustGrantEvaluation | null;
+  readonly downgradedReason: string | null;
+  readonly evaluation?: TrustGrantEvaluation | null;
+  readonly effectiveExpiresAt?: string | null;
+}
 
 export interface Overview {
   readonly seq: number;
@@ -13,7 +69,7 @@ export interface Overview {
   readonly chatBusy: boolean;
   /** 定时自动化：总开关、条数、已熔断条数 */
   readonly automations: { enabled: boolean; count: number; tripped: number };
-  readonly projects: ReadonlyArray<{ id: string; name: string; kind: string; manager: string; repo: string; activePlans: number }>;
+  readonly projects: ReadonlyArray<{ id: string; name: string; kind: string; manager: string; repo: string; activePlans: number; executionMode?: ExecutionMode }>;
   readonly employees: readonly OverviewEmployee[];
   readonly adapters: ReadonlyArray<{ type: string; online: boolean; consecutiveFailures: number }>;
   readonly concurrency: { used: number; limit: number };
@@ -21,6 +77,8 @@ export interface Overview {
   /** 左栏「按项目」视图：进行中计划的任务 */
   readonly projectTasks: readonly ProjectTask[];
   readonly inboxCount: { approvals: number; total: number };
+  /** 已冻结计划数量（M1 后端提供；缺省时由 plans[].frozenReason 派生） */
+  readonly frozenPlansCount?: number;
   /** 今天（Daemon 本机时区）的用量合计 */
   readonly usageToday: UsageTotals;
 }

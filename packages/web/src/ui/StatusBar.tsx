@@ -8,8 +8,9 @@ import { nextMode, THEME_LABEL } from '../lib/theme.ts';
 import type { Overview } from '../lib/types.ts';
 import { CanWrite, ErrorBox } from './common.tsx';
 import { go, useAction, useTheme } from './hooks.tsx';
-import { IconMonitor, IconMoon, IconPalette, IconPlug, IconShieldCheck, IconSun } from './Icons.tsx';
+import { IconMonitor, IconMoon, IconPalette, IconPlug, IconSun } from './Icons.tsx';
 import { McpBridgeModal } from './McpBridgeModal.tsx';
+import { StatusBarTrustIndicator } from './ProjectTrust.tsx';
 import { fmtCost, fmtTokens } from './Usage.tsx';
 
 export function StatusBar(props: { overview: Overview; sse: 'connecting' | 'open' | 'reconnecting' }) {
@@ -24,10 +25,7 @@ export function StatusBar(props: { overview: Overview; sse: 'connecting' | 'open
         <span className={`dot ${props.sse === 'open' ? 'idle' : props.sse === 'reconnecting' ? 'offline' : ''}`} aria-hidden="true" />
         {props.sse === 'open' ? '实时' : props.sse === 'reconnecting' ? '连接断开，正在重连…' : '连接中…'}
       </span>
-      <span className="sandbox-pill" title="员工进程默认运行在 OS 级零信任沙箱与风控审批防线内">
-        <IconShieldCheck size={12} />
-        零信任沙箱
-      </span>
+      <StatusBarTrustIndicator overview={o} />
       <span className="adapters">
         {o.adapters.map((a) => (
           <span key={a.type} className={`adapter ${a.online ? 'on' : 'off'}`} title={a.consecutiveFailures ? `连续失败 ${a.consecutiveFailures} 次` : '在线'}>

@@ -8,6 +8,7 @@ import { STATE_LABEL, stateTone } from '../lib/actions.ts';
 import type { Route } from '../lib/route.ts';
 import type { Overview, ProjectTask } from '../lib/types.ts';
 import { go } from './hooks.tsx';
+import { useCachedProjectTrusts } from './ProjectTrust.tsx';
 
 /** 已持续时长：刚刚 / N 分 / N 小时 / N 天 */
 export function fmtSince(iso: string, now: number): string {
@@ -45,6 +46,7 @@ function useNow(ms = 30_000): number {
 export function ProjectTree(props: { overview: Overview; route: Route }) {
   const o = props.overview;
   const now = useNow();
+  const { views: trustViews, errors: trustErrors } = useCachedProjectTrusts(o);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   if (!o.projects.length) return <div className="muted small empty">还没有项目：和总控聊聊要做什么</div>;
   return (
@@ -69,7 +71,13 @@ export function ProjectTree(props: { overview: Overview; route: Route }) {
               <button type="button" className="project-name" onClick={() => go({ view: 'project', id: p.id })}>
                 <span className="truncate">{p.name}</span>
               </button>
-              <span className="tag-mini">{p.kind === 'managed' ? '托管' : '关联'}</span>
+              {trustViews.get(p.id)?.isUnsandboxed ? (
+                <span className="tag-mini danger" title="无沙箱模式生效中">无沙箱</span>
+              ) : trustErrors.has(p.id) ? (
+                <span className="tag-mini warn" title={`权限状态未知：${trustErrors.get(p.id)}`}>权限未知</span>
+              ) : (
+                <span className="tag-mini">{p.kind === 'managed' ? '托管' : '关联'}</span>
+              )}
               {hot ? <span className="count hot" title="需要你处理">{hot}</span> : tasks.length ? <span className="count" title="进行中计划的任务">{tasks.length}</span> : null}
             </div>
             {open

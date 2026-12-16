@@ -12,6 +12,9 @@ use crate::logs::DaemonLog;
 use crate::protocol::{parse_line, HostMsg};
 use crate::runtime::Runtime;
 
+/// Node.js 安全加固参数（AC-2.1）：禁止通过 SIGUSR1 开启 Inspector 调试端口（127.0.0.1:9229）。
+pub const DISABLE_SIGUSR1_FLAG: &str = "--disable-sigusr1";
+
 pub struct Launch {
     pub runtime: Runtime,
     pub port: u16,
@@ -32,28 +35,35 @@ pub struct Daemon {
     pub pid: u32,
 }
 
+/// 构造拉起 Node Daemon 的命令（开发模式与自包含打包模式共用，强制在入口脚本之前加 `--disable-sigusr1`）。
+fn build_command(l: &Launch) -> Command {
+    let rt = &l.runtime;
+    let mut cmd = Command::new(&rt.node);
+    cmd.arg(DISABLE_SIGUSR1_FLAG)
+        .arg(&rt.entry)
+        .current_dir(&rt.cwd)
+        .env("PATH", &l.env.path)
+        .env("HOME", &l.env.home)
+        .env("XKEEL_HOST", "desktop")
+        .env("XKEEL_PORT", l.port.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(lang) = &l.env.lang {
+        cmd.env("LANG", lang);
+    }
+    if let Some(web) = &rt.web_dir {
+        cmd.env("XKEEL_WEB_DIR", web);
+    }
+    if let Some(dir) = &l.company_dir {
+        cmd.env("XKEEL_COMPANY_DIR", dir);
+    }
+    cmd
+}
+
 impl Daemon {
     pub fn spawn(l: &Launch, on: Arc<dyn Fn(Event) + Send + Sync>) -> std::io::Result<Self> {
-        let rt = &l.runtime;
-        let mut cmd = Command::new(&rt.node);
-        cmd.arg(&rt.entry)
-            .current_dir(&rt.cwd)
-            .env("PATH", &l.env.path)
-            .env("HOME", &l.env.home)
-            .env("XKEEL_HOST", "desktop")
-            .env("XKEEL_PORT", l.port.to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(lang) = &l.env.lang {
-            cmd.env("LANG", lang);
-        }
-        if let Some(web) = &rt.web_dir {
-            cmd.env("XKEEL_WEB_DIR", web);
-        }
-        if let Some(dir) = &l.company_dir {
-            cmd.env("XKEEL_COMPANY_DIR", dir);
-        }
+        let mut cmd = build_command(l);
         let mut child = cmd.spawn()?;
         let pid = child.id();
         let stdin = child.stdin.take();
@@ -163,28 +173,49 @@ impl Daemon {
 mod tests {
     //! 用一个假的「Daemon」脚本验证管道与监管逻辑（真实 Daemon 的协议由 packages/daemon/test/host-mode.test.ts 覆盖）
     use super::*;
+    use std::ffi::OsStr;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc;
 
-    fn fake(script: &str) -> (Daemon, mpsc::Receiver<String>, PathBuf) {
-        let dir = std::env::temp_dir().join(format!(
-            "xkeel-fake-{}-{}",
-            std::process::id(),
-            script.len()
-        ));
+    fn test_env() -> ShellEnv {
+        ShellEnv {
+            path: "/usr/bin:/bin".into(),
+            home: "/tmp".into(),
+            lang: None,
+            warning: None,
+        }
+    }
+
+    fn write_fake_node(dir: &std::path::Path) -> PathBuf {
+        let bin = dir.join("fake-node");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nif [ \"$1\" != \"--disable-sigusr1\" ]; then\n  echo \"missing --disable-sigusr1: $1\" >&2\n  exit 99\nfi\nshift\nexec /bin/sh \"$@\"\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            let mut perm = std::fs::metadata(&bin).unwrap().permissions();
+            perm.set_mode(0o755);
+            std::fs::set_permissions(&bin, perm).unwrap();
+        }
+        bin
+    }
+
+    fn fake(name: &str, script: &str) -> (Daemon, mpsc::Receiver<String>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("xkeel-fake-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("packages/daemon/src")).unwrap();
         std::fs::write(dir.join("packages/daemon/src/main.ts"), script).unwrap();
+        let fake_node = write_fake_node(&dir);
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
         let launch = Launch {
-            runtime: crate::runtime::from_repo(&dir, PathBuf::from("/bin/sh")),
+            runtime: crate::runtime::from_repo(&dir, fake_node),
             port: 3999,
             company_dir: None,
-            env: ShellEnv {
-                path: "/usr/bin:/bin".into(),
-                home: "/tmp".into(),
-                lang: None,
-                warning: None,
-            },
+            env: test_env(),
             log: DaemonLog::open(&dir.join("logs")).unwrap(),
         };
         let d = Daemon::spawn(
@@ -195,6 +226,60 @@ mod tests {
         )
         .unwrap();
         (d, rx, dir)
+    }
+
+    #[test]
+    fn dev_runtime_passes_disable_sigusr1_before_entry() {
+        let dir = std::env::temp_dir().join(format!("xkeel-cmd-dev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let launch = Launch {
+            runtime: crate::runtime::from_repo(&dir, PathBuf::from("/opt/homebrew/bin/node")),
+            port: 3737,
+            company_dir: None,
+            env: test_env(),
+            log: DaemonLog::open(&dir.join("logs")).unwrap(),
+        };
+        let cmd = build_command(&launch);
+        assert_eq!(cmd.get_program(), OsStr::new("/opt/homebrew/bin/node"));
+        let args: Vec<&OsStr> = cmd.get_args().collect();
+        let expected_entry = dir.join("packages/daemon/src/main.ts");
+        assert_eq!(
+            args,
+            vec![OsStr::new("--disable-sigusr1"), expected_entry.as_os_str()],
+            "开发模式必须在入口脚本之前强制传 --disable-sigusr1"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn packaged_runtime_passes_disable_sigusr1_before_entry() {
+        let dir = std::env::temp_dir().join(format!("xkeel-cmd-pkg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runtime_dir = dir.join("runtime");
+        for f in crate::runtime::BUNDLED_FILES {
+            let p = runtime_dir.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "x").unwrap();
+        }
+        let runtime = crate::runtime::packaged(&runtime_dir, &dir).unwrap();
+        let expected_node = runtime.node.clone();
+        let expected_entry = runtime.entry.clone();
+        let launch = Launch {
+            runtime,
+            port: 3737,
+            company_dir: None,
+            env: test_env(),
+            log: DaemonLog::open(&dir.join("logs")).unwrap(),
+        };
+        let cmd = build_command(&launch);
+        assert_eq!(cmd.get_program(), expected_node.as_os_str());
+        let args: Vec<&OsStr> = cmd.get_args().collect();
+        assert_eq!(
+            args,
+            vec![OsStr::new("--disable-sigusr1"), expected_entry.as_os_str()],
+            "自包含打包模式必须在入口脚本之前强制传 --disable-sigusr1"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -211,7 +296,7 @@ while read -r cmd; do
 done
 exit 0
 "#;
-        let (d, rx, dir) = fake(script);
+        let (d, rx, dir) = fake("ready", script);
         let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(first.starts_with("Msg(Ready("), "{first}");
         assert!(d.request_login());
@@ -246,7 +331,7 @@ exit 0
     fn stubborn_child_is_terminated() {
         // 不理 shutdown、也不理 SIGTERM：最终被 SIGKILL
         let script = "trap '' TERM\nwhile true; do sleep 1; done\n";
-        let (d, rx, dir) = fake(script);
+        let (d, rx, dir) = fake("stubborn", script);
         let t = Instant::now();
         d.shutdown(Duration::from_millis(300));
         assert!(!d.running());

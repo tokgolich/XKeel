@@ -4,11 +4,13 @@ import { planActions, taskActions } from '../lib/actions.ts';
 import { apiGet, apiPost } from '../lib/api.ts';
 import { TrippedAutomationCard } from './Automations.tsx';
 import { buildInbox, KIND_LABEL, type InboxItem, type TrippedAutomation } from '../lib/inbox.ts';
-import type { ApprovalRow, Overview, PlanRow, ProposalRow, TaskRow } from '../lib/types.ts';
+import { frozenPlansCountOf } from '../lib/trust.ts';
+import type { ApprovalRow, FrozenPlanInboxItem, Overview, PlanRow, ProposalRow, TaskRow } from '../lib/types.ts';
 import { ActionBar, CanWrite, ErrorBox, fmtTime, Json, Loadable, StateBadge } from './common.tsx';
 import { go, useAction, useCache, useQuery } from './hooks.tsx';
-import { IconInbox, IconShieldAlert, IconShieldCheck, IconZap } from './Icons.tsx';
+import { IconInbox, IconLock, IconShieldAlert, IconShieldCheck, IconZap } from './Icons.tsx';
 import { PlanTasks } from './Plans.tsx';
+import { UnsandboxedProjectsStrip } from './ProjectTrust.tsx';
 import { questionOfBossAsk, questionsOfResult } from '../lib/questions.ts';
 import { QuestionForm } from './QuestionForm.tsx';
 
@@ -16,6 +18,7 @@ interface InboxData {
   plans: PlanRow[];
   tasks: TaskRow[];
   proposals: ProposalRow[];
+  frozenPlans?: FrozenPlanInboxItem[];
   automationsTripped: TrippedAutomation[];
 }
 
@@ -26,17 +29,19 @@ export function Inbox(props: { overview: Overview }) {
   const items = inbox.status === 'ok' ? buildInbox(inbox.data) : [];
   const countKind = (k: InboxItem['kind']) => items.filter((i) => i.kind === k).length;
   const approvals = inbox.status === 'ok' ? countKind('approval') : o.inboxCount.approvals;
+  const frozenCount = inbox.status === 'ok' ? countKind('plan_frozen') : frozenPlansCountOf(o);
   const total = inbox.status === 'ok' ? items.length : o.inboxCount.total;
   const questions = countKind('question');
   const proposals = countKind('proposal');
   const planGates = countKind('plan_gate');
   const acceptances = countKind('acceptance');
+  const securityHot = approvals + frozenCount;
   return (
     <div className="inbox">
       <div className="page-header">
         <div>
           <h2><IconInbox size={20} />收件箱</h2>
-          <div className="page-sub">集中审批高危风控拦截、员工结构化提问、立项/招聘提议与交付验收</div>
+          <div className="page-sub">集中审批高危风控拦截、安全冻结核查解冻、员工结构化提问、立项/招聘提议与交付验收</div>
         </div>
       </div>
       <div className="kpi-grid">
@@ -45,13 +50,19 @@ export function Inbox(props: { overview: Overview }) {
           <span className="kpi-value">{total}</span>
           <span className="kpi-note">需要老板决策的事项</span>
         </div>
-        <div className={`kpi-card ${approvals ? 'danger' : ''}`}>
+        <div className={`kpi-card ${securityHot ? 'danger' : ''}`}>
           <span className="kpi-label">
-            {approvals ? <IconShieldAlert size={13} /> : <IconShieldCheck size={13} />}
-            高危风控拦截
+            {securityHot ? <IconShieldAlert size={13} /> : <IconShieldCheck size={13} />}
+            {frozenCount ? '高危拦截 / 安全冻结' : '高危风控拦截'}
           </span>
-          <span className="kpi-value">{approvals}</span>
-          <span className="kpi-note">{approvals ? '已挂起等待人工放行' : '当前无高危挂起'}</span>
+          <span className="kpi-value">{frozenCount ? securityHot : approvals}</span>
+          <span className="kpi-note">
+            {frozenCount
+              ? `高危审批 ${approvals} · 安全冻结 ${frozenCount}`
+              : approvals
+                ? '已挂起等待人工放行'
+                : '当前无高危挂起'}
+          </span>
         </div>
         <div className="kpi-card">
           <span className="kpi-label">员工提问 / 提议</span>
@@ -64,6 +75,7 @@ export function Inbox(props: { overview: Overview }) {
           <span className="kpi-note">Plan Gate {planGates} · 验收 {acceptances}</span>
         </div>
       </div>
+      <UnsandboxedProjectsStrip overview={o} />
       <Loadable entry={inbox} label="收件箱" retry={() => cache.invalidate('inbox')} empty={(d) => buildInbox(d).length === 0} emptyText="没有需要你拍板的事。">
         {(d) => (
           <ul className="items">
@@ -85,19 +97,66 @@ function InboxCard(props: { item: InboxItem; overview: Overview }) {
     <>
       <div className="item-head">
         <span className={`kind kind-${item.kind}`}>
-          {item.kind === 'approval' ? <IconShieldAlert size={12} /> : item.kind === 'automation' ? <IconZap size={12} /> : null}
+          {item.kind === 'approval' ? (
+            <IconShieldAlert size={12} />
+          ) : item.kind === 'plan_frozen' ? (
+            <IconLock size={12} />
+          ) : item.kind === 'automation' ? (
+            <IconZap size={12} />
+          ) : null}
           {KIND_LABEL[item.kind]}
         </span>
         <strong>{item.title}</strong>
+        {item.frozen ? <StateBadge state={item.frozen.planState} /> : null}
         {item.plan ? <StateBadge state={item.plan.state} /> : null}
         {item.task ? <StateBadge state={item.task.state} /> : null}
         <span className="muted small">{fmtTime(item.at)}</span>
       </div>
+      {item.frozen ? <FrozenPlanCard frozen={item.frozen} overview={props.overview} /> : null}
       {item.proposal ? <ProposalCard p={item.proposal} overview={props.overview} /> : null}
       {item.automation ? <TrippedAutomationCard {...item.automation} /> : null}
       {item.plan ? <PlanCard plan={item.plan} /> : null}
       {item.task ? <TaskCard task={item.task} /> : null}
     </>
+  );
+}
+
+function FrozenPlanCard(props: { frozen: FrozenPlanInboxItem; overview: Overview }) {
+  const canWrite = useContext(CanWrite);
+  const { run, pending, error } = useAction();
+  const f = props.frozen;
+  const project = props.overview.projects.find((p) => p.id === f.projectId);
+  const unfreeze = () => {
+    void run(() => apiPost(`/api/plans/${encodeURIComponent(f.planId)}/unfreeze`, {}), ['inbox', 'overview', `plan:${f.planId}`]);
+  };
+  return (
+    <div className="body">
+      <div className="frozen-box">
+        <div className="frozen-banner">
+          <IconShieldAlert size={14} />
+          <span>主仓事后核对发现异常变更 · 已阻断派发、合并与外部认领</span>
+        </div>
+        <div className="approval-meta">
+          <span>
+            项目{' '}
+            <button type="button" className="link small" onClick={() => go({ view: 'project', id: f.projectId })}>
+              {project?.name ?? f.projectId}
+            </button>
+          </span>
+          <span>计划 ID <code>{f.planId.slice(0, 8)}</code></span>
+        </div>
+        <div className="pre frozen-reason" data-testid="frozen-reason">{f.frozenReason}</div>
+        <div className="small muted frozen-hint">{f.hint}</div>
+      </div>
+      <div className="row">
+        <button type="button" className="danger" data-testid="unfreeze-plan-btn" disabled={!canWrite || pending} onClick={unfreeze}>
+          <IconShieldCheck size={14} />
+          {pending ? '解冻中…' : '确认核查并解冻'}
+        </button>
+        <button type="button" className="link" onClick={() => go({ view: 'plan', id: f.planId })}>打开计划核查 →</button>
+      </div>
+      {error ? <ErrorBox message={error} /> : null}
+    </div>
   );
 }
 
