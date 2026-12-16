@@ -602,10 +602,11 @@ describe('主管原语的边界与护栏', () => {
 });
 
 describe('Daemon 重启对账', () => {
-  it('运行中的任务标记为 INTERRUPTED，老板重试后继续', async () => {
+  it('运行中的任务标记为 INTERRUPTED，落库 sessionAdapter，老板重试后继续', async () => {
     const first = await boot({ dev: [{ steps: [session('before-crash'), { hang: true }] }] });
     const taskId = (await first.post('/api/direct-dispatch', { projectId: 'demo', title: '长任务', brief: 'x', employeeId: 'dev' })).json.task.id;
     await first.waitFor('运行中', taskIs(first, taskId, 'RUNNING'));
+    await first.waitFor('sessionAdapter 落库', async () => first.d.store.getTask(taskId)?.sessionAdapter === 'stub-dev');
     await first.d.close();
     daemons.splice(daemons.indexOf(first.d), 1);
 
@@ -614,8 +615,71 @@ describe('Daemon 重启对账', () => {
       dev: [{ steps: [{ run: async (spec) => assert.equal(spec.sessionId, 'before-crash') }, done()] }],
     });
     assert.equal((await second.task(taskId)).state, 'INTERRUPTED');
+    assert.equal(second.d.store.getTask(taskId)?.sessionAdapter, 'stub-dev');
     await second.post(`/api/tasks/${taskId}/events`, { type: 'RETRY' });
     await second.waitFor('续跑完成', taskIs(second, taskId, 'REVIEWING'));
+  });
+
+  it('无沙箱任务崩溃期间主仓被篡改钩子，重启对账自动补做主仓核对并冻结计划', async () => {
+    const { createUnsandboxedGrant } = await import('../src/runtime/trust-grants.ts');
+    const first = await boot({ dev: [{ steps: [{ hang: true }] }] });
+    const grant = await createUnsandboxedGrant('demo', first.fixture.repo);
+    first.d.store.upsertProjectTrustGrant(grant);
+
+    const dispatched = await first.post('/api/direct-dispatch', { projectId: 'demo', title: '无沙箱崩溃核对', brief: 'x', employeeId: 'dev' });
+    const planId = dispatched.json.plan.id as string;
+    const taskId = dispatched.json.task.id as string;
+    await first.waitFor('运行中并落库快照', async () => {
+      const t = first.d.store.getTask(taskId);
+      return t?.state === 'RUNNING' && Boolean(t.preRunGitSnapshotJson);
+    });
+
+    // 模拟崩溃前主仓 .git/hooks 被注入恶意钩子，随后 Daemon 异常退出（close 时保留 preRunGitSnapshotJson 给重启核对）
+    const hookFile = path.join(first.fixture.repo, '.git', 'hooks', 'post-checkout');
+    writeFileSync(hookFile, '#!/bin/sh\necho tampered\n');
+    await first.d.close();
+    daemons.splice(daemons.indexOf(first.d), 1);
+
+    const second = await boot({
+      reuse: { root: first.root, fixture: first.fixture },
+      dev: [{ steps: [done('completed', '冻结计划不得再被派发')] }],
+    });
+    const frozen = second.d.store.getPlan(planId);
+    assert.ok(frozen?.frozenReason, '重启对账必须补核无沙箱主仓快照并冻结计划');
+    assert.ok(second.d.store.listEntityEvents('plan', planId).some((e) => e.type === 'plan.security_frozen'));
+    rmSync(hookFile, { force: true });
+  });
+
+  it('非过夜限流轮次保留 pendingNote，老板手动 RETRY 后重新注入并消费', async () => {
+    const prompts: string[] = [];
+    const b = await boot({
+      limits: { minRetryAfterMs: 10 },
+      dev: [
+        {
+          steps: [
+            { run: async (spec) => void prompts.push(spec.prompt) },
+            { emit: { type: 'rate_limited', retryAfterMs: 10 } },
+          ],
+        },
+        {
+          steps: [
+            { run: async (spec) => void prompts.push(spec.prompt) },
+            done('completed', '重试后完工'),
+          ],
+        },
+      ],
+    });
+    const taskId = (await b.post('/api/direct-dispatch', { projectId: 'demo', title: '限流保note', brief: 'x', employeeId: 'dev' })).json.task.id as string;
+    b.d.store.patchTask(taskId, { pendingNote: '关键说明：不可在限流中丢失' });
+    await b.waitFor('进入 RATE_LIMITED', taskIs(b, taskId, 'RATE_LIMITED'));
+    assert.match(b.d.store.getTask(taskId)?.pendingNote ?? '', /不可在限流中丢失/);
+
+    await new Promise((r) => setTimeout(r, 30));
+    await b.post(`/api/tasks/${taskId}/events`, { type: 'RETRY' });
+    await b.waitFor('手动重试完工', taskIs(b, taskId, 'REVIEWING'));
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[1]!, /不可在限流中丢失/);
+    assert.equal(b.d.store.getTask(taskId)?.pendingNote, null, '真正完工后应清空 pendingNote');
   });
 });
 

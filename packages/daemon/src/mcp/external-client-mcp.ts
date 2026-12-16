@@ -170,7 +170,7 @@ function buildServer(deps: ExternalClientMcpDeps): McpServer {
     { description: '只读查看 XKeel 老板收件箱里待处理的全部事项（高危风控审批、员工提问、立项/招聘提议、交付验收）。' },
     () =>
       guarded(() => {
-        const { plans: inboxPlans, tasks: inboxTasks } = deps.workflow.inbox();
+        const { plans: inboxPlans, tasks: inboxTasks, frozenPlans } = deps.workflow.inbox();
         const tasks = inboxTasks.map((t) => ({
           kind: t.state === 'APPROVAL_PENDING' ? 'approval' : t.state === 'NEEDS_INPUT' ? 'question' : 'acceptance',
           taskId: t.id,
@@ -196,7 +196,7 @@ function buildServer(deps: ExternalClientMcpDeps): McpServer {
           reason: p.reason,
           createdAt: p.createdAt,
         }));
-        return { tasks, plans, proposals };
+        return { tasks, plans, frozenPlans, proposals };
       }),
   );
 
@@ -246,7 +246,20 @@ function buildServer(deps: ExternalClientMcpDeps): McpServer {
         employee_id: z.string().min(1).max(100).optional().describe('可选：用于校验认领身份与任务指派员工一致'),
       },
     },
-    (args) => guarded(() => deps.orchestrator.claimExternalTask(args.task_id, args.employee_id)),
+    (args) =>
+      guarded(() => {
+        const task = deps.store.getTask(args.task_id);
+        if (task) {
+          const plan = deps.store.getPlan(task.planId);
+          if (plan?.frozenReason !== null && plan?.frozenReason !== undefined) {
+            throw new CommandRejectedError(`计划已因安全核对异常冻结，禁止外部 MCP 认领：${plan.frozenReason}`);
+          }
+          if (plan && plan.inputTrust !== 'trusted_local') {
+            throw new CommandRejectedError('计划来源非 trusted_local（untrusted_external），禁止外部 MCP 员工认领');
+          }
+        }
+        return deps.orchestrator.claimExternalTask(args.task_id, args.employee_id);
+      }),
   );
 
   server.registerTool(
