@@ -144,8 +144,9 @@ function verdictFromMatches(matches: readonly RiskMatch[], fallback: RiskMatch):
 }
 
 function isGitInternalsRel(rel: string): boolean {
-  const lower = rel.replaceAll('\\', '/').toLowerCase();
-  return lower === '.git' || lower.startsWith('.git/');
+  // B1-5：任意层级 **/.git/**（含嵌套仓 evil/.git/config 与 APFS 大小写 .GIT）一律禁止写入
+  const parts = rel.replaceAll('\\', '/').toLowerCase().split('/');
+  return parts.includes('.git');
 }
 
 function evaluateFileMatches(call: Extract<ToolCall, { kind: 'file' }>, ctx: RiskContext): RiskMatch[] {
@@ -462,6 +463,8 @@ function extractSubstitutions(command: string): { outer: string; extracted: stri
 }
 
 const SHELL_LEAD_KEYWORD_RE = /^(?:if|elif|else|then|fi|while|until|do|done|coproc|!)\s+/i;
+const SHELL_CASE_HEAD_RE = /^case\s+.+?\bin\s+/i;
+const SHELL_CASE_ARM_RE = /^[A-Za-z0-9_*?.[\]|"'/-]+\)\s*/;
 const SHELL_FUNC_DEF_RE = /^(?:function\s+[A-Za-z_][A-Za-z0-9_-]*(?:\s*\(\s*\))?|[A-Za-z_][A-Za-z0-9_-]*\s*\(\s*\))\s*/;
 
 function cleanShellSegment(rawSeg: string): string {
@@ -469,6 +472,8 @@ function cleanShellSegment(rawSeg: string): string {
   for (;;) {
     const before = s;
     s = s.replace(SHELL_FUNC_DEF_RE, '').trim();
+    s = s.replace(SHELL_CASE_HEAD_RE, '').trim();
+    s = s.replace(SHELL_CASE_ARM_RE, '').trim();
     while (s.startsWith('(') || s.startsWith('{')) s = s.slice(1).trim();
     while (s.endsWith(')') || s.endsWith('}')) s = s.slice(0, -1).trim();
     s = s.replace(SHELL_LEAD_KEYWORD_RE, '').trim();
@@ -601,12 +606,13 @@ interface EnvAssignment {
 
 interface StrippedCommand {
   readonly cmd: string;
+  readonly rawCmd: string;
   readonly args: readonly string[];
   readonly hadSudo: boolean;
   readonly envAssigns: readonly EnvAssignment[];
 }
 
-/** 剥离前置环境变量赋值、sudo/env/command/nohup/time/nice/xargs/exec/timeout/caffeinate/stdbuf/script 包装器并保留环境变量赋值列表 */
+/** 剥离前置环境变量赋值、sudo/env/command/nohup/time/nice/xargs/exec/timeout/caffeinate/stdbuf/script/arch/xcrun 包装器并保留环境变量赋值列表 */
 function stripCommandWrappers(tokens: readonly string[]): StrippedCommand | null {
   let i = 0;
   let hadSudo = false;
@@ -699,7 +705,6 @@ function stripCommandWrappers(tokens: readonly string[]): StrippedCommand | null
         if (flag === '--') break;
         if ((flag === '-k' || flag === '-s' || flag === '--kill-after' || flag === '--signal') && i < tokens.length) i++;
       }
-      // 跳过时长参数（如 60 / 10s / 5m）
       if (i < tokens.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[i]!)) i++;
       continue;
     }
@@ -730,8 +735,33 @@ function stripCommandWrappers(tokens: readonly string[]): StrippedCommand | null
         if (flag === '--') break;
         if ((flag === '-t' || flag === '-F') && i < tokens.length) i++;
       }
-      // macOS script [options] <typescript_file> <command...>
       if (i + 1 < tokens.length) i++;
+      continue;
+    }
+    if (base === 'arch') {
+      i++;
+      while (i < tokens.length && tokens[i]!.startsWith('-')) {
+        const flag = tokens[i]!;
+        i++;
+        if (flag === '--') break;
+        if (flag === '-e' && i < tokens.length) {
+          const envM = ENV_ASSIGN_RE.exec(tokens[i]!);
+          if (envM) envAssigns.push({ key: envM[1]!, value: envM[2]! });
+          i++;
+        } else if (flag === '-arch' && i < tokens.length) {
+          i++;
+        }
+      }
+      continue;
+    }
+    if (base === 'xcrun') {
+      i++;
+      while (i < tokens.length && tokens[i]!.startsWith('-')) {
+        const flag = tokens[i]!;
+        i++;
+        if (flag === '--') break;
+        if ((flag === '-sdk' || flag === '--sdk' || flag === '-toolchain' || flag === '--toolchain') && i < tokens.length) i++;
+      }
       continue;
     }
     if (base === 'xargs') {
@@ -744,7 +774,7 @@ function stripCommandWrappers(tokens: readonly string[]): StrippedCommand | null
       }
       continue;
     }
-    return { cmd: base, args: tokens.slice(i + 1), hadSudo, envAssigns };
+    return { cmd: base, rawCmd: tok, args: tokens.slice(i + 1), hadSudo, envAssigns };
   }
   return null;
 }
@@ -841,8 +871,85 @@ const GIT_GLOBAL_VALUE_FLAGS = new Set([
 const SAFE_GIT_C_KEY_RE =
   /^(?:color(?:\.[a-z0-9_-]+)?|user\.(?:name|email)|core\.quotepath|advice\.[a-z0-9_-]+|safe\.directory|i18n\.[a-z0-9_-]+|diff\.algorithm|init\.defaultbranch|fetch\.prune|status\.[a-z0-9_-]+|log\.[a-z0-9_-]+|format\.[a-z0-9_-]+)$/i;
 const DANGEROUS_GIT_ENV_KEY_RE =
-  /^(?:GIT_CONFIG(?:_COUNT|_KEY_\d+|_VALUE_\d+|_PARAMETERS|_GLOBAL|_SYSTEM|_NOSYSTEM)?|GIT_EXEC_PATH|GIT_SSH(?:_COMMAND)?|GIT_ASKPASS|GIT_PROXY_COMMAND|HOME|XDG_CONFIG_HOME)$/;
-const GLOBAL_DANGEROUS_GIT_ENV_RE = /\b(?:GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS|GLOBAL|SYSTEM)|GIT_EXEC_PATH|GIT_SSH_COMMAND)\b/;
+  /^(?:GIT_CONFIG(?:_COUNT|_KEY_\d+|_VALUE_\d+|_PARAMETERS|_GLOBAL|_SYSTEM|_NOSYSTEM)?|GIT_DIR|GIT_WORK_TREE|GIT_EXEC_PATH|GIT_SSH(?:_COMMAND)?|GIT_ASKPASS|GIT_PROXY_COMMAND|HOME|XDG_CONFIG_HOME)$/;
+/** B2：全文环境变量兜底仅匹配赋值或 export/declare 形式（紧跟 `=`），防止误拒 `rg GIT_SSH_COMMAND` / `echo "$GIT_EXEC_PATH"` */
+const GLOBAL_DANGEROUS_GIT_ENV_ASSIGN_RE =
+  /\b(?:GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS|GLOBAL|SYSTEM)|GIT_DIR|GIT_WORK_TREE|GIT_EXEC_PATH|GIT_SSH(?:_COMMAND)?|GIT_ASKPASS|GIT_PROXY_COMMAND)\s*=/;
+const GLOBAL_HOME_ENV_ASSIGN_RE = /\b(?:HOME|XDG_CONFIG_HOME)\s*=/;
+
+/** B1-3：允许常规使用的内置 git 子命令白名单（其余自定义别名或未知子命令一律 HARD_DENY，一次根治全部别名注入） */
+const ALLOWED_GIT_SUBCOMMANDS = new Set([
+  'status',
+  'diff',
+  'log',
+  'show',
+  'add',
+  'commit',
+  'restore',
+  'revert',
+  'cherry-pick',
+  'merge',
+  'rebase',
+  'stash',
+  'grep',
+  'blame',
+  'shortlog',
+  'rev-parse',
+  'rev-list',
+  'ls-files',
+  'ls-tree',
+  'cat-file',
+  'show-ref',
+  'for-each-ref',
+  'merge-base',
+  'describe',
+  'name-rev',
+  'check-ignore',
+  'check-attr',
+  'check-ref-format',
+  'apply',
+  'am',
+  'format-patch',
+  'notes',
+  'bisect',
+  'submodule',
+  'worktree',
+  'clean',
+  'mv',
+  'rm',
+  'init',
+  'clone',
+  'archive',
+  'bundle',
+  'fsck',
+  'gc',
+  'prune',
+  'count-objects',
+  'verify-commit',
+  'verify-tag',
+  'whatchanged',
+  'range-diff',
+  'help',
+  'version',
+]);
+const CHECKED_GIT_SUBCOMMANDS = new Set([
+  'push',
+  'send-pack',
+  'reset',
+  'config',
+  'remote',
+  'update-ref',
+  'symbolic-ref',
+  'branch',
+  'checkout',
+  'switch',
+  'fetch',
+  'pull',
+  'tag',
+  'replace',
+  'reflog',
+]);
+const NON_EXEC_TEXT_CMDS = new Set(['echo', 'printf', 'grep', 'rg', 'ag', 'ack', 'true', 'false', 'test', '[']);
 const GIT_CONFIG_READ_FLAGS = new Set([
   '--get',
   '--get-all',
@@ -880,13 +987,6 @@ function checkGitConfigOverrideKey(kv: string): RiskMatch | null {
 
 function checkGitCommand(args: readonly string[], envAssigns: readonly EnvAssignment[] = []): RiskMatch[] {
   const hits: RiskMatch[] = [];
-
-  // H2：拦截借环境变量注入 git 配置、别名或执行路径
-  for (const env of envAssigns) {
-    if (DANGEROUS_GIT_ENV_KEY_RE.test(env.key)) {
-      hits.push(makeMatch('HARD_DENY', 'deny.git_config_write', `通过环境变量 ${env.key} 影响 git 配置或别名`));
-    }
-  }
 
   let i = 0;
   let sawUnknownGlobalFlag = false;
@@ -926,42 +1026,48 @@ function checkGitCommand(args: readonly string[], envAssigns: readonly EnvAssign
   const sub = args[i];
   const subArgs = args.slice(i + 1);
 
-  // H1-5 Token 级安全网：防止未知全局选项吃错子命令导致漏拦 push / send-pack / update-ref
-  // 跳过 commit/tag/notes/stash 的 -m/--message 后紧跟的单个消息文本，避免误杀 `git commit -m push`
-  const messageSub = sub === 'commit' || sub === 'tag' || sub === 'notes' || sub === 'stash';
-  for (let k = 0; k < args.length; k++) {
-    const tok = args[k]!;
-    if (messageSub && k > i && (tok === '-m' || tok === '--message')) {
-      k++;
-      continue;
+  // 先判明确的 push / send-pack（保证 `GIT_DIR=... git push` 主规则仍是 deny.git_push）
+  if (sub === 'push' || sub === 'send-pack') {
+    hits.push(makeMatch('HARD_DENY', 'deny.git_push', 'git push / send-pack 只能由老板确认后经 Daemon 执行'));
+  }
+
+  // H2 / B1-4：拦截借环境变量注入 git 配置、别名、仓库路径或执行路径
+  for (const env of envAssigns) {
+    if (DANGEROUS_GIT_ENV_KEY_RE.test(env.key)) {
+      hits.push(makeMatch('HARD_DENY', 'deny.git_config_write', `通过环境变量 ${env.key} 影响 git 配置、别名或仓库路径`));
     }
-    if (tok === 'push' || tok === 'send-pack') {
-      hits.push(makeMatch('HARD_DENY', 'deny.git_push', 'git push / send-pack 只能由老板确认后经 Daemon 执行'));
-      break;
-    }
-    if (tok === 'update-ref') {
-      hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '直接修改 git 引用（git update-ref）'));
-      break;
+  }
+
+  if (sub === 'push' || sub === 'send-pack') return hits;
+
+  const isKnownSub = sub !== undefined && (ALLOWED_GIT_SUBCOMMANDS.has(sub) || CHECKED_GIT_SUBCOMMANDS.has(sub));
+
+  // B2：仅当子命令缺失、带未知全局选项或不在已知内置命令白名单时启用 token 安全网，避免误拒 `git stash push` / `git grep push` / `git commit -am push`
+  if (!sub || sawUnknownGlobalFlag || !isKnownSub) {
+    for (const tok of args) {
+      if (tok === 'push' || tok === 'send-pack') {
+        hits.push(makeMatch('HARD_DENY', 'deny.git_push', 'git push / send-pack 只能由老板确认后经 Daemon 执行'));
+        break;
+      }
+      if (tok === 'update-ref') {
+        hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '直接修改 git 引用（git update-ref）'));
+        break;
+      }
     }
   }
 
   if (!sub) return hits;
 
-  // H1-5 fail-closed：子命令含未展开变量、残余括号或命令替换占位符时拒绝静默放行
+  // H1-5 / B1-3 fail-closed：动态子命令或非内置子命令（别名）一律 HARD_DENY
   if (sub === '__SUBST__' || /[$()`'"]/.test(sub)) {
     hits.push(makeMatch('HARD_DENY', 'deny.git_config_write', `无法静态确认的动态 git 子命令 ${sub}`));
     return hits;
   }
-  if (sawUnknownGlobalFlag && !/^[a-z][a-z0-9-]*$/.test(sub)) {
-    hits.push(makeMatch('ASK_BOSS', 'ask.unknown_tool', `含未知全局参数的 git 命令（子命令候选 ${sub}）`));
-  }
-
-  if (sub === 'push' || sub === 'send-pack') {
-    if (!hits.some((h) => h.ruleId === 'deny.git_push')) {
-      hits.push(makeMatch('HARD_DENY', 'deny.git_push', 'git push / send-pack 只能由老板确认后经 Daemon 执行'));
-    }
+  if (!isKnownSub) {
+    hits.push(makeMatch('HARD_DENY', 'deny.git_alias_or_unknown', `非白名单内置 git 子命令或自定义别名（git ${sub}）`));
     return hits;
   }
+
   if (sub === 'reset' && subArgs.some((a) => a === '--hard')) {
     hits.push(makeMatch('HARD_DENY', 'deny.git_reset_hard', 'git reset --hard'));
     return hits;
@@ -1016,22 +1122,28 @@ function checkGitCommand(args: readonly string[], envAssigns: readonly EnvAssign
     return hits;
   }
   if (sub === 'branch') {
-    const mutating = subArgs.some((a) => a === '-f' || a === '--force' || a === '-M' || a === '-D' || a === '-C' || a === '--move' || a === '--copy');
+    const mutating = subArgs.some(
+      (a) =>
+        a === '--force' ||
+        a === '--move' ||
+        a === '--copy' ||
+        a === '--delete' ||
+        /^-[a-zA-Z]*[fMDdmC]/.test(a),
+    );
     if (mutating) {
-      hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '强制改写或删除 git 分支引用（git branch）'));
+      hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '改写、重命名或删除 git 分支引用（git branch）'));
     }
     return hits;
   }
-  // M8：等效引用改写子命令
-  if (sub === 'checkout' && subArgs.includes('-B')) {
+  if (sub === 'checkout' && subArgs.some((a) => /^-[a-zA-Z]*B/.test(a))) {
     hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '强制重置分支引用（git checkout -B）'));
     return hits;
   }
-  if (sub === 'switch' && (subArgs.includes('-C') || subArgs.includes('--force-create'))) {
+  if (sub === 'switch' && subArgs.some((a) => a === '--force-create' || /^-[a-zA-Z]*C/.test(a))) {
     hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '强制重置分支引用（git switch -C）'));
     return hits;
   }
-  if (sub === 'tag' && subArgs.some((a) => a === '-f' || a === '--force' || a === '-d' || a === '--delete')) {
+  if (sub === 'tag' && subArgs.some((a) => a === '--force' || a === '--delete' || /^-[a-zA-Z]*[fd]/.test(a))) {
     hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '强制改写或删除 git tag 引用（git tag）'));
     return hits;
   }
@@ -1043,8 +1155,7 @@ function checkGitCommand(args: readonly string[], envAssigns: readonly EnvAssign
     hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '销毁 git reflog 历史（git reflog）'));
     return hits;
   }
-  if (sub === 'fetch') {
-    // `git fetch <repo> +HEAD:refs/heads/main` 等带非空目标 refspec 的写法等价于 update-ref
+  if (sub === 'fetch' || sub === 'pull') {
     const pos = subArgs.filter((a) => !a.startsWith('-'));
     const writesLocalRef = pos.slice(1).some((refspec) => {
       const colonIdx = refspec.indexOf(':');
@@ -1053,7 +1164,7 @@ function checkGitCommand(args: readonly string[], envAssigns: readonly EnvAssign
       return dst.length > 0 && !dst.startsWith('refs/remotes/');
     });
     if (writesLocalRef) {
-      hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', '通过 git fetch refspec 改写本地分支引用'));
+      hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', `通过 git ${sub} refspec 改写本地分支引用`));
     }
     return hits;
   }
@@ -1141,6 +1252,10 @@ function checkRmArgs(args: readonly string[], ctx: RiskContext): RmCheckResult {
   let unsafeForUnsandboxed = false;
 
   for (const t of targets) {
+    // B4：拦截 ~user / ~user/ / ~+ / ~- 等非 `~/` 前缀的波浪号展开（避免误删任意用户主目录）
+    if (t.startsWith('~') && t !== '~' && !t.startsWith('~/')) {
+      return { kind: 'root_or_home', unsafeForUnsandboxed: true };
+    }
     // 先把字面 $HOME / ~ 替换为 home 后，检查是否仍含其他未展开变量或通配符
     const afterHome = t.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, '');
     if (/[`$*?[\]{}]/.test(afterHome)) unsafeForUnsandboxed = true;
@@ -1155,7 +1270,8 @@ function checkRmArgs(args: readonly string[], ctx: RiskContext): RmCheckResult {
     ) {
       return { kind: 'root_or_home', unsafeForUnsandboxed: true };
     }
-    if (!isInside(resolved, worktree)) {
+    // Worktree 根目录自身（如 `rm -rf .`）或 Worktree 外路径在 unsandboxed 下均保留 ASK_BOSS
+    if (resolved === worktree || !isInside(resolved, worktree)) {
       unsafeForUnsandboxed = true;
     }
   }
@@ -1174,10 +1290,6 @@ function evaluateBashMatches(command: string, ctx: RiskContext): RiskMatch[] {
   const credential = mentionsHomePath(command, ctx.homeDir, AGENT_CREDENTIAL_PATHS);
   if (credential) {
     hits.push(makeMatch('HARD_DENY', 'deny.agent_credentials', `命令涉及 Agent 工具凭据 ~/${credential}`));
-  }
-  // H2 跨段兜底（防 `export GIT_CONFIG_COUNT=1 ...; git p`）
-  if (GLOBAL_DANGEROUS_GIT_ENV_RE.test(command)) {
-    hits.push(makeMatch('HARD_DENY', 'deny.git_config_write', '命令设置危险 GIT_CONFIG_* / GIT_EXEC_PATH / GIT_SSH_COMMAND 环境变量'));
   }
 
   const parsed = parseShellCommand(command);
@@ -1199,7 +1311,13 @@ function evaluateBashMatches(command: string, ctx: RiskContext): RiskMatch[] {
     }
   }
 
-  for (const seg of [...parsed.segments, ...extraSegments]) {
+  const allSegments = [...parsed.segments, ...extraSegments];
+  const mentionsGitSegment = allSegments.some((s) => tokenizeShell(s).some((t) => path.basename(t) === 'git'));
+  if (mentionsGitSegment && GLOBAL_HOME_ENV_ASSIGN_RE.test(command)) {
+    hits.push(makeMatch('HARD_DENY', 'deny.git_config_write', '命令通过修改 HOME / XDG_CONFIG_HOME 影响 git 配置'));
+  }
+
+  for (const seg of allSegments) {
     const tokens = tokenizeShell(seg);
     const stripped = stripCommandWrappers(tokens);
     if (!stripped) continue;
@@ -1208,9 +1326,30 @@ function evaluateBashMatches(command: string, ctx: RiskContext): RiskMatch[] {
       hits.push(makeMatch('ASK_BOSS', 'ask.system_install', '系统级安装或提权'));
     }
 
-    const { cmd, args, envAssigns } = stripped;
+    const { cmd, rawCmd, args, envAssigns } = stripped;
     if (isStdinShellCommand(stripped, seg) && !hits.some((h) => h.ruleId === 'ask.dynamic_shell')) {
       hits.push(makeMatch('ASK_BOSS', 'ask.dynamic_shell', `向 ${cmd} 经标准输入注入命令执行`));
+    }
+
+    // B1-2：动态命令名（如 `$g push`、`$(echo git) push`）fail-closed
+    if (rawCmd === '__SUBST__' || /[$`]/.test(rawCmd)) {
+      if (args.some((a) => a === 'push' || a === 'send-pack')) {
+        hits.push(makeMatch('HARD_DENY', 'deny.git_push', `动态命令 ${rawCmd} 携带 git push / send-pack 参数`));
+      } else if (args.some((a) => a === 'update-ref')) {
+        hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', `动态命令 ${rawCmd} 携带 update-ref 参数`));
+      } else if (args.some((a) => a === '--hard')) {
+        hits.push(makeMatch('HARD_DENY', 'deny.git_reset_hard', `动态命令 ${rawCmd} 携带 --hard 参数`));
+      } else {
+        hits.push(makeMatch('ASK_BOSS', 'ask.dynamic_command', `无法静态确认的动态命令名 ${rawCmd}`));
+      }
+      continue;
+    }
+
+    if (cmd === 'export' || cmd === 'declare' || cmd === 'typeset') {
+      if (args.some((a) => GLOBAL_DANGEROUS_GIT_ENV_ASSIGN_RE.test(a))) {
+        hits.push(makeMatch('HARD_DENY', 'deny.git_config_write', '通过 export/declare 设置危险 GIT_* 环境变量'));
+      }
+      continue;
     }
 
     if (cmd === 'git') {
@@ -1223,7 +1362,7 @@ function evaluateBashMatches(command: string, ctx: RiskContext): RiskMatch[] {
           makeMatch(
             'ASK_BOSS',
             rmRes.unsafeForUnsandboxed ? 'ask.bulk_delete_outside' : 'ask.bulk_delete',
-            rmRes.unsafeForUnsandboxed ? '递归删除（含变量/通配符或 Worktree 外路径）' : '递归删除',
+            rmRes.unsafeForUnsandboxed ? '递归删除（含变量/通配符、Worktree 根或外部路径）' : '递归删除',
           ),
         );
       }
@@ -1252,6 +1391,12 @@ function evaluateBashMatches(command: string, ctx: RiskContext): RiskMatch[] {
       if (['install', 'upgrade', 'uninstall'].includes(sub)) {
         hits.push(makeMatch('ASK_BOSS', 'ask.system_install', '系统级安装或提权'));
       }
+    } else if (!NON_EXEC_TEXT_CMDS.has(cmd)) {
+      // B1-1：未知执行包装器兜底——段内若出现独立 `git` token，将其后参数送入 checkGitCommand 完整检查
+      const embeddedGitIdx = args.findIndex((a) => path.basename(a) === 'git');
+      if (embeddedGitIdx !== -1) {
+        hits.push(...checkGitCommand(args.slice(embeddedGitIdx + 1), envAssigns));
+      }
     }
 
     if (/(^|\s)(cat|less|head|tail|grep|source|\.)\s+\S*(\.env(\.\S*)?|\.pem|\.key)(\s|$)/.test(seg)) {
@@ -1260,6 +1405,11 @@ function evaluateBashMatches(command: string, ctx: RiskContext): RiskMatch[] {
         hits.push(makeMatch('ASK_BOSS', 'ask.sensitive_file', `读取未审计的敏感文件 ${file}`));
       }
     }
+  }
+
+  // H2 / B2：跨段赋值兜底（仅匹配 `KEY=` 形式，防误拒 `rg GIT_SSH_COMMAND`；放在段检查之后以保留 `GIT_DIR=... git push` 主规则）
+  if (GLOBAL_DANGEROUS_GIT_ENV_ASSIGN_RE.test(command)) {
+    hits.push(makeMatch('HARD_DENY', 'deny.git_config_write', '命令赋值危险 GIT_* 环境变量'));
   }
 
   return hits.length ? hits : [makeMatch('ALLOW', 'allow.bash', 'Worktree 内常规命令')];

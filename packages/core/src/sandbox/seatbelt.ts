@@ -179,15 +179,15 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, runTmpDir: string): 
   }
 
   if (policy.hardenProcessAndMach !== false) {
-    // 2026-12-16 H4 实测加固：
-    // 1. 禁跨进程信号仅放行 self 与直接 children（防沙箱内 kill -USR1 唤醒外部 Node 9229 调试口；
-    //    实测不放开 target pgrp，避免非 detached 启动时误放行向父进程 Daemon 发信号）；
+    // 2026-12-16 H4 + M4 实测加固：
+    // 1. (deny signal) + (allow signal (target same-sandbox))：
+    //    实测阻断向外部进程、非 detached 父进程（Daemon）与跨沙箱实例发送 SIGUSR1/SIGTERM，
+    //    同时完整保留同一沙箱进程树内（含 detached 子进程组中的孙进程）信号回收，无孤儿进程残留；
     // 2. 禁 LaunchServices / lsd.* / coreservices.* / launchd.domain.user / AppleEvents Mach 查找，
     //    叠加原生 (deny lsopen) 与 (deny appleevent-send)，并禁 exec launchctl/open/osascript（防拷贝重签二进制逃逸）；
     lines.push(
       '(deny signal)',
-      '(allow signal (target self))',
-      '(allow signal (target children))',
+      '(allow signal (target same-sandbox))',
       '(deny lsopen)',
       '(deny appleevent-send)',
       '(deny mach-lookup (global-name-prefix "com.apple.lsd.") (global-name-prefix "com.apple.coreservices.") (global-name "com.apple.xpc.launchd.domain.user") (global-name "com.apple.appleevents"))',

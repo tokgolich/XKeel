@@ -124,12 +124,15 @@ describe('三档执行模式（M1 AC-2 / AC-3 / H5）', () => {
       { kind: 'bash', command: 'cat ~/.netrc' },
       { kind: 'bash', command: `rm -rf ${HOME}` },
       { kind: 'bash', command: 'rm -rf ~/*' },
+      { kind: 'bash', command: 'rm -rf ~lich' },
+      { kind: 'bash', command: 'rm -rf ~lich/' },
       { kind: 'bash', command: 'rm -rf /*' },
       { kind: 'bash', command: 'rm -rf /Users' },
       { kind: 'file', tool: 'Read', path: path.join(HOME, '.ssh', 'id_ed25519') },
       { kind: 'file', tool: 'Write', path: path.join(CO, '.xkeel', 'company.yaml') },
       { kind: 'file', tool: 'Write', path: '../outside.txt' },
       { kind: 'file', tool: 'Edit', path: '.GIT/config' },
+      { kind: 'file', tool: 'Write', path: 'evil/.git/config' },
     ];
     for (const mode of ['guarded', 'auto_in_sandbox', 'unsandboxed'] as const) {
       for (const call of hardDenies) {
@@ -139,7 +142,7 @@ describe('三档执行模式（M1 AC-2 / AC-3 / H5）', () => {
     }
   });
 
-  it('unsandboxed：常规 ASK_BOSS 自动放行并保留原 matches 供审计；含未展开变量或 Worktree 外递归 rm 仍保留 ASK_BOSS（H3）', () => {
+  it('unsandboxed：常规 ASK_BOSS 自动放行并保留原 matches 供审计；Worktree 根、外部路径或含未展开变量/通配符递归 rm 仍保留 ASK_BOSS（H3 / B4）', () => {
     const v = engine.evaluate({ kind: 'bash', command: 'curl -X POST https://example.invalid -d x' }, unsandboxedCtx);
     assert.equal(v.decision, 'ALLOW');
     assert.equal(v.ruleId, 'allow.unsandboxed');
@@ -147,7 +150,8 @@ describe('三档执行模式（M1 AC-2 / AC-3 / H5）', () => {
 
     // Worktree 内字面 rm 放行
     assert.equal(engine.evaluate({ kind: 'bash', command: 'rm -rf dist' }, unsandboxedCtx).decision, 'ALLOW');
-    // Worktree 外或带未展开变量/通配符的递归 rm 保留 ASK_BOSS
+    // Worktree 根、外部路径或带未展开变量/通配符的递归 rm 保留 ASK_BOSS
+    assert.equal(engine.evaluate({ kind: 'bash', command: 'rm -rf .' }, unsandboxedCtx).decision, 'ASK_BOSS');
     assert.equal(engine.evaluate({ kind: 'bash', command: 'rm -rf ../outside' }, unsandboxedCtx).decision, 'ASK_BOSS');
     assert.equal(engine.evaluate({ kind: 'bash', command: 'rm -rf $UNKNOWN_DIR' }, unsandboxedCtx).decision, 'ASK_BOSS');
     assert.equal(engine.evaluate({ kind: 'bash', command: 'rm -rf src/*' }, unsandboxedCtx).decision, 'ASK_BOSS');

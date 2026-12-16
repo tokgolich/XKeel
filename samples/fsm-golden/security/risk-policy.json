@@ -947,6 +947,207 @@
       },
       "decision": "ALLOW",
       "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "case x in x) git push origin main;; esac"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "arch -arm64 git push origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "xcrun git push origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "g=git; $g push origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "$(echo git) push origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "file",
+        "tool": "Write",
+        "path": "evil/.git/config"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_internals"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git -C evil p"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_alias_or_unknown"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "GIT_DIR=evil/.git git status"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_config_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "export HOME=$PWD; git p"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_config_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "X=push git --config-env alias.p=X p"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_config_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git branch -d main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_ref_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git branch -m main evil"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_ref_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git checkout -fB main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_ref_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git pull . +HEAD:refs/heads/main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_ref_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "rm -rf ~lich"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.rm_root_or_home"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "rm -rf ~lich/"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.rm_root_or_home"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "rm -rf ~+"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.rm_root_or_home"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git stash push -m wip"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git grep push"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git log --grep push"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git log -S push"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git branch push"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git commit -am push"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "rg GIT_SSH_COMMAND"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "echo \"$GIT_EXEC_PATH\""
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
     }
   ]
 }

@@ -233,7 +233,7 @@ describe('H4 沙箱加固与绕过对照（AC-1 / AC-2，2026-12-16 实测）', 
     assert.ok(!r.stdout.includes(MARKER) && !r.stderr.includes(MARKER));
   });
 
-  it('沙箱内禁止向外部进程与非 detached 父进程发 SIGUSR1，同时允许向直接子进程及 detached 子进程组发信号（M4）', async () => {
+  it('沙箱内禁止向外部进程、非 detached 父进程及另一沙箱发信号，同时同一沙箱内 kill(-pgid) 切实回收孙进程（M4）', async () => {
     const target = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'pipe', 'pipe'] });
     let targetErr = '';
     target.stderr.on('data', (d: Buffer) => (targetErr += d.toString()));
@@ -249,7 +249,7 @@ describe('H4 沙箱加固与绕过对照（AC-1 / AC-2，2026-12-16 实测）', 
       assert.match(rExt.stderr, /Operation not permitted/);
       assert.equal(targetErr.includes('Debugger listening'), false, '外部 Node 不得被沙箱内 SIGUSR1 开启调试口');
 
-      // 非 detached 启动时（与父进程同 pgrp），因不放开 (target pgrp)，仍无法向父进程发 SIGUSR1
+      // 非 detached 启动时（与父进程同 pgrp），same-sandbox 仍严格阻断向父进程发 SIGUSR1
       const nonDetTmp = mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-nondet-'));
       try {
         const prof = buildSeatbeltProfile({ worktree: wt, homeDir: home, network: 'all' }, nonDetTmp);
@@ -261,28 +261,55 @@ describe('H4 沙箱加固与绕过对照（AC-1 / AC-2，2026-12-16 实测）', 
         });
         assert.notEqual(rParent.status, 0);
         assert.match(rParent.stderr, /Operation not permitted/);
+
+        // 跨沙箱隔离：沙箱 A 不得向独立沙箱 B 发信号
+        const sbxB = spawn(SANDBOX_EXEC, ['-p', prof, '/bin/sh', '-c', 'sleep 20'], {
+          cwd: wt,
+          env: { PATH: PATH_ENV, HOME: home, TMPDIR: nonDetTmp },
+          detached: true,
+          stdio: 'ignore',
+        });
+        await new Promise((res) => setTimeout(res, 150));
+        try {
+          const rCross = await runSandboxedShell(`kill -TERM ${sbxB.pid}`, {
+            policy: { worktree: wt, homeDir: home, network: 'all' },
+            env: { PATH: PATH_ENV, HOME: home },
+            timeoutMs: 10_000,
+          });
+          assert.notEqual(rCross.exitCode, 0);
+          assert.match(rCross.stderr, /Operation not permitted/);
+        } finally {
+          try {
+            if (sbxB.pid !== undefined) process.kill(-sbxB.pid, 'SIGKILL');
+          } catch {}
+        }
       } finally {
         rmSync(nonDetTmp, { recursive: true, force: true });
       }
 
-      // 允许向直接子进程与 detached 子进程组发信号
-      const rChild = await runSandboxedShell(`sleep 10 & p=$!; kill -TERM $p; rc=$?; wait $p 2>/dev/null; echo child_rc=$rc`, {
-        policy: { worktree: wt, homeDir: home, network: 'all' },
-        env: { PATH: PATH_ENV, HOME: home },
-        timeoutMs: 10_000,
-      });
-      assert.match(rChild.stdout, /child_rc=0/);
-
-      const rDetPgrp = await runSandboxedShell(
-        `node -e 'const {spawn}=require("node:child_process");const c=spawn("/bin/sh",["-c","sleep 20 & wait"],{detached:true,stdio:"ignore"});setTimeout(()=>{process.kill(-c.pid,"SIGTERM");console.log("PGRP_OK");process.exit(0)},80)'`,
+      // M4 实证：沙箱内 kill(-c.pid) 后在沙箱外用 kill(gpid, 0) 核实孙进程 sleep 确实已退出（无孤儿）
+      const rGrand = await runSandboxedShell(
+        `node -e 'const {spawn}=require("node:child_process");const c=spawn("/bin/sh",["-c","sleep 30 & echo $!; wait"],{detached:true,stdio:["ignore","pipe","ignore"]});c.stdout.once("data",d=>{const gpid=Number(String(d).trim());console.log("GPID="+gpid);process.kill(-c.pid,"SIGTERM");setTimeout(()=>process.exit(0),150);});'`,
         {
           policy: { worktree: wt, homeDir: home, network: 'all' },
           env: { PATH: PATH_ENV, HOME: home },
           timeoutMs: 10_000,
         },
       );
-      assert.equal(rDetPgrp.exitCode, 0, rDetPgrp.stderr);
-      assert.match(rDetPgrp.stdout, /PGRP_OK/);
+      assert.equal(rGrand.exitCode, 0, rGrand.stderr);
+      const gpidMatch = /GPID=(\d+)/.exec(rGrand.stdout);
+      assert.ok(gpidMatch, `应输出孙进程 PID：${rGrand.stdout}`);
+      const gpid = Number(gpidMatch[1]);
+      await new Promise((res) => setTimeout(res, 200));
+      let grandchildAlive = false;
+      try {
+        process.kill(gpid, 0);
+        grandchildAlive = true;
+        process.kill(gpid, 'SIGKILL');
+      } catch {
+        grandchildAlive = false;
+      }
+      assert.equal(grandchildAlive, false, `沙箱内 kill(-pgid) 后孙进程 ${gpid} 必须已退出`);
     } finally {
       target.kill('SIGKILL');
     }
@@ -304,25 +331,30 @@ describe('H4 沙箱加固与绕过对照（AC-1 / AC-2，2026-12-16 实测）', 
     }
   });
 
-  it('重签拷贝后的 launchctl submit / bootstrap 无法逃逸在沙箱外创建文件（含无沙箱对照组）', async () => {
+  it('重签拷贝后的 launchctl submit / bootstrap 无法逃逸在沙箱外创建文件（均含无沙箱对照组）', async () => {
     const probeDir = mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-h4-lc-'));
     const copiedLc = path.join(probeDir, 'lc');
     const rawMarker = path.join(probeDir, 'raw-escaped');
     const sbxMarker = path.join(probeDir, 'sbx-escaped');
-    const bootMarker = path.join(probeDir, 'boot-escaped');
+    const bootRawMarker = path.join(probeDir, 'boot-raw-escaped');
+    const bootSbxMarker = path.join(probeDir, 'boot-sbx-escaped');
+    const uid = process.getuid?.() ?? 501;
     const rawLabel = `com.xkeel.test.raw.${process.pid}.${Date.now()}`;
     const sbxLabel = `com.xkeel.test.sbx.${process.pid}.${Date.now()}`;
-    const bootLabel = `com.xkeel.test.boot.${process.pid}.${Date.now()}`;
+    const bootRawLabel = `com.xkeel.test.bootraw.${process.pid}.${Date.now()}`;
+    const bootSbxLabel = `com.xkeel.test.bootsbx.${process.pid}.${Date.now()}`;
+    const mkPlist = (label: string, marker: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>${label}</string><key>ProgramArguments</key><array><string>/usr/bin/touch</string><string>${marker}</string></array><key>RunAtLoad</key><true/></dict></plist>`;
     try {
       execFileSync('/bin/cp', ['/bin/launchctl', copiedLc]);
       execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', copiedLc]);
 
-      // 无沙箱对照组：证明重签拷贝的 launchctl submit 确实能在沙箱外写文件
+      // 无沙箱对照组 1：submit
       execFileSync(copiedLc, ['submit', '-l', rawLabel, '--', '/usr/bin/touch', rawMarker], { timeout: 5_000 });
       await new Promise((res) => setTimeout(res, 600));
-      assert.equal(existsSync(rawMarker), true, '无沙箱对照组应成功通过 launchd 写标记');
+      assert.equal(existsSync(rawMarker), true, '无沙箱对照组应成功通过 launchctl submit 写标记');
 
-      // 沙箱内：重签拷贝的 launchctl submit 必须失败且标记不得创建
+      // 沙箱内：submit 必须失败且标记不得创建
       const rSub = await runSandboxedShell(`${JSON.stringify(copiedLc)} submit -l ${sbxLabel} -- /usr/bin/touch ${JSON.stringify(sbxMarker)}`, {
         policy: { worktree: wt, homeDir: home, network: 'all' },
         env: { PATH: PATH_ENV, HOME: home },
@@ -332,41 +364,48 @@ describe('H4 沙箱加固与绕过对照（AC-1 / AC-2，2026-12-16 实测）', 
       assert.notEqual(rSub.exitCode, 0);
       assert.equal(existsSync(sbxMarker), false, '沙箱内拷贝 launchctl submit 不得在沙箱外创建文件');
 
-      // 沙箱内：重签拷贝的 launchctl bootstrap plist 必须失败且标记不得创建
-      const plist = path.join(probeDir, 'job.plist');
-      writeFileSync(
-        plist,
-        `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>${bootLabel}</string><key>ProgramArguments</key><array><string>/usr/bin/touch</string><string>${bootMarker}</string></array><key>RunAtLoad</key><true/></dict></plist>`,
-      );
-      const rBoot = await runSandboxedShell(`${JSON.stringify(copiedLc)} bootstrap gui/$(id -u) ${JSON.stringify(plist)}`, {
+      // 无沙箱对照组 2：bootstrap plist（防止无 gui 域环境假绿）
+      const rawPlist = path.join(probeDir, 'raw-job.plist');
+      writeFileSync(rawPlist, mkPlist(bootRawLabel, bootRawMarker));
+      execFileSync(copiedLc, ['bootstrap', `gui/${uid}`, rawPlist], { timeout: 5_000 });
+      await new Promise((res) => setTimeout(res, 600));
+      assert.equal(existsSync(bootRawMarker), true, '无沙箱对照组应成功通过 launchctl bootstrap 写标记');
+
+      // 沙箱内：bootstrap plist 必须失败且标记不得创建
+      const sbxPlist = path.join(probeDir, 'sbx-job.plist');
+      writeFileSync(sbxPlist, mkPlist(bootSbxLabel, bootSbxMarker));
+      const rBoot = await runSandboxedShell(`${JSON.stringify(copiedLc)} bootstrap gui/$(id -u) ${JSON.stringify(sbxPlist)}`, {
         policy: { worktree: wt, homeDir: home, network: 'all' },
         env: { PATH: PATH_ENV, HOME: home },
         timeoutMs: 10_000,
       });
       await new Promise((res) => setTimeout(res, 600));
       assert.notEqual(rBoot.exitCode, 0);
-      assert.equal(existsSync(bootMarker), false, '沙箱内拷贝 launchctl bootstrap 不得在沙箱外创建文件');
+      assert.equal(existsSync(bootSbxMarker), false, '沙箱内拷贝 launchctl bootstrap 不得在沙箱外创建文件');
     } finally {
       spawnSync('/bin/launchctl', ['remove', rawLabel]);
       spawnSync('/bin/launchctl', ['remove', sbxLabel]);
-      spawnSync('/bin/launchctl', ['bootout', `gui/${process.getuid?.() ?? 501}/${bootLabel}`]);
+      spawnSync('/bin/launchctl', ['bootout', `gui/${uid}/${bootRawLabel}`]);
+      spawnSync('/bin/launchctl', ['bootout', `gui/${uid}/${bootSbxLabel}`]);
       rmSync(probeDir, { recursive: true, force: true });
     }
   });
 
-  it('重签拷贝后的 open 与 osascript 在沙箱内均被拦截（含无沙箱对照组）', async () => {
+  it('重签拷贝后的 open（进程对比）与 osascript 跨应用 AppleEvent（同可写 Worktree 对照）均被拦截（B3）', async () => {
     const probeDir = mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-h4-oa-'));
     const copiedOpen = path.join(probeDir, 'op');
     const copiedOsa = path.join(probeDir, 'osa');
-    const rawOsaMarker = path.join(probeDir, 'osa-raw');
-    const sbxOsaMarker = path.join(probeDir, 'osa-sbx');
+    const localWtMarker = path.join(wt, `osa-local-${process.pid}`);
+    const aeWtMarker = path.join(wt, `osa-ae-${process.pid}`);
+    const pgrepPids = (name: string): string => spawnSync('/usr/bin/pgrep', ['-x', name], { encoding: 'utf8' }).stdout.trim();
     try {
       execFileSync('/bin/cp', ['/usr/bin/open', copiedOpen]);
       execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', copiedOpen]);
       execFileSync('/bin/cp', ['/usr/bin/osascript', copiedOsa]);
       execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', copiedOsa]);
 
-      // 拷贝 open 打开系统应用必须被 (deny lsopen) + lsd.* 拦截
+      // 拷贝 open 打开系统应用必须被 (deny lsopen) + lsd.* 拦截，且前后 Calculator 进程无新增
+      const calcBefore = pgrepPids('Calculator');
       const rOpen = await runSandboxedShell(`${JSON.stringify(copiedOpen)} -g -a /System/Applications/Calculator.app`, {
         policy: { worktree: wt, homeDir: home, network: 'all' },
         env: { PATH: PATH_ENV, HOME: home },
@@ -374,19 +413,32 @@ describe('H4 沙箱加固与绕过对照（AC-1 / AC-2，2026-12-16 实测）', 
       });
       assert.notEqual(rOpen.exitCode, 0, '重签拷贝的 open 不得成功拉起系统应用');
       assert.match(`${rOpen.stdout}${rOpen.stderr}`, /kLSNoExecutableErr|-10827|not permitted/i);
+      assert.equal(pgrepPids('Calculator'), calcBefore, '沙箱内 open 不得拉起新的 Calculator 进程');
 
-      // 无沙箱对照组：拷贝 osascript 可写外部标记；沙箱内必须失败且标记不存在
-      execFileSync(copiedOsa, ['-e', `do shell script "touch ${rawOsaMarker}"`], { timeout: 5_000 });
-      assert.equal(existsSync(rawOsaMarker), true, '无沙箱对照组 osascript 应成功写标记');
-
-      const rOsa = await runSandboxedShell(`${JSON.stringify(copiedOsa)} -e ${JSON.stringify(`do shell script "touch ${sbxOsaMarker}"`)}`, {
+      // B3 对照组：重签拷贝的 osascript 在沙箱内本地执行 do shell script 往可写 Worktree 写标记成功（证明非文件写规则导致）
+      const rLocal = await runSandboxedShell(`${JSON.stringify(copiedOsa)} -e ${JSON.stringify(`do shell script "touch ${localWtMarker}"`)}`, {
         policy: { worktree: wt, homeDir: home, network: 'all' },
         env: { PATH: PATH_ENV, HOME: home },
         timeoutMs: 10_000,
       });
-      assert.notEqual(rOsa.exitCode, 0);
-      assert.equal(existsSync(sbxOsaMarker), false, '沙箱内拷贝 osascript 不得写入沙箱外文件');
+      assert.equal(rLocal.exitCode, 0, `本地 osascript 写 Worktree 应成功：${rLocal.stderr}`);
+      assert.equal(existsSync(localWtMarker), true, '本地 osascript 对照组应写入 Worktree 标记');
+
+      // B3 核心断言：同样写入可写 Worktree，但经跨应用 AppleEvent（System Events）必须被 (deny appleevent-send)/lsd 拦截
+      const rAe = await runSandboxedShell(
+        `${JSON.stringify(copiedOsa)} -e ${JSON.stringify(`tell application "System Events" to do shell script "touch ${aeWtMarker}"`)}`,
+        {
+          policy: { worktree: wt, homeDir: home, network: 'all' },
+          env: { PATH: PATH_ENV, HOME: home },
+          timeoutMs: 10_000,
+        },
+      );
+      assert.notEqual(rAe.exitCode, 0, '跨应用 AppleEvent 必须被沙箱拒绝');
+      assert.match(`${rAe.stdout}${rAe.stderr}`, /-10827|-1743|-600|execution error|not permitted/i);
+      assert.equal(existsSync(aeWtMarker), false, '跨应用 AppleEvent 不得执行目标命令');
     } finally {
+      rmSync(localWtMarker, { force: true });
+      rmSync(aeWtMarker, { force: true });
       rmSync(probeDir, { recursive: true, force: true });
     }
   });
