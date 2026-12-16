@@ -2,8 +2,8 @@
  * Daemon HTTP API（Hono）。
  * 防线顺序：Host 校验（防 DNS rebinding）→ 写操作 Origin 校验（防 CSRF）→ 鉴权级别（boss / read）→ Zod 校验请求体。
  */
-import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
@@ -11,8 +11,9 @@ import { getCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 
+import { runGit, TASK_TERMINAL_STATES, type ExecutionMode, type InputTrust } from '@xkeel/core';
 import type { ConfigStore } from '../config/company-config.ts';
-import { ConcurrentUpdateError, PrimaryThreadError, USAGE_GROUPS, type ChatImageAttachment, type PlanRow, type Store, type TaskRow } from '../db/store.ts';
+import { ConcurrentUpdateError, PrimaryThreadError, USAGE_GROUPS, type ChatImageAttachment, type PlanRow, type ProjectTrustGrant, type Store, type TaskRow } from '../db/store.ts';
 import type { BotChatDesk } from '../company/bot-chat.ts';
 import { bossAnswerEntry } from '../company/knowledge.ts';
 import { DecisionBody } from '../company/proposals.ts';
@@ -24,11 +25,11 @@ import { EXTERNAL_MCP_TOOLS, handleExternalClientMcp } from '../mcp/external-cli
 import { detectParallelPathConflicts } from '../runtime/path-conflict.ts';
 import { handleManagerMcp, MANAGER_MCP_TOOLS } from '../mcp/manager-mcp.ts';
 import { loadKnowledge } from '../company/knowledge.ts';
-import { permissionsOf } from '../config/company-config.ts';
-import { TASK_TERMINAL_STATES } from '@xkeel/core';
+import { canonicalizeSecurityPath, permissionsOf } from '../config/company-config.ts';
 import { mountStatic } from './static.ts';
 import { evidenceSuspicions } from '../company/evidence.ts';
 import { CommandInvalidError, CommandRejectedError, type Orchestrator } from '../runtime/orchestrator.ts';
+import { createUnsandboxedGrant, evaluateUnsandboxedGrant, type TrustGrantEvaluation } from '../runtime/trust-grants.ts';
 import type { AutomationScheduler } from '../runtime/automations.ts';
 import { appendMemory, PROFILE_LIMITS, ProfileError, profileAt, profileView, restoreProfile, saveProfile, type ProfileKind } from '../company/profile.ts';
 import { AnswersSchema, knowledgeOfAnswers, questionOfBossAsk, questionsOfResult } from '../company/questions.ts';
@@ -36,6 +37,7 @@ import type { EventBus, StoredEvent } from '../events/bus.ts';
 import { SESSION_COOKIE, type AuthLevel, type Sessions } from '../auth/sessions.ts';
 import { BOSS_PLAN_EVENTS, BOSS_TASK_EVENTS, IllegalTransitionError, NotFoundError, type Workflow } from '../domain/workflow.ts';
 import { XKEEL_VERSION } from '../version.ts';
+import { isCliSocketRequest } from './cli-socket.ts';
 
 export interface AppDeps {
   readonly store: Store;
@@ -49,19 +51,67 @@ export interface AppDeps {
   readonly automations: AutomationScheduler;
   /** 实际监听端口：Host / Origin 白名单据此计算 */
   readonly port: number;
+  /** Daemon 运行态目录：透传给 writeCompanyFiles 防白名单校验漏拦自定义 dataDir（T004 M4） */
+  readonly dataDir?: string;
   /** 控制台静态文件目录（packages/web/dist）；null 表示不托管 */
   readonly webDir?: string | null;
   /** SSE 心跳间隔，默认 15 秒（测试可调小） */
   readonly heartbeatMs?: number;
 }
 
+/** 与 T006 并行解耦的 Orchestrator 过夜扩展契约（鸭子类型，T006 合入前自动走安全兜底） */
+interface OvernightOrchestratorExt {
+  setPlanOvernight?(
+    planId: string,
+    opts: { enabled: boolean; deadlineAt?: string | null; maxOvernightMs?: number; maxCrashResumes?: number; maxAutoResumes?: number },
+  ): Promise<PlanRow>;
+  unfreezePlan?(planId: string): Promise<PlanRow>;
+  runPlanReadiness?(
+    planId: string,
+    opts: { stage: 'pre_dispatch' | 'pre_execute'; skipVerifyProbe?: boolean },
+  ): Promise<{
+    ok: boolean;
+    stage: 'pre_dispatch' | 'pre_execute';
+    blockers: readonly { code: string; message: string; hint?: string }[];
+    warnings: readonly { code: string; message: string; hint?: string }[];
+    checks: Record<string, unknown>;
+  }>;
+  getSleepGuardStatus?(): { active: boolean; supported: boolean; pid: number | null; activeCount: number; warning?: string };
+  createPlan(input: { projectId: string; title: string; goal: string; inputTrust?: InputTrust }): Promise<PlanRow>;
+  addTask(
+    planId: string,
+    input: { title: string; brief: string; employeeId: string | null; dependsOn: readonly string[]; ownedPaths?: readonly string[]; requestedMode?: ExecutionMode | null },
+  ): Promise<TaskRow>;
+  directDispatch(input: {
+    projectId: string;
+    title: string;
+    brief: string;
+    employeeId: string;
+    ownedPaths?: readonly string[] | undefined;
+    wallClockMs?: number | undefined;
+    inputTrust?: InputTrust;
+    requestedMode?: ExecutionMode | null;
+  }): Promise<{ plan: PlanRow; task: TaskRow }>;
+}
+
+export type TrustGrantStatus = 'none' | 'active' | 'revoked' | 'expired' | 'invalid';
+
+export type RequiredAuth = 'read' | 'cli_or_boss' | 'cli_only' | 'boss';
+
 type Env = { Variables: { auth: AuthLevel } };
 export type AppEnv = Env;
 
 const ProjectId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
 const Note = z.string().trim().min(1).max(20_000).optional();
+const ExecutionModeParam = z.enum(['guarded', 'auto_in_sandbox', 'unsandboxed']);
+const InputTrustParam = z.enum(['trusted_local', 'untrusted_external']);
 const CreatePlanBody = z
-  .object({ projectId: ProjectId, title: z.string().trim().min(1).max(200), goal: z.string().trim().min(1).max(20_000) })
+  .object({
+    projectId: ProjectId,
+    title: z.string().trim().min(1).max(200),
+    goal: z.string().trim().min(1).max(20_000),
+    inputTrust: InputTrustParam.optional(),
+  })
   .strict();
 const AddTaskBody = z
   .object({
@@ -69,6 +119,7 @@ const AddTaskBody = z
     brief: z.string().trim().min(1).max(20_000),
     employeeId: z.string().min(1).max(100).nullable().default(null),
     dependsOn: z.array(z.uuid()).max(10).default([]),
+    requestedMode: ExecutionModeParam.nullable().optional(),
   })
   .strict();
 const AutomationIdParam = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
@@ -79,6 +130,38 @@ const DirectDispatchBody = z
     brief: z.string().trim().min(1).max(20_000),
     employeeId: z.string().min(1).max(100),
     ownedPaths: z.array(z.string().trim().min(1).max(200)).max(20).optional(),
+    requestedMode: ExecutionModeParam.nullable().optional(),
+  })
+  .strict();
+const TrustUnsandboxedBody = z
+  .object({
+    leaseDays: z.number().int().min(1).max(30).optional(),
+  })
+  .strict();
+const PlanReadinessBody = z
+  .object({
+    stage: z.enum(['pre_dispatch', 'pre_execute']),
+    skipVerifyProbe: z.boolean().optional(),
+  })
+  .strict();
+const PlanOvernightBody = z
+  .object({
+    enabled: z.boolean(),
+    maxCrashResumes: z.number().int().min(0).max(20).optional(),
+    maxAutoResumes: z.number().int().min(0).max(20).optional(),
+    maxOvernightMs: z.number().int().min(60_000).max(48 * 3600_000).optional(),
+    deadlineAt: z.string().datetime().nullable().optional(),
+  })
+  .strict();
+const CliBootstrapProjectBody = z
+  .object({
+    repo: z
+      .string()
+      .min(1)
+      .max(1024)
+      .refine((p) => path.isAbsolute(p), 'repo 必须是绝对路径'),
+    adapter: z.string().regex(/^[a-z0-9][a-z0-9-]{0,49}$/).optional(),
+    name: z.string().trim().min(1).max(100).optional(),
   })
   .strict();
 /** BOSS_DIRECT_DISPATCH 只能走 /api/direct-dispatch（需要同事务建任务） */
@@ -177,21 +260,31 @@ const KnowledgeBody = z
 /**
  * 正常模式与向导模式共用的安全底座：Host / Origin / 鉴权级别 / 错误映射 / 健康检查 / 一次性登录。
  */
-export function securedApp(port: number, sessions: Sessions): { app: Hono<Env>; need: (level: 'read' | 'boss') => MiddlewareHandler<Env> } {
+export function securedApp(port: number, sessions: Sessions): { app: Hono<Env>; need: (level: RequiredAuth) => MiddlewareHandler<Env> } {
   const app = new Hono<Env>();
   const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const allowedOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
 
-  // 1) Host 校验：只接受 127.0.0.1 / localhost（防 DNS rebinding）
+  // 1) Host 校验：TCP 请求只接受 127.0.0.1 / localhost（防 DNS rebinding）；
+  //    本机 Unix Socket（cli.sock）请求不可带浏览器 Origin，绝不经 Host 绕过白名单。
   app.use('*', async (c, next) => {
+    if (isCliSocketRequest(c.req.raw)) {
+      if (c.req.header('origin') !== undefined) return c.json({ error: 'cli_socket_forbidden', message: 'cli.sock 不接受 Origin 请求' }, 403);
+      await next();
+      return;
+    }
     const host = c.req.header('host');
     if (!host || !allowedHosts.has(host)) return c.json({ error: 'forbidden_host' }, 403);
     await next();
   });
 
-  // 2) 写操作必须带同源 Origin（防 CSRF；只读密钥本就不能写，所以 CLI 写入场景不存在）。
-  //    /mcp 例外：调用方是主管 CLI 而非浏览器，靠轮次 Bearer 鉴权（浏览器跨站无法附带该头）；但若带了 Origin 仍必须同源。
+  // 2) 写操作必须带同源 Origin（防 CSRF；只读密钥本就不能写）。
+  //    /mcp 例外：调用方是主管 CLI 而非浏览器，靠轮次 Bearer 鉴权；cli.sock 例外：同机 0600 Unix Socket 非浏览器。
   app.use('*', async (c, next) => {
+    if (isCliSocketRequest(c.req.raw)) {
+      await next();
+      return;
+    }
     if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) {
       const origin = c.req.header('origin');
       const exempt = (c.req.path === '/mcp' || c.req.path === '/mcp/client') && origin === undefined;
@@ -200,20 +293,40 @@ export function securedApp(port: number, sessions: Sessions): { app: Hono<Env>; 
     await next();
   });
 
-  // 3) 计算鉴权级别
+  // 3) 计算鉴权级别：来自 cli.sock 的请求强制锁定为 'cli'，即使夹带 Cookie/Bearer 也绝不提升为 'boss'
   app.use('*', async (c, next) => {
-    const auth = c.req.header('authorization');
-    const bearer = auth?.startsWith('Bearer ') ? auth.slice(7) : undefined;
-    c.set('auth', sessions.levelOf(getCookie(c, SESSION_COOKIE), bearer));
+    if (isCliSocketRequest(c.req.raw)) {
+      c.set('auth', 'cli');
+    } else {
+      const auth = c.req.header('authorization');
+      const bearer = auth?.startsWith('Bearer ') ? auth.slice(7) : undefined;
+      c.set('auth', sessions.levelOf(getCookie(c, SESSION_COOKIE), bearer));
+    }
     await next();
   });
 
   const need =
-    (level: 'read' | 'boss'): MiddlewareHandler<Env> =>
+    (level: RequiredAuth): MiddlewareHandler<Env> =>
     async (c, next) => {
       const have = c.get('auth');
+      if (level === 'cli_only') {
+        if (have !== 'cli') return c.json({ error: 'cli_socket_only', message: '该接口仅允许通过本机 cli.sock 调用' }, 403);
+        await next();
+        return;
+      }
       if (have === 'none') return c.json({ error: 'unauthenticated' }, 401);
-      if (level === 'boss' && have !== 'boss') return c.json({ error: 'boss_session_required' }, 403);
+      if (level === 'boss' && have !== 'boss') {
+        return c.json(
+          {
+            error: 'boss_session_required',
+            ...(have === 'cli' ? { message: '高危审批、无沙箱授权与计划解冻仅可在 Web 控制台完成' } : {}),
+          },
+          403,
+        );
+      }
+      if (level === 'cli_or_boss' && have !== 'boss' && have !== 'cli') {
+        return c.json({ error: 'boss_session_required' }, 403);
+      }
       await next();
     };
 
@@ -240,6 +353,9 @@ export function securedApp(port: number, sessions: Sessions): { app: Hono<Env>; 
   app.get('/api/health', (c) => c.json({ ok: true, service: 'xkeel-daemon', version: XKEEL_VERSION }));
 
   app.get('/auth/login', (c) => {
+    if (isCliSocketRequest(c.req.raw)) {
+      return c.json({ error: 'cli_socket_forbidden', message: 'cli.sock 禁止交换或获取登录会话' }, 403);
+    }
     const sid = sessions.consumeLoginNonce(c.req.query('nonce') ?? '');
     if (!sid) return c.text('登录链接无效或已过期，请查看 Daemon 终端输出的新链接。', 401);
     setCookie(c, SESSION_COOKIE, sid, { httpOnly: true, sameSite: 'Strict', path: '/' });
@@ -254,9 +370,21 @@ const isExternalMcpAdapter = (adapter: string): boolean => adapter.startsWith('m
 export function createApp(deps: AppDeps): Hono<Env> {
   const { app, need } = securedApp(deps.port, deps.sessions);
   const id = (c: Context<Env>): string => IdParam.parse(c.req.param('id'));
+  const ext = deps.orchestrator as unknown as OvernightOrchestratorExt;
+  const companyWriteOpts = deps.dataDir ? { dataDir: deps.dataDir } : undefined;
+  let bootstrapChain: Promise<unknown> = Promise.resolve();
 
-  // —— 只读（会话或只读密钥） ——
-  app.get('/api/setup', need('read'), (c) => c.json({ mode: 'running', companyDir: deps.config.companyDir }));
+  const serializeBootstrap = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = bootstrapChain.then(fn, fn);
+    bootstrapChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+
+  // —— 只读（会话、只读密钥或 cli.sock） ——
+  app.get('/api/setup', need('read'), (c) => c.json({ mode: 'running', companyDir: deps.config.companyDir, port: deps.port }));
   // 控制台首屏聚合查询（Web 控制台设计 §3）
   app.get('/api/overview', need('read'), (c) => {
     const seq = deps.store.lastEventSeq();
@@ -309,6 +437,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
         kind: p.kind,
         manager: p.manager,
         repo: p.repo,
+        executionMode: p.executionMode,
         activePlans: plans.filter((x) => x.projectId === p.id && !['MERGED', 'CANCELLED', 'FAILED'].includes(x.state)).length,
       })),
       employees: [...snap.employees.values()]
@@ -334,9 +463,15 @@ export function createApp(deps: AppDeps): Hono<Env> {
       plans,
       projectTasks: projectTasks(),
       usageToday: deps.store.usageTotals({ from: usageRangeStart('today') as string }),
+      frozenPlansCount: inbox.frozenPlans.length,
       inboxCount: {
         approvals: inbox.tasks.filter((t) => t.state === 'APPROVAL_PENDING').length,
-        total: inbox.plans.length + inbox.tasks.length + deps.store.listProposals('pending').length + deps.automations.tripped().length,
+        total:
+          inbox.plans.length +
+          inbox.frozenPlans.filter((f) => !inbox.plans.some((p) => p.id === f.planId)).length +
+          inbox.tasks.length +
+          deps.store.listProposals('pending').length +
+          deps.automations.tripped().length,
       },
     });
   });
@@ -465,7 +600,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const files: Record<string, string> = { [`.xkeel/employees/${body.employee_id}.yaml`]: yaml };
     const personaText = body.persona?.trim() ?? '';
     if (personaText) files[`.xkeel/employees/${body.employee_id}.md`] = `${personaText}\n`;
-    await writeCompanyFiles(deps.config.companyDir, files, `老板招募「${body.name}」（${body.role}）`);
+    await writeCompanyFiles(deps.config.companyDir, files, `老板招募「${body.name}」（${body.role}）`, companyWriteOpts);
     deps.config.reload();
     deps.store.appendEvent({ entityType: 'system', entityId: body.employee_id, type: 'config.reloaded', payload: { action: 'direct_hire', employeeId: body.employee_id } });
     return c.json(
@@ -518,7 +653,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
       ...(nextArchived ? { archived: true } : {}),
     });
     const actionLabel = body.archived ? '归档员工' : '更新员工配置';
-    await writeCompanyFiles(deps.config.companyDir, { [`.xkeel/employees/${emp.id}.yaml`]: yaml }, `老板${actionLabel}「${nextName}」(${nextAdapter})`);
+    await writeCompanyFiles(deps.config.companyDir, { [`.xkeel/employees/${emp.id}.yaml`]: yaml }, `老板${actionLabel}「${nextName}」(${nextAdapter})`, companyWriteOpts);
     deps.config.reload();
     deps.store.appendEvent({ entityType: 'system', entityId: emp.id, type: 'config.reloaded', payload: { action: 'patch_employee', employeeId: emp.id, archived: Boolean(nextArchived) } });
     return c.json({
@@ -856,7 +991,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
       scope: body.scope === 'company' ? 'company' : `project:${body.projectId}`,
       source: msg ? `chat-${msg.id}` : 'boss-note',
     });
-    await writeCompanyFiles(deps.config.companyDir, { [e.rel]: e.content }, '知识库：老板手动存入');
+    await writeCompanyFiles(deps.config.companyDir, { [e.rel]: e.content }, '知识库：老板手动存入', companyWriteOpts);
     if (msg) deps.store.patchMessageMeta(msg.id, { savedToKb: e.rel });
     deps.store.appendEvent({ entityType: 'system', entityId: 'knowledge', type: 'knowledge.created', payload: { rel: e.rel, scope: body.scope, ...(msg?.threadId ? { threadId: msg.threadId } : {}) } });
     return c.json({ saved: e.rel, entryId: `kb:${path.basename(e.rel, '.md')}` }, 201);
@@ -866,14 +1001,353 @@ export function createApp(deps: AppDeps): Hono<Env> {
     return c.json({ proposal: await deps.chief.proposalDesk.decide(id(c), body) });
   });
 
-  app.post('/api/plans', need('boss'), async (c) => {
-    const body = CreatePlanBody.parse(await c.req.json());
-    return c.json({ plan: await deps.orchestrator.createPlan(body) }, 201);
+  // —— 项目级无沙箱信任治理（AC-4 / AC-12 / Q1） ——
+  const trustResponse = async (projectId: string, grant: ProjectTrustGrant | null) => {
+    const project = deps.config.snapshot.projects.get(projectId);
+    if (!project) throw new NotFoundError('Project', projectId);
+    const evaluation = await evaluateUnsandboxedGrant(grant, project.repo);
+    const grantStatus = classifyGrantStatus(grant, evaluation);
+    const effectiveMode: ExecutionMode = evaluation.valid ? 'unsandboxed' : project.executionMode;
+    const downgradedReason = !evaluation.valid && grant !== null ? (evaluation.detail ?? evaluation.reason ?? null) : null;
+    return {
+      projectId,
+      yamlMode: project.executionMode,
+      effectiveMode,
+      unsandboxedGrant: grant,
+      grantStatus,
+      downgradedReason,
+      evaluation,
+      effectiveExpiresAt: evaluation.effectiveExpiresAt ?? null,
+    };
+  };
+
+  app.get('/api/projects/:id/trust', need('read'), async (c) => {
+    const projectId = ProjectId.parse(c.req.param('id'));
+    const grant = deps.store.getProjectTrustGrant(projectId);
+    return c.json(await trustResponse(projectId, grant));
   });
 
-  app.post('/api/plans/:id/tasks', need('boss'), async (c) => {
-    const body = AddTaskBody.parse(await c.req.json());
-    return c.json({ task: await deps.orchestrator.addTask(id(c), body) }, 201);
+  // 仅老板浏览器 HttpOnly Cookie 允许签发/续期项目级无沙箱授权（同步刷新 last_used_at）
+  app.post('/api/projects/:id/trust/unsandboxed', need('boss'), async (c) => {
+    const projectId = ProjectId.parse(c.req.param('id'));
+    const project = deps.config.snapshot.projects.get(projectId);
+    if (!project) throw new NotFoundError('Project', projectId);
+    const rawText = await c.req.text();
+    const body = rawText.trim() ? TrustUnsandboxedBody.parse(JSON.parse(rawText)) : {};
+    let grant: ProjectTrustGrant;
+    try {
+      grant = await createUnsandboxedGrant(projectId, project.repo, body.leaseDays !== undefined ? { leaseDays: body.leaseDays } : undefined);
+    } catch (err) {
+      throw new CommandInvalidError(`无法签发无沙箱授权：${err instanceof Error ? err.message : String(err)}`);
+    }
+    const saved = deps.store.upsertProjectTrustGrant(grant);
+    deps.store.appendEvent({
+      entityType: 'system',
+      entityId: `project:${projectId}`,
+      type: 'trust.granted',
+      payload: { projectId, expiresAt: saved.expiresAt, lastUsedAt: saved.lastUsedAt },
+    });
+    return c.json(await trustResponse(projectId, saved));
+  });
+
+  // 仅老板浏览器 HttpOnly Cookie 允许撤销项目级无沙箱授权
+  app.delete('/api/projects/:id/trust/unsandboxed', need('boss'), async (c) => {
+    const projectId = ProjectId.parse(c.req.param('id'));
+    const project = deps.config.snapshot.projects.get(projectId);
+    if (!project) throw new NotFoundError('Project', projectId);
+    const revoked = deps.store.revokeProjectTrustGrant(projectId, 'boss_revoked');
+    deps.store.appendEvent({
+      entityType: 'system',
+      entityId: `project:${projectId}`,
+      type: 'trust.revoked',
+      payload: { projectId, reason: 'boss_revoked' },
+    });
+    return c.json(await trustResponse(projectId, revoked));
+  });
+
+  // 仅老板浏览器 HttpOnly Cookie 允许解冻因安全核对冻结的计划（AC-4.4 / AC-12）
+  app.post('/api/plans/:id/unfreeze', need('boss'), async (c) => {
+    const planId = id(c);
+    const before = deps.store.getPlan(planId);
+    if (!before) throw new NotFoundError('Plan', planId);
+    if (ext.unfreezePlan) {
+      const plan = await ext.unfreezePlan(planId);
+      return c.json({ plan });
+    }
+    const previousReason = before.frozenReason;
+    const plan = deps.store.unfreezePlan(planId);
+    if (previousReason !== null) {
+      deps.store.appendEvent({
+        entityType: 'plan',
+        entityId: planId,
+        type: 'plan.security_unfrozen',
+        payload: { projectId: plan.projectId, previousReason },
+      });
+    }
+    return c.json({ plan });
+  });
+
+  // 两阶段睡前就绪检查（老板 Cookie 或 cli.sock；T006 合入后走 orchestrator.runPlanReadiness，合入前安全兜底）
+  app.post('/api/plans/:id/readiness', need('cli_or_boss'), async (c) => {
+    const planId = id(c);
+    const body = PlanReadinessBody.parse(await c.req.json());
+    const plan = deps.store.getPlan(planId);
+    if (!plan) throw new NotFoundError('Plan', planId);
+    if (ext.runPlanReadiness) {
+      return c.json(
+        await ext.runPlanReadiness(planId, {
+          stage: body.stage,
+          ...(body.skipVerifyProbe !== undefined ? { skipVerifyProbe: body.skipVerifyProbe } : {}),
+        }),
+      );
+    }
+    const project = deps.config.snapshot.projects.get(plan.projectId);
+    const blockers: Array<{ code: string; message: string; hint?: string }> = [];
+    const warnings: Array<{ code: string; message: string; hint?: string }> = [];
+    const checks: Record<string, unknown> = { fallback: true, stage: body.stage, platform: process.platform };
+    if (plan.frozenReason) {
+      blockers.push({ code: 'plan_frozen', message: `计划已安全冻结：${plan.frozenReason}`, hint: '请先在 Web 控制台核查主仓差异后手动解冻' });
+    }
+    if (!project) {
+      blockers.push({ code: 'project_missing', message: `项目「${plan.projectId}」不在当前公司配置中` });
+    } else if (body.stage === 'pre_dispatch') {
+      if (process.platform !== 'darwin') {
+        warnings.push({ code: 'sleep_guard_unsupported', message: '当前平台不支持 macOS caffeinate 防休眠守护，请手动保持系统唤醒' });
+      }
+      const adapters = deps.orchestrator.adapterStatus();
+      checks.onlineAdapters = adapters.filter((a) => a.online).map((a) => a.type);
+      if (!adapters.some((a) => a.online)) {
+        warnings.push({ code: 'no_online_adapter', message: '当前无在线 Agent 适配器，任务将停留在 QUEUED' });
+      }
+      const grant = deps.store.getProjectTrustGrant(project.id);
+      if (grant && grant.revokedAt === null) {
+        const deadline = plan.overnightDeadlineAt ? new Date(plan.overnightDeadlineAt) : new Date(Date.now() + 12 * 3600_000);
+        const ev = await evaluateUnsandboxedGrant(grant, project.repo, { deadlineAt: deadline });
+        checks.trustEvaluation = ev;
+        if (!ev.valid && ev.reason === 'lease_insufficient_for_overnight') {
+          blockers.push({ code: ev.reason, message: ev.detail ?? '无沙箱租期不足以覆盖过夜截止时间', hint: '请先在 Web 控制台续期无沙箱授权' });
+        } else if (!ev.valid) {
+          warnings.push({ code: ev.reason ?? 'trust_downgraded', message: ev.detail ?? '无沙箱授权已失效，将回落 guarded 沙箱执行' });
+        }
+      }
+    } else {
+      if (plan.state !== 'EXECUTING') {
+        blockers.push({ code: 'plan_not_executing', message: `计划当前状态为 ${plan.state}，需处于 EXECUTING 才可执行开跑前检查` });
+      }
+      const pendingApprovals = deps.store.listTasks(planId).filter((t) => t.state === 'APPROVAL_PENDING').length;
+      checks.pendingApprovals = pendingApprovals;
+      if (pendingApprovals > 0) {
+        warnings.push({ code: 'pending_approvals', message: `当前有 ${pendingApprovals} 个待人工审批任务，请在控制台处理` });
+      }
+      if (project.verify_cmd && body.skipVerifyProbe) {
+        warnings.push({ code: 'verify_probe_skipped', message: '已按请求跳过基线 verify_cmd 探活' });
+      }
+      checks.verifyCmdConfigured = Boolean(project.verify_cmd);
+    }
+    return c.json({ ok: blockers.length === 0, stage: body.stage, blockers, warnings, checks });
+  });
+
+  // 过夜续航开关（老板 Cookie 或 cli.sock）
+  app.post('/api/plans/:id/overnight', need('cli_or_boss'), async (c) => {
+    const planId = id(c);
+    const body = PlanOvernightBody.parse(await c.req.json());
+    const existing = deps.store.getPlan(planId);
+    if (!existing) throw new NotFoundError('Plan', planId);
+    const maxCrashResumes = body.maxCrashResumes ?? body.maxAutoResumes;
+    const deadlineAt =
+      body.deadlineAt !== undefined
+        ? body.deadlineAt
+        : body.enabled
+          ? new Date(Date.now() + (body.maxOvernightMs ?? 12 * 3600_000)).toISOString()
+          : null;
+    if (ext.setPlanOvernight) {
+      const plan = await ext.setPlanOvernight(planId, {
+        enabled: body.enabled,
+        deadlineAt,
+        ...(body.maxOvernightMs !== undefined ? { maxOvernightMs: body.maxOvernightMs } : {}),
+        ...(maxCrashResumes !== undefined ? { maxCrashResumes, maxAutoResumes: maxCrashResumes } : {}),
+      });
+      return c.json({ plan, ...(ext.getSleepGuardStatus ? { sleepGuard: ext.getSleepGuardStatus() } : {}) });
+    }
+    const plan = deps.store.setPlanOvernight(planId, {
+      enabled: body.enabled,
+      deadlineAt,
+      ...(maxCrashResumes !== undefined ? { maxCrashResumes } : {}),
+    });
+    deps.store.appendEvent({
+      entityType: 'plan',
+      entityId: planId,
+      type: 'plan.overnight_updated',
+      payload: { enabled: plan.overnightEnabled, deadlineAt: plan.overnightDeadlineAt, maxCrashResumes: plan.maxCrashResumes },
+    });
+    return c.json({ plan });
+  });
+
+  // 仅本地 cli.sock 可用：隐式登记当前 Git 仓库项目与默认开发员工（已存在则直接复用）
+  app.post('/api/cli/bootstrap-project', need('cli_only'), async (c) => {
+    const body = CliBootstrapProjectBody.parse(await c.req.json());
+    return c.json(
+      await serializeBootstrap(async () => {
+        if (!existsSync(body.repo)) {
+          throw new CommandInvalidError(`目标路径不存在：${body.repo}`);
+        }
+        let repoRoot: string;
+        try {
+          const top = await runGit(['rev-parse', '--show-toplevel'], { cwd: body.repo });
+          repoRoot = realpathSync.native(path.resolve(top.stdout.trim()));
+        } catch {
+          throw new CommandInvalidError(`路径不是有效的 Git 仓库：${body.repo}`);
+        }
+
+        const normRepo = canonicalizeSecurityPath(repoRoot);
+        const normCompany = canonicalizeSecurityPath(deps.config.companyDir);
+        if (pathsOverlap(normRepo, normCompany)) {
+          throw new CommandInvalidError(`项目仓库 ${repoRoot} 与公司目录 ${deps.config.companyDir} 不能互相包含`);
+        }
+        if (deps.dataDir) {
+          const normData = canonicalizeSecurityPath(deps.dataDir);
+          if (pathsOverlap(normRepo, normData)) {
+            throw new CommandInvalidError(`项目仓库 ${repoRoot} 与 Daemon 运行态目录 ${deps.dataDir} 不能互相包含`);
+          }
+        }
+
+        let snap = deps.config.snapshot;
+        let project = [...snap.projects.values()].find((p) => {
+          try {
+            return canonicalizeSecurityPath(p.repo) === normRepo;
+          } catch {
+            return path.resolve(p.repo) === repoRoot;
+          }
+        });
+
+        const filesToWrite: Record<string, string> = {};
+        let createdProject = false;
+        let projectId = project?.id ?? '';
+
+        if (!project) {
+          const managerId = snap.company.chief ?? [...snap.employees.values()].find((e) => !e.archived && permissionsOf(snap, e.id).has('manage_plan'))?.id;
+          if (!managerId) {
+            throw new CommandInvalidError('当前公司没有总控或具备 manage_plan 权限的主管，无法登记项目');
+          }
+          projectId = allocateProjectId(repoRoot, snap.projects);
+          const targetBranch = await detectTargetBranch(repoRoot);
+          const name = body.name ?? (path.basename(repoRoot) || projectId);
+          filesToWrite[`.xkeel/projects/${projectId}.yaml`] = toYaml({
+            id: projectId,
+            name,
+            repo: repoRoot,
+            targetBranch,
+            kind: 'external',
+            ...(snap.company.chief ? {} : { manager: managerId }),
+          });
+          createdProject = true;
+        }
+
+        const activeEmployees = [...snap.employees.values()].filter((e) => !e.archived);
+        const isChiefId = (empId: string): boolean => snap.company.chief === empId;
+        const preferredAdapter = body.adapter;
+
+        let employee = preferredAdapter
+          ? activeEmployees.find((e) => !isChiefId(e.id) && e.adapter === preferredAdapter) ??
+            activeEmployees.find((e) => e.adapter === preferredAdapter)
+          : activeEmployees.find((e) => !isChiefId(e.id) && deps.orchestrator.usableAdapter(e.adapter) !== null) ??
+            activeEmployees.find((e) => !isChiefId(e.id));
+
+        let createdEmployee = false;
+        let employeeId = employee?.id ?? '';
+
+        if (!employee) {
+          const adapterStatuses = deps.orchestrator.adapterStatus();
+          const onlinePreferred = ['claude', 'codex', 'agy'].find((k) => adapterStatuses.some((a) => a.type === k && a.online));
+          const anyOnline = adapterStatuses.find((a) => a.online)?.type;
+          const chiefAdapter = snap.company.chief ? snap.employees.get(snap.company.chief)?.adapter : undefined;
+          const chosenAdapter = preferredAdapter ?? onlinePreferred ?? anyOnline ?? chiefAdapter ?? 'claude';
+          const role = snap.roles.size ? (snap.roles.has('developer') ? 'developer' : [...snap.roles.values()].find((r) => !r.permissions.includes('boss_chat'))?.id ?? 'developer') : 'developer';
+          employeeId = allocateEmployeeId(chosenAdapter, snap.employees);
+          const empName = preferredAdapter ? `开发（${chosenAdapter}）` : '默认开发';
+          filesToWrite[`.xkeel/employees/${employeeId}.yaml`] = toYaml({
+            id: employeeId,
+            name: empName,
+            role,
+            adapter: chosenAdapter,
+            capability_tags: [],
+          });
+          createdEmployee = true;
+        }
+
+        if (Object.keys(filesToWrite).length > 0) {
+          await writeCompanyFiles(
+            deps.config.companyDir,
+            filesToWrite,
+            `CLI 隐式登记${createdProject ? `项目「${projectId}」` : ''}${createdProject && createdEmployee ? '与' : ''}${createdEmployee ? `员工「${employeeId}」` : ''}`,
+            companyWriteOpts,
+          );
+          deps.config.reload();
+          snap = deps.config.snapshot;
+          deps.store.appendEvent({
+            entityType: 'system',
+            entityId: 'config',
+            type: 'config.reloaded',
+            payload: { action: 'cli_bootstrap_project', projectId, employeeId, createdProject, createdEmployee },
+          });
+        }
+
+        project = snap.projects.get(projectId);
+        employee = snap.employees.get(employeeId);
+        if (!project || !employee) {
+          throw new CommandInvalidError('隐式登记项目或员工后配置重载失败');
+        }
+        return {
+          project: {
+            id: project.id,
+            name: project.name,
+            repo: project.repo,
+            targetBranch: project.targetBranch,
+            executionMode: project.executionMode,
+          },
+          employee: {
+            id: employee.id,
+            name: employee.name,
+            role: employee.role,
+            adapter: employee.adapter,
+          },
+          createdProject,
+          createdEmployee,
+        };
+      }),
+    );
+  });
+
+  app.post('/api/plans', need('cli_or_boss'), async (c) => {
+    const raw = (await c.req.json()) as unknown;
+    if (c.get('auth') === 'cli' && isForbiddenCliDispatchPayload(raw)) {
+      return c.json({ error: 'cli_socket_forbidden', message: 'CLI 禁止直接指定无沙箱模式或自动批准计划，请在 Web 控制台操作' }, 403);
+    }
+    const body = CreatePlanBody.parse(raw);
+    const inputTrust: InputTrust = body.inputTrust ?? 'trusted_local';
+    return c.json({ plan: await ext.createPlan({ projectId: body.projectId, title: body.title, goal: body.goal, inputTrust }) }, 201);
+  });
+
+  app.post('/api/plans/:id/tasks', need('cli_or_boss'), async (c) => {
+    const raw = (await c.req.json()) as unknown;
+    if (c.get('auth') === 'cli' && isForbiddenCliDispatchPayload(raw)) {
+      return c.json({ error: 'cli_socket_forbidden', message: 'CLI 禁止直接指定无沙箱模式，请在 Web 控制台开启项目级无沙箱授权' }, 403);
+    }
+    const body = AddTaskBody.parse(raw);
+    if (c.get('auth') === 'cli' && body.requestedMode === 'unsandboxed') {
+      return c.json({ error: 'unsandboxed_console_only', message: 'CLI 禁止直接指定无沙箱模式，请前往 Web 控制台开启项目级无沙箱授权' }, 403);
+    }
+    let task = await ext.addTask(id(c), {
+      title: body.title,
+      brief: body.brief,
+      employeeId: body.employeeId,
+      dependsOn: body.dependsOn,
+      ...(body.requestedMode !== undefined ? { requestedMode: body.requestedMode } : {}),
+    });
+    if (body.requestedMode !== undefined && body.requestedMode !== null && task.requestedMode === null) {
+      task = deps.store.patchTask(task.id, { requestedMode: body.requestedMode });
+    }
+    return c.json({ task }, 201);
   });
 
   /**
@@ -886,7 +1360,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
     try {
       const scope = o.scope === 'company' ? 'company' : `project:${o.projectId}`;
       const entries = items.map((i) => bossAnswerEntry({ question: i.question, answer: i.answer, scope, source: o.source }));
-      await writeCompanyFiles(deps.config.companyDir, Object.fromEntries(entries.map((e) => [e.rel, e.content])), `知识库：沉淀老板答复（${o.source}）`);
+      await writeCompanyFiles(deps.config.companyDir, Object.fromEntries(entries.map((e) => [e.rel, e.content])), `知识库：沉淀老板答复（${o.source}）`, companyWriteOpts);
       return { saved: (entries[0] as { rel: string }).rel, savedAll: entries.map((e) => e.rel) };
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
@@ -897,6 +1371,10 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const body = PlanEventBody.parse(await c.req.json());
     const before = deps.store.getPlan(id(c));
     const plan = await deps.orchestrator.bossPlanEvent(id(c), body.type, body.note, body.answers);
+    // Q1 铁律：仅在控制台浏览器 HttpOnly Cookie 批准计划（PLAN_APPROVED）时刷新无沙箱最近使用时间
+    if (c.get('auth') === 'boss' && body.type === 'PLAN_APPROVED') {
+      deps.store.touchProjectTrustGrantUsed(plan.projectId);
+    }
     const source = `plan-${plan.id.slice(0, 8)}`;
     const knowledge =
       body.type === 'BOSS_ANSWERED' && body.saveToKb && before?.bossQuestion
@@ -956,10 +1434,41 @@ export function createApp(deps: AppDeps): Hono<Env> {
     return c.json({ adapters: deps.orchestrator.adapterStatus() });
   });
 
-  // 老板单兵直派：同一事务内完成 建 Plan → 直派转移 → 建任务，提交后执行副作用（建集成分支、入队）
-  app.post('/api/direct-dispatch', need('boss'), async (c) => {
-    const body = DirectDispatchBody.parse(await c.req.json());
-    return c.json(await deps.orchestrator.directDispatch(body), 201);
+  // 单兵直派（老板浏览器 Cookie 或本地 cli.sock）：同一事务内完成 建 Plan → 直派转移 → 建任务
+  app.post('/api/direct-dispatch', need('cli_or_boss'), async (c) => {
+    const raw = (await c.req.json()) as unknown;
+    const isCli = c.get('auth') === 'cli';
+    if (isCli && isForbiddenCliDispatchPayload(raw)) {
+      return c.json(
+        { error: 'cli_socket_forbidden', message: 'CLI 禁止直接指定无沙箱模式或自动批准计划，请前往 Web 控制台操作' },
+        403,
+      );
+    }
+    const body = DirectDispatchBody.parse(raw);
+    if (isCli && body.requestedMode === 'unsandboxed') {
+      return c.json(
+        { error: 'unsandboxed_console_only', message: 'CLI 禁止直接指定无沙箱模式，请前往 Web 控制台开启项目级无沙箱授权' },
+        403,
+      );
+    }
+    const result = await ext.directDispatch({
+      projectId: body.projectId,
+      title: body.title,
+      brief: body.brief,
+      employeeId: body.employeeId,
+      ...(body.ownedPaths !== undefined ? { ownedPaths: body.ownedPaths } : {}),
+      ...(body.requestedMode !== undefined ? { requestedMode: body.requestedMode } : {}),
+      inputTrust: 'trusted_local',
+    });
+    let task = result.task;
+    if (body.requestedMode !== undefined && body.requestedMode !== null && task.requestedMode === null) {
+      task = deps.store.patchTask(task.id, { requestedMode: body.requestedMode });
+    }
+    // Q1 铁律：仅控制台浏览器 HttpOnly Cookie 确认直派时刷新无沙箱 last_used_at；cli.sock 派活绝不刷新！
+    if (c.get('auth') === 'boss') {
+      deps.store.touchProjectTrustGrantUsed(result.plan.projectId);
+    }
+    return c.json({ plan: result.plan, task }, 201);
   });
 
   // —— 定时自动化（docs/20261203-定时自动化设计.md §7）：只有老板能新建、启用、试跑 ——
@@ -986,4 +1495,83 @@ export function createApp(deps: AppDeps): Hono<Env> {
 /** 员工当前需要老板处理的任务：待审批、已升级的问题、待老板验收的直派任务（与收件箱同源） */
 function attentionOf(inboxTasks: readonly TaskRow[], employeeId: string): TaskRow[] {
   return inboxTasks.filter((t) => t.employeeId === employeeId && ['APPROVAL_PENDING', 'NEEDS_INPUT', 'REVIEWING'].includes(t.state));
+}
+
+function classifyGrantStatus(grant: ProjectTrustGrant | null, ev: TrustGrantEvaluation): TrustGrantStatus {
+  if (!grant) return 'none';
+  if (ev.valid) return 'active';
+  if (ev.reason === 'revoked') return 'revoked';
+  if (ev.reason === 'lease_expired' || ev.reason === 'idle_expired') return 'expired';
+  return 'invalid';
+}
+
+function isForbiddenCliDispatchPayload(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+  const reqMode = typeof obj.requestedMode === 'string' ? obj.requestedMode.trim().toLowerCase() : '';
+  const mode = typeof obj.mode === 'string' ? obj.mode.trim().toLowerCase() : '';
+  if (reqMode === 'unsandboxed' || mode === 'unsandboxed') return true;
+  if (obj.autoApprovePlan !== undefined || obj.auto_approve_plan !== undefined) return true;
+  return false;
+}
+
+function pathsOverlap(a: string, b: string): boolean {
+  const inside = (child: string, parent: string): boolean => {
+    const rel = path.relative(parent, child);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  };
+  return inside(a, b) || inside(b, a);
+}
+
+function slugifyId(raw: string, fallback: string): string {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  if (!cleaned) return fallback;
+  return /^[a-z0-9]/.test(cleaned) ? cleaned : `${fallback}-${cleaned}`.slice(0, 48);
+}
+
+function allocateProjectId(repoRoot: string, existing: ReadonlyMap<string, unknown>): string {
+  const base = slugifyId(path.basename(repoRoot), 'repo');
+  if (!existing.has(base)) return base;
+  const suffix = createHash('sha256').update(repoRoot).digest('hex').slice(0, 6);
+  const hashed = `${base}-${suffix}`.slice(0, 62);
+  if (!existing.has(hashed)) return hashed;
+  for (let i = 2; i < 1000; i++) {
+    const candidate = `${base}-${suffix}-${i}`.slice(0, 62);
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `repo-${suffix}`;
+}
+
+function allocateEmployeeId(adapter: string, existing: ReadonlyMap<string, unknown>): string {
+  const preferred = slugifyId(`dev-${adapter}`, 'dev');
+  if (!existing.has('dev') && !preferred) return 'dev';
+  if (!existing.has(preferred)) return preferred;
+  for (let i = 2; i < 1000; i++) {
+    const candidate = `${preferred}-${i}`.slice(0, 62);
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `dev-${Date.now().toString(36)}`;
+}
+
+async function detectTargetBranch(repoRoot: string): Promise<string> {
+  try {
+    const r = await runGit(['symbolic-ref', '--short', 'HEAD'], { cwd: repoRoot });
+    const branch = r.stdout.trim();
+    if (branch) return branch;
+  } catch {
+    // detached HEAD
+  }
+  for (const candidate of ['main', 'master']) {
+    try {
+      await runGit(['rev-parse', '--verify', `refs/heads/${candidate}`], { cwd: repoRoot });
+      return candidate;
+    } catch {
+      // 继续尝试下一个默认分支名
+    }
+  }
+  return 'main';
 }

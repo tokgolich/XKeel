@@ -24,7 +24,14 @@ function safeEqual(a: string, b: string): boolean {
   return ab.length === bb.length && timingSafeEqual(ab, bb);
 }
 
-export type AuthLevel = 'none' | 'read' | 'boss';
+/**
+ * 鉴权级别（RFC §6.2-1 + M1 AC-12）：
+ * - none：未鉴权
+ * - read：daemon.token Bearer 只读查询
+ * - cli：仅限本机 0600 Unix Socket（cli.sock）通道，仅允许只读查询与普通沙箱派活，绝不拥有高危审批/解冻/无沙箱授权权限
+ * - boss：仅限浏览器内存 HttpOnly Cookie 会话，唯一允许高危审批、Plan Gate 批准、最终合并、无沙箱授权与计划解冻
+ */
+export type AuthLevel = 'none' | 'read' | 'cli' | 'boss';
 
 export class Sessions {
   private readonly loginNonces = new Map<string, number>();
