@@ -23,7 +23,7 @@ coverage/
 target/
 
 # Local runtime state & databases
-.minkgo/
+.xkeel/
 *.sqlite
 *.sqlite3
 *.db

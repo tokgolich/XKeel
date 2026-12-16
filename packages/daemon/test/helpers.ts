@@ -50,7 +50,7 @@ export function makeCompany(
 ): CompanyFixture {
   const companyDir = path.join(root, 'company');
   const repo = opts.repo ?? makeRepo(path.join(root, 'repo'));
-  const cfg = path.join(companyDir, '.minkgo');
+  const cfg = path.join(companyDir, '.xkeel');
   mkdirSync(path.join(cfg, 'projects'), { recursive: true });
   mkdirSync(path.join(cfg, 'employees'), { recursive: true });
   writeFileSync(

@@ -5,7 +5,7 @@
  * - 注入员工的返工清单由服务端确定性生成；「已过时」按批注时的 HEAD 与当前 HEAD 的 diff 只读计算。
  * 所有 git 调用都是参数数组（不经 Shell），路径放在 `--` 之后。
  */
-import { runGit } from '@minkgo/core';
+import { runGit } from '@xkeel/core';
 
 import { planBranch, taskBranch } from './git-ops.ts';
 

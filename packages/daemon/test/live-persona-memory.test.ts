@@ -1,7 +1,7 @@
 /**
  * 员工人设与工作记忆的真实工具验收：**会消耗真实额度，默认跳过**（docs/20261203-员工人设与记忆设计.md §8，约 $0.15）。
  *
- *   MINKGO_LIVE_MEMORY=claude node --test packages/daemon/test/live-persona-memory.test.ts
+ *   XKEEL_LIVE_MEMORY=claude node --test packages/daemon/test/live-persona-memory.test.ts
  *
  * 老板经接口写人设「不用感叹号」、记一条记忆「日报整个文件不超过 3 行（含标题）」→ 直派一个写日报的任务（任务说明里不提行数和语气，
  * 还故意要求「把仓库情况介绍全面」诱导写长）→ 交付的日报非空行 ≤ 3 且没有感叹号。
@@ -20,7 +20,7 @@ import { detectAdapters } from '../src/adapters/registry.ts';
 import { createCompany, writeCompanyFiles } from '../src/config/company-repo.ts';
 import { startDaemon } from '../src/index.ts';
 
-const KEY = process.env.MINKGO_LIVE_MEMORY ?? '';
+const KEY = process.env.XKEEL_LIVE_MEMORY ?? '';
 
 const roots: string[] = [];
 const cleanups: Array<() => Promise<void>> = [];
@@ -30,12 +30,12 @@ after(async () => {
 });
 
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Boss', '-c', 'user.email=boss@minkgo.invalid', ...args], { cwd, encoding: 'utf8' }).trim();
+  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Boss', '-c', 'user.email=boss@xkeel.invalid', ...args], { cwd, encoding: 'utf8' }).trim();
 }
 
-describe('员工人设与工作记忆真实验收（MINKGO_LIVE_MEMORY）', () => {
-  it(`${KEY || '未指定'}：员工遵守老板写的人设与记忆`, { skip: !KEY && '未设置 MINKGO_LIVE_MEMORY', timeout: 20 * 60_000 }, async () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'minkgo-live-memory-'));
+describe('员工人设与工作记忆真实验收（XKEEL_LIVE_MEMORY）', () => {
+  it(`${KEY || '未指定'}：员工遵守老板写的人设与记忆`, { skip: !KEY && '未设置 XKEEL_LIVE_MEMORY', timeout: 20 * 60_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'xkeel-live-memory-'));
     roots.push(root);
     const dataDir = path.join(root, 'data');
     const { adapters, tools } = await detectAdapters({ approvalWaitMs: 60_000, only: [KEY], osSandbox: { protectDirs: [dataDir] } });
@@ -56,8 +56,8 @@ describe('员工人设与工作记忆真实验收（MINKGO_LIVE_MEMORY）', () =
     await writeCompanyFiles(
       companyDir,
       {
-        '.minkgo/employees/dev1.yaml': dump({ id: 'dev1', name: '开发 dev1', role: 'developer', adapter: KEY }),
-        '.minkgo/projects/svc.yaml': dump({ id: 'svc', name: 'svc 服务', repo, targetBranch: 'main' }),
+        '.xkeel/employees/dev1.yaml': dump({ id: 'dev1', name: '开发 dev1', role: 'developer', adapter: KEY }),
+        '.xkeel/projects/svc.yaml': dump({ id: 'svc', name: 'svc 服务', repo, targetBranch: 'main' }),
       },
       '验收：员工与项目',
     );

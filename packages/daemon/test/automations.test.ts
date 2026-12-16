@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 
-import type { TaskState } from '@minkgo/core';
+import type { TaskState } from '@xkeel/core';
 
 import { ConfigStore } from '../src/config/company-config.ts';
 import { Store } from '../src/db/store.ts';
@@ -33,10 +33,10 @@ const NINE = (day: string) => Date.parse(`${day}T01:00:00Z`);
 const settle = () => new Promise((r) => setImmediate(() => setImmediate(r)));
 
 async function setup(opts: { def?: Record<string, unknown>; companyYaml?: string } = {}) {
-  const root = mkdtempSync(path.join(tmpdir(), 'minkgo-auto-'));
+  const root = mkdtempSync(path.join(tmpdir(), 'xkeel-auto-'));
   roots.push(root);
   const fx = makeCompany(root);
-  if (opts.companyYaml) writeFileSync(path.join(fx.companyDir, '.minkgo', 'company.yaml'), opts.companyYaml);
+  if (opts.companyYaml) writeFileSync(path.join(fx.companyDir, '.xkeel', 'company.yaml'), opts.companyYaml);
   const bus = new EventBus();
   const store = new Store(path.join(root, 'db.sqlite'), bus);
   const workflow = new Workflow(store);
@@ -107,8 +107,8 @@ describe('定时自动化：保存、校验、预览', () => {
 
   it('坏文件只让它自己失效，不拖垮整套配置', async () => {
     const t = await setup();
-    writeFileSync(path.join(t.fx.companyDir, '.minkgo', 'automations', 'broken.yaml'), 'id: broken\nname: [\n');
-    writeFileSync(path.join(t.fx.companyDir, '.minkgo', 'automations', 'odd.yaml'), 'id: odd\nname: x\nschedule: { cron: "* * * * *" }\naction: { kind: dispatch, project: demo, employee: dev, title: t, brief: b }\n');
+    writeFileSync(path.join(t.fx.companyDir, '.xkeel', 'automations', 'broken.yaml'), 'id: broken\nname: [\n');
+    writeFileSync(path.join(t.fx.companyDir, '.xkeel', 'automations', 'odd.yaml'), 'id: odd\nname: x\nschedule: { cron: "* * * * *" }\naction: { kind: dispatch, project: demo, employee: dev, title: t, brief: b }\n');
     assert.equal(t.config.reload(), true);
     const list = t.s.list().automations;
     assert.deepEqual(list.map((a) => [a.id, a.valid]), [['broken', false], ['daily', true], ['odd', false]]);
@@ -262,7 +262,7 @@ describe('定时自动化：触发', () => {
     t.clock.now += 1000;
     await assert.rejects(t.s.runNow('daily'), /试跑失败：派不出去/);
     // 总开关
-    writeFileSync(path.join(t.fx.companyDir, '.minkgo', 'company.yaml'), 'name: 测试公司\nautomations:\n  enabled: false\n');
+    writeFileSync(path.join(t.fx.companyDir, '.xkeel', 'company.yaml'), 'name: 测试公司\nautomations:\n  enabled: false\n');
     assert.equal(t.config.reload(), true);
     await assert.rejects(t.s.runNow('daily'), /公司已关闭全部自动化/);
     await t.s.setEnabled('daily', true);

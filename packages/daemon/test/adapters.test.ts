@@ -11,7 +11,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { RiskPolicyEngine, type AgentEvent, type AgentRuntimeAdapter, type TurnSpec } from '@minkgo/core';
+import { RiskPolicyEngine, type AgentEvent, type AgentRuntimeAdapter, type TurnSpec } from '@xkeel/core';
 
 import { AgyAcpAdapter, normalizeAcpToolCall } from '../src/adapters/agy-acp-adapter.ts';
 import { ClaudeAdapter } from '../src/adapters/claude-adapter.ts';
@@ -30,7 +30,7 @@ after(async () => {
 });
 
 function sandboxDir(): string {
-  const d = realpathSync(mkdtempSync(path.join(tmpdir(), 'minkgo-adapter-test-')));
+  const d = realpathSync(mkdtempSync(path.join(tmpdir(), 'xkeel-adapter-test-')));
   roots.push(d);
   return d;
 }
@@ -102,27 +102,27 @@ describe('ClaudeAdapter（假 claude 进程 + 真实 Hook 脚本）', () => {
       ],
     );
     assert.match(log.find((l) => l.tool_name === 'Read').reason, /拒绝 Read/);
-    // 关闭自动记忆：员工上下文由 MinkGo 管，不让 Claude 往 ~/.claude/projects/*/memory 写东西（2026-12-03）
+    // 关闭自动记忆：员工上下文由 XKeel 管，不让 Claude 往 ~/.claude/projects/*/memory 写东西（2026-12-03）
     assert.equal(log.find((l) => l.args)?.autoMemoryOff, '1');
     // 轮次结束后含凭据的临时目录被删除
     const settingsFile = args[args.indexOf('--settings') + 1] as string;
     assert.equal(existsSync(path.dirname(settingsFile)), false);
   });
 
-  it('主管轮次：只给只读工具 + minkgo MCP，Bearer 只写在 0600 文件里、不出现在命令行', async () => {
+  it('主管轮次：只给只读工具 + xkeel MCP，Bearer 只写在 0600 文件里、不出现在命令行', async () => {
     const dir = sandboxDir();
     const logFile = path.join(dir, 'log.jsonl');
     const adapter = new ClaudeAdapter({ bin: fakeBin('fake-claude.ts'), hookTimeoutSec: 30 });
     closers.push(() => adapter.close());
     const bearer = 'super-secret-bearer';
     const h = await adapter.startTurn(
-      spec({ cwd: dir, env: { FAKE_LOG: logFile, FAKE_MODE: 'hang' }, mode: 'manager', mcpServers: [{ name: 'minkgo', url: 'http://127.0.0.1:1/mcp', bearer }] }),
+      spec({ cwd: dir, env: { FAKE_LOG: logFile, FAKE_MODE: 'hang' }, mode: 'manager', mcpServers: [{ name: 'xkeel', url: 'http://127.0.0.1:1/mcp', bearer }] }),
     );
     const it = h.events[Symbol.asyncIterator]();
     assert.equal((await it.next()).value.type, 'session_started');
     const args: string[] = readLog(logFile)[0].args;
     assert.equal(args[args.indexOf('--tools') + 1], 'Read,Glob,Grep');
-    assert.deepEqual(args.slice(args.indexOf('--allowedTools') + 1, args.indexOf('--')), ['Read', 'Glob', 'Grep', 'mcp__minkgo__*']);
+    assert.deepEqual(args.slice(args.indexOf('--allowedTools') + 1, args.indexOf('--')), ['Read', 'Glob', 'Grep', 'mcp__xkeel__*']);
     assert.equal(args.includes('--json-schema'), false);
     assert.equal(args.join(' ').includes(bearer), false, 'Bearer 不得出现在进程参数中');
     const mcpFile = args[args.indexOf('--mcp-config') + 1] as string;
@@ -219,13 +219,13 @@ describe('AgyAcpAdapter（假 ACP Server）', () => {
     const asked: string[] = [];
     const events = await drive(
       adapter,
-      spec({ cwd: dir, env: { FAKE_LOG: logFile }, model: 'm1', mcpServers: [{ name: 'minkgo', url: 'http://127.0.0.1:1/mcp', bearer: 'b' }] }),
+      spec({ cwd: dir, env: { FAKE_LOG: logFile }, model: 'm1', mcpServers: [{ name: 'xkeel', url: 'http://127.0.0.1:1/mcp', bearer: 'b' }] }),
       (tool) => {
         asked.push(tool);
-        return tool.startsWith('mcp__minkgo__');
+        return tool.startsWith('mcp__xkeel__');
       },
     );
-    assert.deepEqual(asked, ['mcp__minkgo__roster_list', 'Bash']);
+    assert.deepEqual(asked, ['mcp__xkeel__roster_list', 'Bash']);
     const done = events.at(-1);
     assert.equal(done?.type, 'completed');
     assert.equal(done?.type === 'completed' ? done.result?.summary : null, 'ok');
@@ -240,14 +240,14 @@ describe('AgyAcpAdapter（假 ACP Server）', () => {
     const log = readLog(logFile);
     const newSession = log.find((l) => l.method === 'session/new');
     assert.deepEqual(newSession.params.mcpServers, [
-      { type: 'http', name: 'minkgo', url: 'http://127.0.0.1:1/mcp', headers: [{ name: 'Authorization', value: 'Bearer b' }] },
+      { type: 'http', name: 'xkeel', url: 'http://127.0.0.1:1/mcp', headers: [{ name: 'Authorization', value: 'Bearer b' }] },
     ]);
     assert.deepEqual(log.find((l) => l.method === 'session/set_model').params, { sessionId: 'agy-sess', modelId: 'm1' });
     // 独立的应用数据目录：不碰老板自己 agy 的 ~/.gemini/antigravity-cli（2026-12-03）
-    assert.deepEqual(log.find((l) => l.method === 'argv').params.slice(0, 4), ['acp', '--stdio', '--app-data-dir', 'minkgo-agent']);
+    assert.deepEqual(log.find((l) => l.method === 'argv').params.slice(0, 4), ['acp', '--stdio', '--app-data-dir', 'xkeel-agent']);
     const prompts = log.filter((l) => l.method === 'session/prompt').map((l) => l.params.prompt[0].text as string);
     assert.equal(prompts.length, 2, '原始 prompt + 1 次续跑');
-    assert.match(prompts[1] as string, /已被 MinkGo 安全策略拒绝[\s\S]*拒绝 Bash/);
+    assert.match(prompts[1] as string, /已被 XKeel 安全策略拒绝[\s\S]*拒绝 Bash/);
   });
 
   it('账号待验证（零用量 + 验证提示）→ failed 并带原因，不再追问、不算正常完成（计入熔断）', async () => {
@@ -303,14 +303,14 @@ describe('AgyAcpAdapter（假 ACP Server）', () => {
     assert.deepEqual(normalizeAcpToolCall({ kind: 'edit', locations: [{ path: '/b' }], rawInput: {} }).input.file_path, '/b');
     assert.deepEqual(normalizeAcpToolCall({ kind: 'execute', rawInput: { CommandLine: 'ls' } }).input.command, 'ls');
     assert.equal(normalizeAcpToolCall({ kind: 'execute', title: 'x', rawInput: {} }).toolName, 'agy:x', '没有命令文本 → 未分类，转老板');
-    assert.equal(normalizeAcpToolCall({ name: 'mcp_other_x', kind: 'other', title: 't' }, ['minkgo']).toolName, 'agy:t', '只归一本轮注入的 MCP');
+    assert.equal(normalizeAcpToolCall({ name: 'mcp_other_x', kind: 'other', title: 't' }, ['xkeel']).toolName, 'agy:t', '只归一本轮注入的 MCP');
   });
 });
 
 describe('CodexAdapter（假 app-server，按 Spike 实测协议回放）', () => {
   function codexHome(): string {
     const dir = sandboxDir();
-    writeFileSync(path.join(dir, 'config.toml'), '[mcp_servers.gflow]\nurl = "http://x"\n[mcp_servers.gflow.env]\nA = "1"\n[mcp_servers."node_repl"]\ncommand = "x"\n[mcp_servers.minkgo]\nurl = "http://y"\n');
+    writeFileSync(path.join(dir, 'config.toml'), '[mcp_servers.gflow]\nurl = "http://x"\n[mcp_servers.gflow.env]\nA = "1"\n[mcp_servers."node_repl"]\ncommand = "x"\n[mcp_servers.xkeel]\nurl = "http://y"\n');
     return dir;
   }
 
@@ -322,7 +322,7 @@ describe('CodexAdapter（假 app-server，按 Spike 实测协议回放）', () =
     const asked: Array<[string, unknown]> = [];
     const events = await drive(
       adapter,
-      spec({ cwd: dir, env: { FAKE_LOG: logFile }, model: 'm1', mcpServers: [{ name: 'minkgo', url: 'http://127.0.0.1:1/mcp', bearer: 'secret-b' }] }),
+      spec({ cwd: dir, env: { FAKE_LOG: logFile }, model: 'm1', mcpServers: [{ name: 'xkeel', url: 'http://127.0.0.1:1/mcp', bearer: 'secret-b' }] }),
       (tool, input) => {
         const o = input as Record<string, unknown>;
         asked.push([tool, o.file_path ?? o.path ?? o.command]);
@@ -353,20 +353,20 @@ describe('CodexAdapter（假 app-server，按 Spike 实测协议回放）', () =
     assert.equal(start.approvalPolicy, 'untrusted');
     assert.equal(start.sandbox, 'workspace-write', '未启用 OS 沙箱时用 Codex 原生沙箱');
     assert.equal(start.model, 'm1');
-    assert.deepEqual(start.config.mcp_servers.minkgo, {
+    assert.deepEqual(start.config.mcp_servers.xkeel, {
       url: 'http://127.0.0.1:1/mcp',
       http_headers: { Authorization: 'Bearer secret-b' },
       default_tools_approval_mode: 'approve',
     });
     const boot = log.find((l) => l.argv);
     assert.ok(!JSON.stringify(boot.argv).includes('secret-b'), 'Bearer 不进命令行');
-    assert.deepEqual(boot.minkgoEnv, [], 'Bearer 不进环境变量');
+    assert.deepEqual(boot.xkeelEnv, [], 'Bearer 不进环境变量');
     assert.ok(boot.argv.includes('mcp_servers.gflow.enabled=false') && boot.argv.includes('mcp_servers.node_repl.enabled=false'), '禁用老板自己的 MCP');
-    assert.ok(!boot.argv.includes('mcp_servers.minkgo.enabled=false'), '本轮注入的同名服务器不禁用');
+    assert.ok(!boot.argv.includes('mcp_servers.xkeel.enabled=false'), '本轮注入的同名服务器不禁用');
     assert.ok(boot.argv.join(' ').includes('--disable plugins'));
     const prompts = log.filter((l) => l.method === 'turn/start').map((l) => l.params.input[0].text as string);
     assert.equal(prompts.length, 2, '原始 prompt + 1 次续跑（第二个 turn 的完成通知先于响应到达）');
-    assert.match(prompts[1] as string, /已被 MinkGo 安全策略拒绝[\s\S]*git push[\s\S]*\.git[\s\S]*申请额外权限/);
+    assert.match(prompts[1] as string, /已被 XKeel 安全策略拒绝[\s\S]*git push[\s\S]*\.git[\s\S]*申请额外权限/);
   });
 
   it('续接用 thread/resume；取消时发 turn/interrupt 并回收进程', async () => {
@@ -427,7 +427,7 @@ describe('CodexAdapter（假 app-server，按 Spike 实测协议回放）', () =
   });
 
   it('配置里的 MCP 服务器只取名字；名字不合法的不拼进参数', () => {
-    assert.deepEqual(configuredMcpServers(codexHome()), ['gflow', 'node_repl', 'minkgo']);
+    assert.deepEqual(configuredMcpServers(codexHome()), ['gflow', 'node_repl', 'xkeel']);
     assert.deepEqual(configuredMcpServers('/nonexistent'), []);
     const args = codexServerArgs(['ok', 'bad name;rm']);
     assert.ok(args.includes('mcp_servers.ok.enabled=false'));
@@ -447,19 +447,19 @@ describe('工具调用归一与主管只读判定', () => {
     assert.deepEqual(toToolCall('WebSearch', { query: 'x' }), { kind: 'other', tool: 'WebSearch' });
   });
 
-  it('主管：minkgo MCP 与仓库内读取放行；命令、写文件、读受保护目录一律拒绝', () => {
-    const v = (tool: string, input: unknown) => managerToolVerdict(risk, tool, input, ctx, ['minkgo']).allow;
-    assert.equal(v('mcp__minkgo__plan_propose', {}), true);
+  it('主管：xkeel MCP 与仓库内读取放行；命令、写文件、读受保护目录一律拒绝', () => {
+    const v = (tool: string, input: unknown) => managerToolVerdict(risk, tool, input, ctx, ['xkeel']).allow;
+    assert.equal(v('mcp__xkeel__plan_propose', {}), true);
     assert.equal(v('mcp__evil__x', {}), false);
     assert.equal(v('Read', { file_path: path.join(repo, 'src') }), true);
     assert.equal(v('Grep', { pattern: 'x' }), true);
     assert.equal(v('Bash', { command: 'npm install' }), false);
     assert.equal(v('Write', { file_path: path.join(repo, 'a.txt') }), false);
-    assert.equal(v('Read', { file_path: path.join(homedir(), '.minkgo', 'daemon.token') }), false);
+    assert.equal(v('Read', { file_path: path.join(homedir(), '.xkeel', 'daemon.token') }), false);
   });
 
   it('主管只读命令（判定 25）：白名单内、仓库内的只读命令放行；能写、能执行代码、能联网、越出仓库的一律拒绝', () => {
-    const v = (command: string) => managerToolVerdict(risk, 'Bash', { command }, ctx, ['minkgo']);
+    const v = (command: string) => managerToolVerdict(risk, 'Bash', { command }, ctx, ['xkeel']);
     for (const ok of [
       'ls',
       'ls -la src',
@@ -561,13 +561,13 @@ describe('原始事件日志（第 7 批）', () => {
     assert.equal(statSync(file).mode & 0o777, 0o600);
     assert.equal(statSync(path.dirname(file)).mode & 0o777, 0o700);
   };
-  const mcp = [{ name: 'minkgo', url: 'http://127.0.0.1:1/mcp', bearer: BEARER }];
+  const mcp = [{ name: 'xkeel', url: 'http://127.0.0.1:1/mcp', bearer: BEARER }];
 
   it('脱敏：凭据字段整体替换、Bearer 头与本轮凭据按值兜底；普通字段不动', () => {
-    const frame = JSON.stringify({ method: 'thread/start', params: { config: { mcp_servers: { minkgo: { url: 'u', http_headers: { Authorization: `Bearer ${BEARER}` } } } }, inputTokens: 3 } });
+    const frame = JSON.stringify({ method: 'thread/start', params: { config: { mcp_servers: { xkeel: { url: 'u', http_headers: { Authorization: `Bearer ${BEARER}` } } } }, inputTokens: 3 } });
     const out = JSON.parse(redactLine(frame, [BEARER]));
-    assert.equal(out.params.config.mcp_servers.minkgo.http_headers, REDACTED);
-    assert.equal(out.params.config.mcp_servers.minkgo.url, 'u');
+    assert.equal(out.params.config.mcp_servers.xkeel.http_headers, REDACTED);
+    assert.equal(out.params.config.mcp_servers.xkeel.url, 'u');
     assert.equal(out.params.inputTokens, 3);
     const acp = JSON.parse(redactLine(JSON.stringify({ params: { mcpServers: [{ headers: [{ name: 'Authorization', value: `Bearer ${BEARER}` }] }] } }), []));
     assert.equal(acp.params.mcpServers[0].headers, REDACTED);
@@ -592,11 +592,11 @@ describe('原始事件日志（第 7 批）', () => {
     assert.ok(lines.length < 21, '达到上限后不再记录');
     assert.equal(lines.filter((l) => l.dir === 'note').length, 1);
 
-    assert.equal(RawLog.fromEnv(root, { MINKGO_RAW_LOG: 'off' }).open('t'), null);
-    assert.equal(RawLog.fromEnv(root, { MINKGO_RAW_LOG: 'off' }).pathFor('t'), null);
+    assert.equal(RawLog.fromEnv(root, { XKEEL_RAW_LOG: 'off' }).open('t'), null);
+    assert.equal(RawLog.fromEnv(root, { XKEEL_RAW_LOG: 'off' }).pathFor('t'), null);
     assert.equal(RawLog.fromEnv(root, {}).retentionDays, 14);
-    assert.equal(RawLog.fromEnv(root, { MINKGO_RAW_LOG_DAYS: '3' }).retentionDays, 3);
-    assert.throws(() => RawLog.fromEnv(root, { MINKGO_RAW_LOG_DAYS: '0' }), /正整数/);
+    assert.equal(RawLog.fromEnv(root, { XKEEL_RAW_LOG_DAYS: '3' }).retentionDays, 3);
+    assert.throws(() => RawLog.fromEnv(root, { XKEEL_RAW_LOG_DAYS: '0' }), /正整数/);
   });
 
   it('过期清理：只删超过保留天数的日期目录', () => {

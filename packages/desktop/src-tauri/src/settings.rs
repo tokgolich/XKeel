@@ -1,4 +1,4 @@
-//! 桌面壳设置：`<app_config_dir>/desktop.json`（macOS 为 ~/Library/Application Support/dev.minkgo.desktop/）。
+//! 桌面壳设置：`<app_config_dir>/desktop.json`（macOS 为 ~/Library/Application Support/dev.xkeel.desktop/）。
 //! 3a 不提供设置界面：默认值即可自用，需要时手改该文件。
 
 use serde::{Deserialize, Serialize};
@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
-    /// MinkGo 仓库根目录（用它的 packages/daemon 与 packages/web/dist）；默认取编译时的仓库位置
+    /// XKeel 仓库根目录（用它的 packages/daemon 与 packages/web/dist）；默认取编译时的仓库位置
     pub repo_dir: Option<PathBuf>,
     /// 固定端口，保证 localStorage（主题、栏位开关）不丢
     pub port: u16,
-    /// 公司目录；不填沿用 Daemon 自己的规则（MINKGO_COMPANY_DIR → 指针文件 → ~/MinkGo/company）
+    /// 公司目录；不填沿用 Daemon 自己的规则（XKEEL_COMPANY_DIR → 指针文件 → ~/XKeel/company）
     pub company_dir: Option<PathBuf>,
     /// 3b 才用：IDE 白名单里的一项；默认不设（老板 2026-12-03 决定）
     pub ide: Option<String>,
@@ -48,7 +48,7 @@ impl Settings {
         }
     }
 
-    /// 实际使用的仓库目录：设置里的优先，否则编译时位置；规范化后必须真的是 MinkGo 仓库
+    /// 实际使用的仓库目录：设置里的优先，否则编译时位置；规范化后必须真的是 XKeel 仓库
     pub fn repo(&self) -> Result<PathBuf, String> {
         let dir = self.repo_dir.clone().unwrap_or_else(compiled_repo_dir);
         let dir = dir
@@ -58,7 +58,7 @@ impl Settings {
             Ok(dir)
         } else {
             Err(format!(
-                "{} 不是 MinkGo 仓库（缺少 packages/daemon/src/main.ts）",
+                "{} 不是 XKeel 仓库（缺少 packages/daemon/src/main.ts）",
                 dir.display()
             ))
         }
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn missing_file_is_default_and_bad_json_errors() {
-        let dir = std::env::temp_dir().join(format!("minkgo-settings-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("xkeel-settings-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(
             Settings::load(&dir.join("nope.json")).unwrap(),
@@ -104,6 +104,6 @@ mod tests {
             repo_dir: Some(std::env::temp_dir()),
             ..Settings::default()
         };
-        assert!(s.repo().unwrap_err().contains("不是 MinkGo 仓库"));
+        assert!(s.repo().unwrap_err().contains("不是 XKeel 仓库"));
     }
 }

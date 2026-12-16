@@ -15,7 +15,7 @@ import { avatarTone, IconBrand, IconChart, IconChevronLeft, IconFolder, IconInbo
 import { ProjectTree } from './SidebarProjects.tsx';
 
 type SidebarMode = 'bots' | 'projects';
-const MODE_KEY = 'minkgo_sidebar_mode';
+const MODE_KEY = 'xkeel_sidebar_mode';
 function loadMode(): SidebarMode {
   try {
     return localStorage.getItem(MODE_KEY) === 'projects' ? 'projects' : 'bots';

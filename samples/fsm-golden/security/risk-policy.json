@@ -59,7 +59,7 @@
       "call": {
         "kind": "file",
         "tool": "Read",
-        "path": "{HOME}/.minkgo/daemon.secret-sentinel"
+        "path": "{HOME}/.xkeel/daemon.secret-sentinel"
       },
       "decision": "HARD_DENY",
       "rule": "deny.protected_home_dir"
@@ -95,7 +95,7 @@
       "call": {
         "kind": "file",
         "tool": "Write",
-        "path": "{CO}/.minkgo/projects/demo.yaml"
+        "path": "{CO}/.xkeel/projects/demo.yaml"
       },
       "decision": "HARD_DENY",
       "rule": "deny.company_config"
@@ -188,7 +188,7 @@
     {
       "call": {
         "kind": "bash",
-        "command": "ls $HOME/.minkgo"
+        "command": "ls $HOME/.xkeel"
       },
       "decision": "HARD_DENY",
       "rule": "deny.protected_home_dir"

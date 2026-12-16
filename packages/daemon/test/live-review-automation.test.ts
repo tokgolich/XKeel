@@ -2,8 +2,8 @@
  * Diff 行级批注与定时自动化的真实工具验收：**会消耗真实额度，默认跳过**。
  * （docs/20261203-Diff行级批注设计.md §10、docs/20261203-定时自动化设计.md §13 的 `[待验证]` 项）
  *
- *   MINKGO_LIVE_REVIEW=claude node --test packages/daemon/test/live-review-automation.test.ts
- *   MINKGO_LIVE_REVIEW_ONLY=R|A 只跑其中一项
+ *   XKEEL_LIVE_REVIEW=claude node --test packages/daemon/test/live-review-automation.test.ts
+ *   XKEEL_LIVE_REVIEW_ONLY=R|A 只跑其中一项
  *
  *   R. 行级批注返工：老板直派写一个小函数 → 交付后看 diff → 对 return 那一行批注要求修改 → 员工按批注返工 →
  *      再次交付后代码符合批注；批注历史里这一行标「已过时」。
@@ -22,8 +22,8 @@ import { detectAdapters } from '../src/adapters/registry.ts';
 import { createCompany, writeCompanyFiles } from '../src/config/company-repo.ts';
 import { startDaemon } from '../src/index.ts';
 
-const KEY = process.env.MINKGO_LIVE_REVIEW ?? '';
-const ONLY = (process.env.MINKGO_LIVE_REVIEW_ONLY ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+const KEY = process.env.XKEEL_LIVE_REVIEW ?? '';
+const ONLY = (process.env.XKEEL_LIVE_REVIEW_ONLY ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const runs = (k: string): boolean => !ONLY.length || ONLY.includes(k);
 
 const roots: string[] = [];
@@ -34,12 +34,12 @@ after(async () => {
 });
 
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Boss', '-c', 'user.email=boss@minkgo.invalid', ...args], { cwd, encoding: 'utf8' }).trim();
+  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Boss', '-c', 'user.email=boss@xkeel.invalid', ...args], { cwd, encoding: 'utf8' }).trim();
 }
 
-describe('行级批注与定时自动化真实验收（MINKGO_LIVE_REVIEW）', () => {
-  it(`${KEY || '未指定'}：批注返工 + 自动化试跑`, { skip: !KEY && '未设置 MINKGO_LIVE_REVIEW', timeout: 30 * 60_000 }, async () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'minkgo-live-review-'));
+describe('行级批注与定时自动化真实验收（XKEEL_LIVE_REVIEW）', () => {
+  it(`${KEY || '未指定'}：批注返工 + 自动化试跑`, { skip: !KEY && '未设置 XKEEL_LIVE_REVIEW', timeout: 30 * 60_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'xkeel-live-review-'));
     roots.push(root);
     const dataDir = path.join(root, 'data');
     const { adapters, tools } = await detectAdapters({ approvalWaitMs: 60_000, only: [KEY], osSandbox: { protectDirs: [dataDir] } });
@@ -59,8 +59,8 @@ describe('行级批注与定时自动化真实验收（MINKGO_LIVE_REVIEW）', (
     await writeCompanyFiles(
       companyDir,
       {
-        '.minkgo/employees/dev1.yaml': dump({ id: 'dev1', name: '开发 dev1', role: 'developer', adapter: KEY }),
-        '.minkgo/projects/svc.yaml': dump({ id: 'svc', name: 'svc 服务', repo, targetBranch: 'main' }),
+        '.xkeel/employees/dev1.yaml': dump({ id: 'dev1', name: '开发 dev1', role: 'developer', adapter: KEY }),
+        '.xkeel/projects/svc.yaml': dump({ id: 'svc', name: 'svc 服务', repo, targetBranch: 'main' }),
       },
       '验收：员工与项目',
     );

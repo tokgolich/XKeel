@@ -1,6 +1,6 @@
 /**
  * 安装包相关的 Daemon 增量契约（Phase 3c 独立安装包设计 §6）：
- * MINKGO_WEB_DIR、Hook 脚本按入口扩展名定位且缺失即不可用、迁移前备份、版本号。零 Token。
+ * XKEEL_WEB_DIR、Hook 脚本按入口扩展名定位且缺失即不可用、迁移前备份、版本号。零 Token。
  */
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -14,14 +14,14 @@ import { CLAUDE_HOOK_SCRIPT, ClaudeAdapter, hookScriptFor } from '../src/adapter
 import { MIGRATIONS, migrate } from '../src/db/migrations.ts';
 import { chiefEligible } from '../src/http/setup-app.ts';
 import { DEFAULT_WEB_DIR, startDaemon, webDirFromEnv } from '../src/index.ts';
-import { MINKGO_VERSION } from '../src/version.ts';
+import { XKEEL_VERSION } from '../src/version.ts';
 
 const roots: string[] = [];
 after(() => {
   for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
 const tmp = (): string => {
-  const d = mkdtempSync(path.join(tmpdir(), 'minkgo-pkg-'));
+  const d = mkdtempSync(path.join(tmpdir(), 'xkeel-pkg-'));
   roots.push(d);
   return d;
 };
@@ -35,19 +35,19 @@ const version = (file: string): number => {
   }
 };
 
-describe('MINKGO_WEB_DIR', () => {
+describe('XKEEL_WEB_DIR', () => {
   it('未设置或空白 → 仓库产物；设置 → 解析为绝对路径', () => {
     assert.equal(webDirFromEnv({}), DEFAULT_WEB_DIR);
-    assert.equal(webDirFromEnv({ MINKGO_WEB_DIR: '  ' }), DEFAULT_WEB_DIR);
-    assert.equal(webDirFromEnv({ MINKGO_WEB_DIR: '/Applications/MinkGo.app/Contents/Resources/web' }), '/Applications/MinkGo.app/Contents/Resources/web');
-    assert.equal(webDirFromEnv({ MINKGO_WEB_DIR: 'rel/web' }), path.resolve('rel/web'));
+    assert.equal(webDirFromEnv({ XKEEL_WEB_DIR: '  ' }), DEFAULT_WEB_DIR);
+    assert.equal(webDirFromEnv({ XKEEL_WEB_DIR: '/Applications/XKeel.app/Contents/Resources/web' }), '/Applications/XKeel.app/Contents/Resources/web');
+    assert.equal(webDirFromEnv({ XKEEL_WEB_DIR: 'rel/web' }), path.resolve('rel/web'));
   });
 });
 
 describe('Claude Hook 脚本定位', () => {
   it('与入口同目录、同扩展名：源码 .ts，打包后 .mjs', () => {
     assert.equal(hookScriptFor('file:///repo/packages/daemon/src/adapters/claude-adapter.ts'), '/repo/packages/daemon/src/adapters/claude-hook.ts');
-    assert.equal(hookScriptFor('file:///Applications/MinkGo.app/Contents/Resources/daemon/main.mjs'), '/Applications/MinkGo.app/Contents/Resources/daemon/claude-hook.mjs');
+    assert.equal(hookScriptFor('file:///Applications/XKeel.app/Contents/Resources/daemon/main.mjs'), '/Applications/XKeel.app/Contents/Resources/daemon/claude-hook.mjs');
     assert.ok(existsSync(CLAUDE_HOOK_SCRIPT), '源码运行时默认路径存在');
     assert.equal(new ClaudeAdapter({ hookTimeoutSec: 30 }).unusableReason(), null);
   });
@@ -69,7 +69,7 @@ describe('迁移前备份', () => {
   /** 建一个停在 v3 的真实库，带一行数据 */
   const oldDb = (): { dir: string; file: string } => {
     const dir = tmp();
-    const file = path.join(dir, 'minkgo.db');
+    const file = path.join(dir, 'xkeel.db');
     const db = new DatabaseSync(file);
     db.exec('PRAGMA journal_mode = WAL');
     migrate(db, MIGRATIONS.filter((m) => m.version <= 3));
@@ -84,7 +84,7 @@ describe('迁移前备份', () => {
     const db = new DatabaseSync(file);
     assert.equal(migrate(db, MIGRATIONS, { dir: path.join(dir, 'backups'), now: at('2026-12-03T15:05:01.123Z') }), LATEST);
     db.close();
-    const backup = path.join(dir, 'backups', 'minkgo-v3-20261203T150501123Z.db');
+    const backup = path.join(dir, 'backups', 'xkeel-v3-20261203T150501123Z.db');
     assert.ok(existsSync(backup));
     assert.equal(statSync(backup).mode & 0o777, 0o600);
     assert.equal(statSync(path.join(dir, 'backups')).mode & 0o777, 0o700);
@@ -98,7 +98,7 @@ describe('迁移前备份', () => {
   it('全新库、已是最新 → 不备份', () => {
     const dir = tmp();
     const bdir = path.join(dir, 'backups');
-    const db = new DatabaseSync(path.join(dir, 'minkgo.db'));
+    const db = new DatabaseSync(path.join(dir, 'xkeel.db'));
     migrate(db, MIGRATIONS, { dir: bdir });
     migrate(db, MIGRATIONS, { dir: bdir });
     db.close();
@@ -119,23 +119,23 @@ describe('迁移前备份', () => {
     const { dir, file } = oldDb();
     const bdir = path.join(dir, 'backups');
     mkdirSync(bdir);
-    for (const n of ['minkgo-v10-20261101T000000000Z.db', 'minkgo-v2-20261201T000000000Z.db', 'minkgo-v9-20261202T000000000Z.db', 'minkgo-v1-20261001T000000000Z.db', '老板手动备份.db']) {
+    for (const n of ['xkeel-v10-20261101T000000000Z.db', 'xkeel-v2-20261201T000000000Z.db', 'xkeel-v9-20261202T000000000Z.db', 'xkeel-v1-20261001T000000000Z.db', '老板手动备份.db']) {
       writeFileSync(path.join(bdir, n), 'x');
     }
     const db = new DatabaseSync(file);
     migrate(db, MIGRATIONS, { dir: bdir, now: at('2026-12-03T00:00:00.000Z') });
     db.close();
-    assert.deepEqual(readdirSync(bdir).sort(), ['minkgo-v2-20261201T000000000Z.db', 'minkgo-v3-20261203T000000000Z.db', 'minkgo-v9-20261202T000000000Z.db', '老板手动备份.db'].sort());
+    assert.deepEqual(readdirSync(bdir).sort(), ['xkeel-v2-20261201T000000000Z.db', 'xkeel-v3-20261203T000000000Z.db', 'xkeel-v9-20261202T000000000Z.db', '老板手动备份.db'].sort());
   });
 
   it('Store 打开旧库时自动备份到 <dataDir>/backups', async () => {
     const { dir } = oldDb();
     const d = await startDaemon({ dataDir: dir, port: 0, companyDir: path.join(tmp(), 'company'), watchConfig: false, adapters: new Map(), webDir: null });
     try {
-      assert.equal(readdirSync(path.join(dir, 'backups')).filter((n) => n.startsWith('minkgo-v3-')).length, 1);
+      assert.equal(readdirSync(path.join(dir, 'backups')).filter((n) => n.startsWith('xkeel-v3-')).length, 1);
       // 版本号：/api/health 不需登录
       const health = (await (await fetch(`http://127.0.0.1:${d.port}/api/health`)).json()) as { version: string };
-      assert.equal(health.version, MINKGO_VERSION);
+      assert.equal(health.version, XKEEL_VERSION);
     } finally {
       await d.close();
     }
@@ -148,7 +148,7 @@ describe('版本号单一来源（Phase 3c E8）', () => {
     const read = async (p: string) => (await import('node:fs/promises')).readFile(path.join(root, p), 'utf8');
     const want = (JSON.parse(await read('package.json')) as { version?: string }).version;
     assert.match(want ?? '', /^\d+\.\d+\.\d+$/, '根 package.json 必须有 version');
-    const found: Record<string, string | undefined> = { 'version.ts': MINKGO_VERSION };
+    const found: Record<string, string | undefined> = { 'version.ts': XKEEL_VERSION };
     for (const p of ['core', 'daemon', 'web']) found[`packages/${p}/package.json`] = (JSON.parse(await read(`packages/${p}/package.json`)) as { version: string }).version;
     found['tauri.conf.json'] = (JSON.parse(await read('packages/desktop/src-tauri/tauri.conf.json')) as { version: string }).version;
     found['Cargo.toml'] = /^\[package\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(await read('packages/desktop/src-tauri/Cargo.toml'))?.[1];

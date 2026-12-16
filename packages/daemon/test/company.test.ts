@@ -12,7 +12,7 @@ import { after, describe, it } from 'node:test';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { StubAdapter, type StubScript, type StubStep, type TurnSpec } from '@minkgo/core';
+import { StubAdapter, type StubScript, type StubStep, type TurnSpec } from '@xkeel/core';
 
 import { evidenceSuspicions } from '../src/company/evidence.ts';
 import { createCompany, writeCompanyFiles } from '../src/config/company-repo.ts';
@@ -29,7 +29,7 @@ after(async () => {
 
 async function withMcp<T>(spec: TurnSpec, fn: (c: Client) => Promise<T>): Promise<T> {
   const server = spec.mcpServers?.[0];
-  assert.ok(server, '轮次必须挂载 minkgo MCP');
+  assert.ok(server, '轮次必须挂载 xkeel MCP');
   const client = new Client({ name: 'stub', version: '0.0.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: { authorization: `Bearer ${server.bearer}` } } }));
   try {
@@ -57,12 +57,12 @@ const reply = (text: string): StubStep => ({ emit: { type: 'completed', result: 
 const turn = (...steps: StubStep[]): StubScript => ({ steps });
 
 async function boot(o: { chief?: StubScript[]; dev?: StubScript[]; limits?: Partial<OrchestratorLimits>; approvePlans?: boolean; automationClock?: () => number } = {}) {
-  const root = mkdtempSync(path.join(tmpdir(), 'minkgo-company-'));
+  const root = mkdtempSync(path.join(tmpdir(), 'xkeel-company-'));
   roots.push(root);
   const companyDir = path.join(root, 'company');
   await createCompany({ dir: companyDir, name: '测试公司', mission: '验证公司闭环', chief: { name: '小总', adapter: 'stub-chief' } });
   if (o.approvePlans) {
-    await writeCompanyFiles(companyDir, { '.minkgo/company.yaml': 'name: 测试公司\nmission: 验证公司闭环\nchief: chief\nautonomy:\n  approvePlans: true\n' }, '下放计划审批');
+    await writeCompanyFiles(companyDir, { '.xkeel/company.yaml': 'name: 测试公司\nmission: 验证公司闭环\nchief: chief\nautonomy:\n  approvePlans: true\n' }, '下放计划审批');
   }
   const chief = new StubAdapter(o.chief ?? []);
   const dev = new StubAdapter(o.dev ?? []);
@@ -185,7 +185,7 @@ describe('升级链与防编造（公司模型修订 §7）', () => {
     await writeCompanyFiles(
       b.companyDir,
       {
-        '.minkgo/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
+        '.xkeel/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
         'knowledge/20261201-port.md': '---\nquestion: 部署端口用多少？\nscope: company\nsource: boss\ndate: 2026-12-01\n---\n\n部署端口统一用 8080。\n',
         'knowledge/20261201-other.md': '---\nquestion: 部署端口\nscope: project:other\nsource: boss\n---\n\n另一个项目用 9090。\n',
       },
@@ -404,7 +404,7 @@ describe('公司模型闭环', () => {
     assert.equal((b.d.store.db.prepare(`SELECT outcome FROM usage_stats WHERE kind = 'chief'`).get() as { outcome: string }).outcome, 'timeout');
 
     // 换成未接入的工具
-    await writeCompanyFiles(b.companyDir, { '.minkgo/employees/chief.yaml': 'id: chief\nname: 小总\nrole: chief\nadapter: nothere\n' }, '换工具');
+    await writeCompanyFiles(b.companyDir, { '.xkeel/employees/chief.yaml': 'id: chief\nname: 小总\nrole: chief\nadapter: nothere\n' }, '换工具');
     b.d.config.reload();
     await b.post('/api/chat', { text: '还在吗' });
     await b.waitFor('不可用提示', async () => (await b.chat()).some((m) => m.role === 'system' && /nothere/.test(m.content)));
@@ -423,7 +423,7 @@ describe('公司模型闭环', () => {
               git(b.root, 'init', '-q');
               const r2 = await call(spec, 'propose_project', { project_id: 'x2', name: 'X', workspace: 'external', repo: b.root, reason: 'r' });
               assert.equal(r2.isError, true, '是 Git 仓库，但包含运行态目录和公司目录');
-              assert.match(r2.text, /包含 MinkGo 运行态目录或公司目录/);
+              assert.match(r2.text, /包含 XKeel 运行态目录或公司目录/);
               const ok = await call(spec, 'propose_project', { project_id: 'x3', name: 'X3', reason: '托管' });
               assert.equal(ok.isError, false, ok.text);
             },
@@ -432,8 +432,8 @@ describe('公司模型闭环', () => {
         ),
       ],
     });
-    const role = readFileSync(path.join(b.companyDir, '.minkgo', 'roles', 'chief.yaml'), 'utf8').replace(/\s+- propose_hire\n/, '\n');
-    await writeCompanyFiles(b.companyDir, { '.minkgo/roles/chief.yaml': role }, '收回招聘权限');
+    const role = readFileSync(path.join(b.companyDir, '.xkeel', 'roles', 'chief.yaml'), 'utf8').replace(/\s+- propose_hire\n/, '\n');
+    await writeCompanyFiles(b.companyDir, { '.xkeel/roles/chief.yaml': role }, '收回招聘权限');
     b.d.config.reload();
     await b.post('/api/chat', { text: '看看你能做什么' });
     await b.waitFor('回复', async () => (await b.chat()).some((m) => m.role === 'chief'));
@@ -451,8 +451,8 @@ describe('公司模型闭环', () => {
     // 批准时再校验一次：两份同 id 的招聘提议，先批的生效，后批的被拒且不覆盖
     const desk = b.d.chief.proposalDesk;
     const hireRole = 'researcher';
-    const restore = readFileSync(path.join(b.companyDir, '.minkgo', 'roles', 'chief.yaml'), 'utf8').replace('permissions:\n', 'permissions:\n  - propose_hire\n');
-    await writeCompanyFiles(b.companyDir, { '.minkgo/roles/chief.yaml': restore }, '恢复招聘权限');
+    const restore = readFileSync(path.join(b.companyDir, '.xkeel', 'roles', 'chief.yaml'), 'utf8').replace('permissions:\n', 'permissions:\n  - propose_hire\n');
+    await writeCompanyFiles(b.companyDir, { '.xkeel/roles/chief.yaml': restore }, '恢复招聘权限');
     b.d.config.reload();
     const a1 = await desk.propose('chief', 'hire', { employee_id: 'dup', name: '甲', role: hireRole, adapter: 'stub-dev' }, 'r');
     const a2 = await desk.propose('chief', 'hire', { employee_id: 'dup', name: '乙', role: hireRole, adapter: 'stub-dev' }, 'r');
@@ -562,7 +562,7 @@ describe('公司模型闭环', () => {
     const hire = await b.d.chief.proposalDesk.propose('chief', 'hire', { employee_id: 'dev', name: '开发小王', role: 'developer', adapter: 'stub-dev' }, '需要开发');
     await b.d.chief.proposalDesk.decide(hire.id, { decision: 'approve' });
     writeFileSync(path.join(b.root, 'x'), '');
-    await writeCompanyFiles(b.companyDir, { '.minkgo/projects/demo.yaml': `id: demo\nname: 演示\nrepo: ${JSON.stringify(makeRepo(path.join(b.root, 'repo')))}\ntargetBranch: main\nmanager: chief\n` }, '加项目');
+    await writeCompanyFiles(b.companyDir, { '.xkeel/projects/demo.yaml': `id: demo\nname: 演示\nrepo: ${JSON.stringify(makeRepo(path.join(b.root, 'repo')))}\ntargetBranch: main\nmanager: chief\n` }, '加项目');
     assert.equal(b.d.config.reload(), true);
     const r = await b.post('/api/direct-dispatch', { projectId: 'demo', title: '直派', brief: 'b', employeeId: 'dev' });
     assert.equal(r.status, 201, JSON.stringify(r.json));
@@ -599,8 +599,8 @@ describe('结构化提问选项（docs/20261203-结构化提问选项设计.md�
     await writeCompanyFiles(
       b.companyDir,
       {
-        '.minkgo/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
-        '.minkgo/projects/demo.yaml': `id: demo\nname: 演示\nrepo: ${JSON.stringify(makeRepo(path.join(b.root, 'repo')))}\ntargetBranch: main\nmanager: chief\n`,
+        '.xkeel/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
+        '.xkeel/projects/demo.yaml': `id: demo\nname: 演示\nrepo: ${JSON.stringify(makeRepo(path.join(b.root, 'repo')))}\ntargetBranch: main\nmanager: chief\n`,
       },
       '准备',
     );
@@ -699,7 +699,7 @@ describe('结构化提问选项（docs/20261203-结构化提问选项设计.md�
     await writeCompanyFiles(
       b.companyDir,
       {
-        '.minkgo/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
+        '.xkeel/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
         'knowledge/20261201-flag.md': '---\nquestion: 新功能怎么上线？\nscope: company\nsource: boss\n---\n\n新功能一律先放在开关后面上线。\n',
       },
       '准备',
@@ -746,8 +746,8 @@ describe('Diff 行级批注（docs/20261203-Diff行级批注设计.md）', () =>
     await writeCompanyFiles(
       b.companyDir,
       {
-        '.minkgo/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
-        '.minkgo/projects/demo.yaml': `id: demo\nname: 演示\nrepo: ${JSON.stringify(makeRepo(path.join(b.root, 'repo')))}\ntargetBranch: main\nmanager: chief\n`,
+        '.xkeel/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
+        '.xkeel/projects/demo.yaml': `id: demo\nname: 演示\nrepo: ${JSON.stringify(makeRepo(path.join(b.root, 'repo')))}\ntargetBranch: main\nmanager: chief\n`,
       },
       '准备',
     );
@@ -810,8 +810,8 @@ describe('定时自动化（docs/20261203-定时自动化设计.md）', () => {
     await writeCompanyFiles(
       b.companyDir,
       {
-        '.minkgo/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
-        '.minkgo/projects/demo.yaml': `id: demo\nname: 演示\nrepo: ${JSON.stringify(makeRepo(path.join(b.root, 'repo')))}\ntargetBranch: main\nmanager: chief\n`,
+        '.xkeel/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
+        '.xkeel/projects/demo.yaml': `id: demo\nname: 演示\nrepo: ${JSON.stringify(makeRepo(path.join(b.root, 'repo')))}\ntargetBranch: main\nmanager: chief\n`,
       },
       '准备',
     );
@@ -829,7 +829,7 @@ describe('定时自动化（docs/20261203-定时自动化设计.md）', () => {
     const saved = (await b.put('/api/automations/daily', def)).json.automation;
     assert.equal(saved.config.enabled, false, '新建一律禁用');
     assert.match(git(b.companyDir, 'log', '-1', '--format=%s'), /自动化：新建「工作日日报」/);
-    assert.match(readFileSync(path.join(b.companyDir, '.minkgo', 'automations', 'daily.yaml'), 'utf8'), /enabled: false/);
+    assert.match(readFileSync(path.join(b.companyDir, '.xkeel', 'automations', 'daily.yaml'), 'utf8'), /enabled: false/);
 
     // 试跑
     const run = await b.post('/api/automations/daily/run', {});
@@ -888,8 +888,8 @@ describe('员工人设与工作记忆（docs/20261203-员工人设与记忆设�
     await writeCompanyFiles(
       b.companyDir,
       {
-        '.minkgo/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
-        '.minkgo/projects/demo.yaml': `id: demo\nname: 演示\nrepo: ${JSON.stringify(makeRepo(path.join(b.root, 'repo')))}\ntargetBranch: main\nmanager: chief\n`,
+        '.xkeel/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
+        '.xkeel/projects/demo.yaml': `id: demo\nname: 演示\nrepo: ${JSON.stringify(makeRepo(path.join(b.root, 'repo')))}\ntargetBranch: main\nmanager: chief\n`,
       },
       '准备',
     );

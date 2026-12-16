@@ -1,9 +1,9 @@
 {
-  "name": "@minkgo/web",
+  "name": "@xkeel/web",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "MinkGo Web 控制台（React + Vite，构建产物由 Daemon 同源托管）",
+  "description": "XKeel Web 控制台（React + Vite，构建产物由 Daemon 同源托管）",
   "scripts": {
     "build": "vite build",
     "watch": "vite build --watch",

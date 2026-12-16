@@ -1,12 +1,12 @@
 /**
  * 四档主题：Clay 黏土奶油（默认）/ 浅色 / 深色 / 跟随系统。
- * 偏好存 localStorage('minkgo_theme')；最终解析结果写到 <html data-theme> 与 color-scheme。
+ * 偏好存 localStorage('xkeel_theme')；最终解析结果写到 <html data-theme> 与 color-scheme。
  * 严格 CSP 下不能在 index.html 内联脚本：main.tsx 在渲染前同步调用 initTheme() 避免首屏闪烁。
  */
 export type ThemeMode = 'clay' | 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'clay' | 'light' | 'dark';
 
-export const THEME_KEY = 'minkgo_theme';
+export const THEME_KEY = 'xkeel_theme';
 export const DEFAULT_THEME: ThemeMode = 'clay';
 export const THEME_MODES: readonly ThemeMode[] = ['clay', 'light', 'dark', 'system'];
 export const THEME_LABEL: Readonly<Record<ThemeMode, string>> = {

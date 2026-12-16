@@ -7,7 +7,7 @@ import path from 'node:path';
 import { sanitizedEnv } from '../git/safe-git.ts';
 import { runSandboxedShell, type SandboxRunResult } from './seatbelt.ts';
 
-/** 沙箱内命令可继承的宿主环境变量（其余一律丢弃，MINKGO_* 凭据类变量绝不传入） */
+/** 沙箱内命令可继承的宿主环境变量（其余一律丢弃，XKEEL_* 凭据类变量绝不传入） */
 const RUNNER_ENV_ALLOWLIST: readonly string[] = ['PATH', 'LANG', 'LC_ALL', 'TERM', 'USER', 'LOGNAME', 'SHELL'];
 
 export interface RunnerOptions {
@@ -19,7 +19,7 @@ export interface RunnerOptions {
   /** 并行端口隔离（RFC §6.1），同时注入员工与 verify_cmd */
   readonly portBase?: number;
   readonly timeoutMs?: number;
-  /** 额外禁读目录，例如 `<company-dir>/.minkgo` */
+  /** 额外禁读目录，例如 `<company-dir>/.xkeel` */
   readonly extraDeniedReadDirs?: readonly string[];
 }
 
@@ -30,7 +30,7 @@ function buildEnv(o: RunnerOptions): Record<string, string> {
   }
   env.HOME = o.homeDir;
   env.CI = '1';
-  if (o.portBase !== undefined) env.MINKGO_PORT_BASE = String(o.portBase);
+  if (o.portBase !== undefined) env.XKEEL_PORT_BASE = String(o.portBase);
   return env;
 }
 

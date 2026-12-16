@@ -12,12 +12,12 @@ describe('HostBridge 识别', () => {
     assert.equal(host(globalThis), null);
   });
   it('形状正确才认', () => {
-    assert.equal(host({ __MINKGO_HOST__: bridge }), bridge);
-    assert.equal(host({ __MINKGO_HOST__: { ...bridge, ide: 'VS Code' } })?.ide, 'VS Code');
-    assert.equal(host({ __MINKGO_HOST__: { ...bridge, kind: 'electron' } }), null);
-    assert.equal(host({ __MINKGO_HOST__: { ...bridge, revealTask: 'x' } }), null);
-    assert.equal(host({ __MINKGO_HOST__: { ...bridge, ide: 1 } }), null);
-    assert.equal(host({ __MINKGO_HOST__: 'desktop' }), null);
+    assert.equal(host({ __XKEEL_HOST__: bridge }), bridge);
+    assert.equal(host({ __XKEEL_HOST__: { ...bridge, ide: 'VS Code' } })?.ide, 'VS Code');
+    assert.equal(host({ __XKEEL_HOST__: { ...bridge, kind: 'electron' } }), null);
+    assert.equal(host({ __XKEEL_HOST__: { ...bridge, revealTask: 'x' } }), null);
+    assert.equal(host({ __XKEEL_HOST__: { ...bridge, ide: 1 } }), null);
+    assert.equal(host({ __XKEEL_HOST__: 'desktop' }), null);
   });
   it('壳的错误转成一句话', () => {
     assert.equal(hostError('工作区目录已不存在'), '工作区目录已不存在');

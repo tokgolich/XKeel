@@ -32,14 +32,14 @@ export const SetupBody = z
   .strict();
 export type SetupInput = z.infer<typeof SetupBody>;
 
-/** 能当总控 = 已安装、已登录、能动态注入 MCP（公司 MCP 是总控唯一的写通道），且 MinkGo 侧不缺件 */
+/** 能当总控 = 已安装、已登录、能动态注入 MCP（公司 MCP 是总控唯一的写通道），且 XKeel 侧不缺件 */
 export function chiefEligible(t: DetectedTool): boolean {
   return t.probe.installed && t.probe.loggedIn && t.probe.capabilities.mcp && !t.unusable;
 }
 
-/** 安装 / 登录提示：只给命令，由老板自己去终端执行，MinkGo 不经手凭据 */
+/** 安装 / 登录提示：只给命令，由老板自己去终端执行，XKeel 不经手凭据 */
 const HINTS: Record<string, { install: string; login: string }> = {
-  madao: { install: '安装华为云码道（CodeArts Agent CLI），或设 MINKGO_MADAO_BIN 指定路径', login: 'codearts（登录华为云账号或配置 ModelArts API Key）' },
+  madao: { install: '安装华为云码道（CodeArts Agent CLI），或设 XKEEL_MADAO_BIN 指定路径', login: 'codearts（登录华为云账号或配置 ModelArts API Key）' },
   codebuddy: { install: 'npm install -g @tencent-ai/codebuddy-code', login: 'codebuddy（首次运行按提示登录腾讯账号，与 WorkBuddy 同源）' },
   qoder: { install: '安装阿里 Qoder CLI（qodercli）并加入 PATH', login: 'qodercli（首次运行按提示登录阿里账号）' },
   qwen: { install: 'npm install -g @qwen-code/qwen-code', login: 'qwen（或配置 DASHSCOPE_API_KEY / 华为云 ModelArts 兼容端点）' },

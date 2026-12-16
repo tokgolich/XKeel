@@ -1,6 +1,6 @@
 /**
  * 公司模型设计 §11 第 4~6 步的真实工具验收（会消耗真实额度，默认跳过）：
- *   MINKGO_LIVE_FLOW=claude node --test packages/daemon/test/live-company-flow.test.ts
+ *   XKEEL_LIVE_FLOW=claude node --test packages/daemon/test/live-company-flow.test.ts
  *
  * 第 4 步：员工 needs_input → 主管答不了 → 升级老板 → 老板答复存入知识库 → 任务继续完成。
  * 第 5 步：同类问题再出现时，主管用 task_answer 引用这条知识代答，不再打扰老板。
@@ -20,10 +20,10 @@ import { detectAdapters } from '../src/adapters/registry.ts';
 import { createCompany, createManagedWorkspace, writeCompanyFiles } from '../src/config/company-repo.ts';
 import { startDaemon } from '../src/index.ts';
 
-const KEY = process.env.MINKGO_LIVE_FLOW ?? '';
+const KEY = process.env.XKEEL_LIVE_FLOW ?? '';
 const PORT_ANSWER = '生产环境端口号是 8443。';
 /** 只跑部分步骤（逗号分隔，如 6）；第 4、5 步有先后关系，总是一起跑 */
-const ONLY = (process.env.MINKGO_LIVE_FLOW_ONLY ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+const ONLY = (process.env.XKEEL_LIVE_FLOW_ONLY ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const runs = (step: string): boolean => !ONLY.length || ONLY.includes(step);
 
 const roots: string[] = [];
@@ -34,12 +34,12 @@ after(async () => {
 });
 
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Boss', '-c', 'user.email=boss@minkgo.invalid', ...args], { cwd, encoding: 'utf8' }).trim();
+  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Boss', '-c', 'user.email=boss@xkeel.invalid', ...args], { cwd, encoding: 'utf8' }).trim();
 }
 
-describe('公司模型 §11 第 4~6 步（MINKGO_LIVE_FLOW）', () => {
-  it(`${KEY || '未指定'}：升级链 → 知识复用 → 托管工作区非代码任务带依据`, { skip: !KEY && '未设置 MINKGO_LIVE_FLOW', timeout: 45 * 60_000 }, async () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'minkgo-live-flow-'));
+describe('公司模型 §11 第 4~6 步（XKEEL_LIVE_FLOW）', () => {
+  it(`${KEY || '未指定'}：升级链 → 知识复用 → 托管工作区非代码任务带依据`, { skip: !KEY && '未设置 XKEEL_LIVE_FLOW', timeout: 45 * 60_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'xkeel-live-flow-'));
     roots.push(root);
     const dataDir = path.join(root, 'data');
     const { adapters, tools } = await detectAdapters({ approvalWaitMs: 60_000, only: [KEY], osSandbox: { protectDirs: [dataDir] } });
@@ -58,7 +58,7 @@ describe('公司模型 §11 第 4~6 步（MINKGO_LIVE_FLOW）', () => {
 
     // 公司：向导同一套代码；总控担任两个项目的主管
     const companyDir = path.join(root, 'company');
-    await createCompany({ dir: companyDir, name: '验收公司', mission: '验证 MinkGo 公司模型闭环', chief: { name: '总控', adapter: KEY } });
+    await createCompany({ dir: companyDir, name: '验收公司', mission: '验证 XKeel 公司模型闭环', chief: { name: '总控', adapter: KEY } });
     const ws = await createManagedWorkspace(companyDir, 'research', '竞品对比', '根据资料做竞品对比');
     mkdirSync(path.join(ws, 'materials'));
     writeFileSync(
@@ -74,10 +74,10 @@ describe('公司模型 §11 第 4~6 步（MINKGO_LIVE_FLOW）', () => {
     await writeCompanyFiles(
       companyDir,
       {
-        '.minkgo/employees/dev1.yaml': dump({ id: 'dev1', name: '开发 dev1', role: 'developer', adapter: KEY }),
-        '.minkgo/employees/researcher1.yaml': dump({ id: 'researcher1', name: '调研 researcher1', role: 'researcher', adapter: KEY }),
-        '.minkgo/projects/svc.yaml': dump({ id: 'svc', name: 'svc 服务', repo, targetBranch: 'main' }),
-        '.minkgo/projects/research.yaml': dump({ id: 'research', name: '竞品对比', repo: ws, targetBranch: 'main', kind: 'managed' }),
+        '.xkeel/employees/dev1.yaml': dump({ id: 'dev1', name: '开发 dev1', role: 'developer', adapter: KEY }),
+        '.xkeel/employees/researcher1.yaml': dump({ id: 'researcher1', name: '调研 researcher1', role: 'researcher', adapter: KEY }),
+        '.xkeel/projects/svc.yaml': dump({ id: 'svc', name: 'svc 服务', repo, targetBranch: 'main' }),
+        '.xkeel/projects/research.yaml': dump({ id: 'research', name: '竞品对比', repo: ws, targetBranch: 'main', kind: 'managed' }),
       },
       '验收：花名册与项目',
     );
@@ -155,7 +155,7 @@ describe('公司模型 §11 第 4~6 步（MINKGO_LIVE_FLOW）', () => {
     assert.match(readFileSync(path.join(companyDir, 'knowledge', kbFiles[0] as string), 'utf8'), /8443/);
     assert.match(git(companyDir, 'log', '--format=%s', '-1', '--', 'knowledge'), /.+/, '知识条目已提交到公司仓库');
     await planState(plan1, ['READY_FOR_BOSS']);
-    assert.match(git(repo, 'show', `minkgo/plan-${plan1}:config.json`), /8443/);
+    assert.match(git(repo, 'show', `xkeel/plan-${plan1}:config.json`), /8443/);
     log('第 4 步通过：升级 → 老板答复入库 → config.json 写入 8443');
 
     // ───── 第 5 步：知识复用 ─────
@@ -173,7 +173,7 @@ describe('公司模型 §11 第 4~6 步（MINKGO_LIVE_FLOW）', () => {
     assert.equal(ev2.filter((e) => e.type === 'task.question_escalated').length, 0, '没有再升级到老板');
     const kbId = `kb:${(kbFiles[0] as string).replace(/\.md$/, '')}`;
     assert.ok(((managerAnswered[0]?.payload as { citations?: string[] }).citations ?? []).includes(kbId), `代答引用了第 4 步入库的条目 ${kbId}`);
-    assert.match(git(repo, 'show', `minkgo/plan-${plan2}:deploy.json`), /8443/);
+    assert.match(git(repo, 'show', `xkeel/plan-${plan2}:deploy.json`), /8443/);
     log(`第 5 步通过：主管引用知识代答，没有打扰老板；代答记录 ${JSON.stringify(managerAnswered[0]?.payload).slice(0, 200)}`);
 
     }

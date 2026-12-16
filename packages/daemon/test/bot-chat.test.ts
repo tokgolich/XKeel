@@ -20,7 +20,7 @@ import { after, describe, it } from 'node:test';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { StubAdapter, type StubScript, type StubStep, type TurnSpec } from '@minkgo/core';
+import { StubAdapter, type StubScript, type StubStep, type TurnSpec } from '@xkeel/core';
 
 import { stepSummary } from '../src/company/bot-chat.ts';
 import { createCompany, writeCompanyFiles } from '../src/config/company-repo.ts';
@@ -38,7 +38,7 @@ after(async () => {
 
 async function mcp<T>(spec: TurnSpec, fn: (c: Client) => Promise<T>): Promise<T> {
   const server = spec.mcpServers?.[0];
-  assert.ok(server, '轮次必须挂载 minkgo MCP');
+  assert.ok(server, '轮次必须挂载 xkeel MCP');
   const client = new Client({ name: 'stub', version: '0.0.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: { authorization: `Bearer ${server.bearer}` } } }));
   try {
@@ -76,7 +76,7 @@ function fingerprint(dir: string): string {
 }
 
 async function boot(o: { chief?: StubScript[]; dev?: StubScript[]; limits?: Partial<OrchestratorLimits>; dataDir?: string; root?: string } = {}) {
-  const root = o.root ?? mkdtempSync(path.join(tmpdir(), 'minkgo-botchat-'));
+  const root = o.root ?? mkdtempSync(path.join(tmpdir(), 'xkeel-botchat-'));
   if (!o.root) roots.push(root);
   const companyDir = path.join(root, 'company');
   const repo = makeRepo(path.join(root, 'repo'));
@@ -84,9 +84,9 @@ async function boot(o: { chief?: StubScript[]; dev?: StubScript[]; limits?: Part
   await writeCompanyFiles(
     companyDir,
     {
-      '.minkgo/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
-      '.minkgo/employees/old.yaml': 'id: old\nname: 已离职\nrole: developer\nadapter: stub-dev\narchived: true\n',
-      '.minkgo/projects/demo.yaml': `id: demo\nname: 演示项目\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
+      '.xkeel/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
+      '.xkeel/employees/old.yaml': 'id: old\nname: 已离职\nrole: developer\nadapter: stub-dev\narchived: true\n',
+      '.xkeel/projects/demo.yaml': `id: demo\nname: 演示项目\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
       'knowledge/20261201-port.md': '---\nquestion: 部署端口用多少？\nscope: company\nsource: boss\ndate: 2026-12-01\n---\n\n部署端口统一用 8080。\n',
       'knowledge/20261201-other.md': '---\nquestion: 部署端口\nscope: project:other\nsource: boss\n---\n\n另一个项目用 9090。\n',
     },
@@ -127,12 +127,12 @@ async function boot(o: { chief?: StubScript[]; dev?: StubScript[]; limits?: Part
 
 describe('迁移 v4 → v5（设计 §5.1、§5.6-1）', () => {
   it('历史总控消息与 kv 会话归并进总控主聊天，/api/chat 返回一致；重复启动幂等', async () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'minkgo-botchat-mig-'));
+    const root = mkdtempSync(path.join(tmpdir(), 'xkeel-botchat-mig-'));
     roots.push(root);
     const dataDir = path.join(root, 'data');
     mkdirSync(dataDir, { recursive: true });
     // 造一个 v4 老库：两条历史对话 + 旧的总控会话续接 id
-    const db = new DatabaseSync(path.join(dataDir, 'minkgo.db'));
+    const db = new DatabaseSync(path.join(dataDir, 'xkeel.db'));
     assert.equal(migrate(db, MIGRATIONS.filter((m) => m.version <= 4)), 4);
     const ins = db.prepare('INSERT INTO chat_messages (role, content, card_json, created_at) VALUES (?, ?, ?, ?)');
     ins.run('boss', '老消息一', null, '2026-12-01T00:00:00.000Z');
@@ -192,7 +192,7 @@ describe('员工自由咨询（设计 §5.3、§5.4、§5.6-2）', () => {
               { type: 'tool_call', toolName: 'Read', input: { file_path: '/etc/passwd' } },
               { type: 'tool_call', toolName: 'Grep', input: { pattern: 'TODO' } },
               { type: 'tool_call', toolName: 'Bash', input: { command: 'echo SECRET_TOKEN=abc' } },
-              { type: 'tool_call', toolName: 'mcp__minkgo__kb_search', input: { query: '部署端口' } },
+              { type: 'tool_call', toolName: 'mcp__xkeel__kb_search', input: { query: '部署端口' } },
             ];
           },
         },
@@ -345,7 +345,7 @@ describe('员工自由咨询（设计 §5.3、§5.4、§5.6-2）', () => {
     assert.ok(b.dev.cancelledTurns.length >= 1);
 
     // 员工归档后：已有线程发消息 409
-    await writeCompanyFiles(b.companyDir, { '.minkgo/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\narchived: true\n' }, '归档');
+    await writeCompanyFiles(b.companyDir, { '.xkeel/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\narchived: true\n' }, '归档');
     b.d.config.reload();
     assert.equal((await b.req('POST', `/api/threads/${topic}/messages`, { text: '还在吗' })).status, 409);
   });

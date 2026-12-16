@@ -1,12 +1,12 @@
 /**
- * 真实工具 + 真实浏览器验收（会消耗额度，默认跳过）：MINKGO_LIVE_WEB=claude npm run e2e
+ * 真实工具 + 真实浏览器验收（会消耗额度，默认跳过）：XKEEL_LIVE_WEB=claude npm run e2e
  * 公司模型设计 §11 第 1~3 步，全部操作通过控制台点击完成：
  * 向导建公司（任命真实总控）→ 对话提需求 → 收件箱批准招聘与立项 → Plan Gate → 员工在隔离 Worktree 中完成
  * → 主管验收 → 老板确认合并 → 托管工作区里的文件真实可运行。
  *
- * 为控制消耗与风险：用托管工作区里的一个小代码任务（不关联 MinkGo 仓库本身）；高危审批一律拒绝；
- * 计划失败 / 卡住立即停止；折算费用超过 MINKGO_LIVE_BUDGET_USD（默认 2）或 20 分钟即停止。
- * MINKGO_LIVE_HEADED=1 时弹出可见的浏览器窗口。
+ * 为控制消耗与风险：用托管工作区里的一个小代码任务（不关联 XKeel 仓库本身）；高危审批一律拒绝；
+ * 计划失败 / 卡住立即停止；折算费用超过 XKEEL_LIVE_BUDGET_USD（默认 2）或 20 分钟即停止。
+ * XKEEL_LIVE_HEADED=1 时弹出可见的浏览器窗口。
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -21,22 +21,22 @@ import { chromium } from '@playwright/test';
 import { detectAdapters } from '../../daemon/src/adapters/registry.ts';
 import { startDaemon } from '../../daemon/src/index.ts';
 
-const key = process.env.MINKGO_LIVE_WEB ?? '';
+const key = process.env.XKEEL_LIVE_WEB ?? '';
 const WEB_DIST = fileURLToPath(new URL('../dist', import.meta.url));
 
-describe('真实工具 + 真实浏览器（MINKGO_LIVE_WEB）', () => {
-  it(`${key || '未指定'}：向导 → 对话 → 提议 → 计划审批 → 员工执行 → 主管验收 → 确认合并`, { skip: !key && '未设置 MINKGO_LIVE_WEB', timeout: 25 * 60_000 }, async () => {
+describe('真实工具 + 真实浏览器（XKEEL_LIVE_WEB）', () => {
+  it(`${key || '未指定'}：向导 → 对话 → 提议 → 计划审批 → 员工执行 → 主管验收 → 确认合并`, { skip: !key && '未设置 XKEEL_LIVE_WEB', timeout: 25 * 60_000 }, async () => {
     assert.ok(existsSync(path.join(WEB_DIST, 'index.html')), '先运行 npm run build');
-    const budget = Number(process.env.MINKGO_LIVE_BUDGET_USD ?? '2');
-    const root = mkdtempSync(path.join(tmpdir(), 'minkgo-live-web-'));
+    const budget = Number(process.env.XKEEL_LIVE_BUDGET_USD ?? '2');
+    const root = mkdtempSync(path.join(tmpdir(), 'xkeel-live-web-'));
     const dataDir = path.join(root, 'data');
     const companyDir = path.join(root, 'company');
-    const shots = process.env.MINKGO_E2E_ARTIFACTS ?? path.join(root, 'shots');
+    const shots = process.env.XKEEL_E2E_ARTIFACTS ?? path.join(root, 'shots');
     mkdirSync(shots, { recursive: true });
     const { adapters, tools } = await detectAdapters({ approvalWaitMs: 5 * 60_000, only: [key], osSandbox: { protectDirs: [dataDir] } });
     assert.ok(adapters.get(key), `${key} 不可用：${JSON.stringify(tools.map((t) => ({ key: t.key, installed: t.probe.installed, loggedIn: t.probe.loggedIn })))}`);
     const d = await startDaemon({ dataDir, port: 0, companyDir, webDir: WEB_DIST, watchConfig: false, adapters, tools, limits: { managerDebounceMs: 10 } });
-    const browser = await chromium.launch({ headless: !process.env.MINKGO_LIVE_HEADED, slowMo: process.env.MINKGO_LIVE_HEADED ? 150 : 0 });
+    const browser = await chromium.launch({ headless: !process.env.XKEEL_LIVE_HEADED, slowMo: process.env.XKEEL_LIVE_HEADED ? 150 : 0 });
     const page = await browser.newPage({ viewport: { width: 1360, height: 860 } });
     const log = (s: string) => console.log(`[live:web] ${s}`);
     const cost = () =>
@@ -74,7 +74,7 @@ describe('真实工具 + 真实浏览器（MINKGO_LIVE_WEB）', () => {
 
       // 2) 对话：提需求，最多追问 2 次，直到收件箱里有招聘 + 立项两个提议
       const asks = [
-        `我想做个很小的项目：在新的托管工作区里写一个 Node 脚本 hello.mjs，运行 node hello.mjs 输出一行 "Hello MinkGo"。需要招一名开发工程师（岗位 developer，工具 ${key}，员工 id 用 dev1）。项目 id 用 hello，验证命令 node hello.mjs。请直接提交招聘提议和立项提议（立项时附带第一个计划），不用再问我。`,
+        `我想做个很小的项目：在新的托管工作区里写一个 Node 脚本 hello.mjs，运行 node hello.mjs 输出一行 "Hello XKeel"。需要招一名开发工程师（岗位 developer，工具 ${key}，员工 id 用 dev1）。项目 id 用 hello，验证命令 node hello.mjs。请直接提交招聘提议和立项提议（立项时附带第一个计划），不用再问我。`,
         '信息已经够了，请按你的理解直接提交招聘和立项两个提议。',
         '请现在就提交，两个提议都要。',
       ];
@@ -102,7 +102,7 @@ describe('真实工具 + 真实浏览器（MINKGO_LIVE_WEB）', () => {
         await card.waitFor({ state: 'detached', timeout: 30_000 });
         log(`已批准${label}`);
       }
-      assert.ok(readdirSync(path.join(companyDir, '.minkgo', 'employees')).length >= 2, 'employees/ 中出现新员工');
+      assert.ok(readdirSync(path.join(companyDir, '.xkeel', 'employees')).length >= 2, 'employees/ 中出现新员工');
       assert.match(execFileSync('git', ['log', '--format=%s'], { cwd: companyDir, encoding: 'utf8' }), /招聘/, '公司仓库有招聘提交');
 
       // 4) 自动驾驶：按收件箱出现的事项在页面上处理，直到计划合并
@@ -157,7 +157,7 @@ describe('真实工具 + 真实浏览器（MINKGO_LIVE_WEB）', () => {
       const p = plan() as { id: string; projectId: string };
       const ws = path.join(companyDir, 'workspaces', p.projectId);
       const out = execFileSync('node', ['hello.mjs'], { cwd: ws, encoding: 'utf8' });
-      assert.match(out, /Hello MinkGo/);
+      assert.match(out, /Hello XKeel/);
       log(`node hello.mjs 输出：${out.trim()}`);
       await page.goto(`http://127.0.0.1:${d.port}/#/plan/${p.id}`);
       const first = d.store.listTasks(p.id)[0];
@@ -185,7 +185,7 @@ describe('真实工具 + 真实浏览器（MINKGO_LIVE_WEB）', () => {
       await browser.close();
       await d.close();
       await Promise.all([...adapters.values()].map((a) => a.close()));
-      if (!process.env.MINKGO_E2E_ARTIFACTS) rmSync(root, { recursive: true, force: true });
+      if (!process.env.XKEEL_E2E_ARTIFACTS) rmSync(root, { recursive: true, force: true });
     }
   });
 });

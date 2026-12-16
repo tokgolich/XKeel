@@ -5,7 +5,7 @@
  * 1. 三档主题切换；2. 员工自由咨询 + 折叠步骤条 + 存入知识库；3. 专题会话管理；
  * 4. 自由咨询一键转正式任务 + 直派 + 任务卡 + 右栏 4 Tab；5. ⌘K 命令面板。
  *
- * 运行：npm run build && npm run e2e。MINKGO_E2E_SHOTS=<目录> 时另存浅色 / 深色截图。
+ * 运行：npm run build && npm run e2e。XKEEL_E2E_SHOTS=<目录> 时另存浅色 / 深色截图。
  */
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -16,16 +16,16 @@ import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { chromium, type Browser, type Page } from '@playwright/test';
-import { StubAdapter, type StubScript } from '@minkgo/core';
+import { StubAdapter, type StubScript } from '@xkeel/core';
 
 import { createCompany, writeCompanyFiles } from '../../daemon/src/config/company-repo.ts';
 import { startDaemon, type RunningDaemon } from '../../daemon/src/index.ts';
 import { makeRepo } from '../../daemon/test/helpers.ts';
 
 const WEB_DIST = fileURLToPath(new URL('../dist', import.meta.url));
-const root = mkdtempSync(path.join(tmpdir(), 'minkgo-web-wb-'));
+const root = mkdtempSync(path.join(tmpdir(), 'xkeel-web-wb-'));
 const companyDir = path.join(root, 'company');
-const SHOTS = process.env.MINKGO_E2E_SHOTS ?? null;
+const SHOTS = process.env.XKEEL_E2E_SHOTS ?? null;
 let d: RunningDaemon;
 let browser: Browser;
 let page: Page;
@@ -47,7 +47,7 @@ const devScripts: StubScript[] = [
   // 自由咨询：读一个文件，带用量，回复 Markdown（含 XSS 载荷，必须按文本展示）
   {
     steps: [
-      { run: async (spec) => [{ type: 'tool_call', toolName: 'Read', input: { file_path: path.join(spec.cwd, 'README.md') } }, { type: 'tool_call', toolName: 'mcp__minkgo__kb_search', input: { query: 'README' } }] },
+      { run: async (spec) => [{ type: 'tool_call', toolName: 'Read', input: { file_path: path.join(spec.cwd, 'README.md') } }, { type: 'tool_call', toolName: 'mcp__xkeel__kb_search', input: { query: 'README' } }] },
       { emit: { type: 'usage', inputTokens: 1200, outputTokens: 80 } },
       { emit: { type: 'completed', result: null, finalText: REPLY } },
     ],
@@ -76,7 +76,7 @@ const devScripts: StubScript[] = [
 
 async function dumpOnFailure(e: unknown): Promise<never> {
   if (page) {
-    const dir = process.env.MINKGO_E2E_ARTIFACTS ?? path.join(tmpdir(), 'minkgo-e2e-artifacts');
+    const dir = process.env.XKEEL_E2E_ARTIFACTS ?? path.join(tmpdir(), 'xkeel-e2e-artifacts');
     mkdirSync(dir, { recursive: true });
     await page.screenshot({ path: path.join(dir, 'workbench-failure.png'), fullPage: true }).catch(() => undefined);
     const text = await page.locator('body').innerText().catch(() => '');
@@ -101,8 +101,8 @@ async function run(): Promise<void> {
   await writeCompanyFiles(
     companyDir,
     {
-      '.minkgo/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\ncapability_tags: [typescript]\n',
-      '.minkgo/projects/demo.yaml': `id: demo\nname: 演示项目\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
+      '.xkeel/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\ncapability_tags: [typescript]\n',
+      '.xkeel/projects/demo.yaml': `id: demo\nname: 演示项目\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
     },
     '准备员工与项目',
   );
@@ -129,7 +129,7 @@ async function run(): Promise<void> {
   await page.getByTestId('sse-status').filter({ hasText: '实时' }).waitFor();
 
   // ── 1. 四档主题：默认 Clay 奶油 → 浅色 → 深色 → 跟随系统 → Clay 奶油；<html data-theme> 与 localStorage 同步 ──
-  const theme = () => page.evaluate(() => [document.documentElement.dataset.theme, localStorage.getItem('minkgo_theme')]);
+  const theme = () => page.evaluate(() => [document.documentElement.dataset.theme, localStorage.getItem('xkeel_theme')]);
   await page.emulateMedia({ colorScheme: 'light' });
   assert.equal((await theme())[0], 'clay');
   const toggle = page.getByTestId('theme-toggle');
@@ -313,7 +313,7 @@ async function run(): Promise<void> {
   await hist.getByTestId('review-history-comment').nth(1).getByText('已过时').waitFor({ timeout: 15_000 });
   assert.equal(await hist.getByTestId('review-history-comment').first().getByText('已过时').count(), 0);
   // 草稿已清空（新 HEAD 下没有草稿；旧键也已删除）
-  assert.equal(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('minkgo_review_draft:')).length), 0);
+  assert.equal(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('xkeel_review_draft:')).length), 0);
 
   // ── 5. ⌘K 命令面板：跳转收件箱；Esc 关闭后焦点归位 ──
   const palette = page.getByTestId('command-palette');

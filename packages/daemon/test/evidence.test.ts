@@ -10,7 +10,7 @@ import { after, describe, it } from 'node:test';
 
 import { evidenceSuspicions } from '../src/company/evidence.ts';
 
-const root = mkdtempSync(path.join(tmpdir(), 'minkgo-evidence-'));
+const root = mkdtempSync(path.join(tmpdir(), 'xkeel-evidence-'));
 after(() => rmSync(root, { recursive: true, force: true }));
 const result = (source: string) => ({ status: 'completed', summary: 's', changed_files: [], verification_notes: '', open_questions: [], evidence: [{ claim: 'c', source }] });
 

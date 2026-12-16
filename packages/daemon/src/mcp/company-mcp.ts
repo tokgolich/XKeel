@@ -44,7 +44,7 @@ export interface CompanyMcpDeps {
 }
 
 function buildServer(deps: CompanyMcpDeps, grant: ChiefGrant): McpServer {
-  const server = new McpServer({ name: 'minkgo', version: '0.1.0' });
+  const server = new McpServer({ name: 'xkeel', version: '0.1.0' });
   const snap = () => deps.config.snapshot;
   const perms = permissionsOf(snap(), grant.chiefId);
 

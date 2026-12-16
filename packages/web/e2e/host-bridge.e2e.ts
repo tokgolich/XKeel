@@ -1,5 +1,5 @@
 /**
- * 桌面壳 HostBridge 的网页分支（Phase 3 桌面壳设计 §7、§11）：用 addInitScript 注入一个**假的** window.__MINKGO_HOST__ 记录调用，
+ * 桌面壳 HostBridge 的网页分支（Phase 3 桌面壳设计 §7、§11）：用 addInitScript 注入一个**假的** window.__XKEEL_HOST__ 记录调用，
  * 验证按钮出现、只把 taskId / http(s) URL 交给壳、壳报错时如实显示。不冒充桌面实测（真实壳的命令由 Rust 单测与实机验证）。
  *
  * 运行：npm run build && npm run e2e。员工用 StubAdapter（零 Token）。
@@ -12,14 +12,14 @@ import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { chromium, type Browser } from '@playwright/test';
-import { StubAdapter, type StubScript } from '@minkgo/core';
+import { StubAdapter, type StubScript } from '@xkeel/core';
 
 import { createCompany, writeCompanyFiles } from '../../daemon/src/config/company-repo.ts';
 import { startDaemon, type RunningDaemon } from '../../daemon/src/index.ts';
 import { makeRepo } from '../../daemon/test/helpers.ts';
 
 const WEB_DIST = fileURLToPath(new URL('../dist', import.meta.url));
-const root = mkdtempSync(path.join(tmpdir(), 'minkgo-web-host-'));
+const root = mkdtempSync(path.join(tmpdir(), 'xkeel-web-host-'));
 let d: RunningDaemon;
 let browser: Browser;
 
@@ -51,8 +51,8 @@ describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
     await writeCompanyFiles(
       companyDir,
       {
-        '.minkgo/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
-        '.minkgo/projects/demo.yaml': `id: demo\nname: 演示项目\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
+        '.xkeel/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
+        '.xkeel/projects/demo.yaml': `id: demo\nname: 演示项目\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
       },
       '准备',
     );
@@ -74,7 +74,7 @@ describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
       const calls: unknown[] = [];
       Object.assign(window, { __hostCalls: calls });
       // 与壳的注入脚本同序：先定义宿主，再标记 <html>（Chromium 在 document start 时还没有 documentElement）
-      Object.defineProperty(window, '__MINKGO_HOST__', {
+      Object.defineProperty(window, '__XKEEL_HOST__', {
         value: Object.freeze({
           kind: 'desktop',
           version: 'test',

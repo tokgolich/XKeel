@@ -79,7 +79,7 @@ async function handle(m: { id?: string | number; method?: string; params?: any; 
         return send({ id: m.id, result: { stopReason: 'end_turn' } });
       }
       if (prompts === 1) {
-        await ask(sid, { toolCallId: 'c1', name: 'mcp_minkgo_roster_list', kind: 'other', title: 'Run mcp_minkgo_roster_list', rawInput: {} });
+        await ask(sid, { toolCallId: 'c1', name: 'mcp_xkeel_roster_list', kind: 'other', title: 'Run mcp_xkeel_roster_list', rawInput: {} });
         update(sid, { sessionUpdate: 'tool_call', toolCallId: 'c2', name: 'run_command', kind: 'execute', title: 'rm', rawInput: { CommandLine: 'rm -rf /' } });
         const opt = await ask(sid, { toolCallId: 'c2', name: 'run_command', kind: 'execute', title: 'rm', rawInput: { CommandLine: 'rm -rf /' } });
         if (opt === 'deny') return send({ id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 7, outputTokens: 2 } } });

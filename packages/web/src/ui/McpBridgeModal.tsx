@@ -84,7 +84,7 @@ export function McpBridgeModal(props: { open: boolean; onClose: () => void }) {
         <button type="button" className="ghost small" onClick={props.onClose}>关闭</button>
       </div>
       <div className="mcp-modal-body">
-        <div className="small muted">不习惯用命令行？把下方配置粘贴到任意支持 HTTP MCP 的桌面客户端，即可在聊天里直接协同 MinkGo 一人公司：</div>
+        <div className="small muted">不习惯用命令行？把下方配置粘贴到任意支持 HTTP MCP 的桌面客户端，即可在聊天里直接协同 XKeel 一人公司：</div>
         <div className="tags">
           {DESKTOP_CLIENTS.map((c) => (
             <span key={c} className="tag-mini accent">{c}</span>
@@ -128,7 +128,7 @@ export function McpBridgeModal(props: { open: boolean; onClose: () => void }) {
 
             <div className="mcp-security-note">
               <IconShieldCheck size={14} />
-              <span>零信任安全红线：外部 MCP 凭据仅存内存且随时可轮换；高危命令审批（如 rm -rf）与合入主分支仅限老板在 MinkGo 控制台操作，绝不对外开放。</span>
+              <span>零信任安全红线：外部 MCP 凭据仅存内存且随时可轮换；高危命令审批（如 rm -rf）与合入主分支仅限老板在 XKeel 控制台操作，绝不对外开放。</span>
             </div>
           </>
         ) : null}

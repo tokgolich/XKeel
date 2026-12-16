@@ -87,7 +87,7 @@ export class HookBridge {
       const verdict = await handler({ toolName: body.tool_name, input: body.tool_input ?? {} });
       reply(200, verdict);
     } catch (e) {
-      reply(200, { allow: false, reason: `MinkGo 审批异常：${String(e)}` });
+      reply(200, { allow: false, reason: `XKeel 审批异常：${String(e)}` });
     }
   }
 }

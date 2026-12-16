@@ -8,7 +8,7 @@
  */
 import path from 'node:path';
 
-import type { RiskContext, RiskPolicyEngine } from '@minkgo/core';
+import type { RiskContext, RiskPolicyEngine } from '@xkeel/core';
 
 const SIMPLE = new Set([
   'cd',

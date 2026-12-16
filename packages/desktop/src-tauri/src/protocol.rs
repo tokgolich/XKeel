@@ -1,4 +1,4 @@
-//! Daemon 宿主协议（设计 §5）：stdout 上的 `MINKGO_READY` / `MINKGO_LOGIN` / `MINKGO_FATAL` 行。
+//! Daemon 宿主协议（设计 §5）：stdout 上的 `XKEEL_READY` / `XKEEL_LOGIN` / `XKEEL_FATAL` 行。
 //! 登录链接含一次性 nonce：只在内存里交给窗口导航，写日志前一律打码。
 
 use serde::Deserialize;
@@ -42,8 +42,8 @@ struct FatalLine {
 pub fn parse_line(line: &str) -> Option<HostMsg> {
     let (kind, body) = line.trim_end().split_once(' ')?;
     match kind {
-        "MINKGO_READY" => serde_json::from_str::<Ready>(body).ok().map(HostMsg::Ready),
-        "MINKGO_LOGIN" => {
+        "XKEEL_READY" => serde_json::from_str::<Ready>(body).ok().map(HostMsg::Ready),
+        "XKEEL_LOGIN" => {
             let l: LoginLine = serde_json::from_str(body).ok()?;
             match (l.login_url, l.error) {
                 (Some(u), None) => Some(HostMsg::Login(u)),
@@ -51,7 +51,7 @@ pub fn parse_line(line: &str) -> Option<HostMsg> {
                 _ => None,
             }
         }
-        "MINKGO_FATAL" => serde_json::from_str::<FatalLine>(body)
+        "XKEEL_FATAL" => serde_json::from_str::<FatalLine>(body)
             .ok()
             .map(|f| HostMsg::Fatal(f.code)),
         _ => None,
@@ -105,7 +105,7 @@ mod tests {
     #[test]
     fn parses_ready() {
         let line = format!(
-            r#"MINKGO_READY {{"v":1,"port":3737,"loginUrl":"http://127.0.0.1:3737/auth/login?nonce={NONCE}","mode":"running","readKeyFile":"/x/daemon.token"}}"#
+            r#"XKEEL_READY {{"v":1,"port":3737,"loginUrl":"http://127.0.0.1:3737/auth/login?nonce={NONCE}","mode":"running","readKeyFile":"/x/daemon.token"}}"#
         );
         let Some(HostMsg::Ready(r)) = parse_line(&line) else {
             panic!("not ready")
@@ -150,27 +150,27 @@ mod tests {
     #[test]
     fn parses_login_and_fatal() {
         assert_eq!(
-            parse_line(r#"MINKGO_LOGIN {"loginUrl":"u"}"#),
+            parse_line(r#"XKEEL_LOGIN {"loginUrl":"u"}"#),
             Some(HostMsg::Login("u".into()))
         );
         assert_eq!(
-            parse_line(r#"MINKGO_LOGIN {"error":"rate_limited","retryAfterMs":5}"#),
+            parse_line(r#"XKEEL_LOGIN {"error":"rate_limited","retryAfterMs":5}"#),
             Some(HostMsg::LoginRateLimited)
         );
-        assert_eq!(parse_line(r#"MINKGO_LOGIN {"error":"other"}"#), None);
+        assert_eq!(parse_line(r#"XKEEL_LOGIN {"error":"other"}"#), None);
         assert_eq!(
-            parse_line(r#"MINKGO_FATAL {"code":"port_in_use","port":3737}"#),
+            parse_line(r#"XKEEL_FATAL {"code":"port_in_use","port":3737}"#),
             Some(HostMsg::Fatal("port_in_use".into()))
         );
-        assert_eq!(parse_line("[minkgo] Daemon 已启动"), None);
-        assert_eq!(parse_line("MINKGO_READY {broken"), None);
-        assert_eq!(parse_line("XMINKGO_READY {}"), None);
+        assert_eq!(parse_line("[xkeel] Daemon 已启动"), None);
+        assert_eq!(parse_line("XKEEL_READY {broken"), None);
+        assert_eq!(parse_line("XXKEEL_READY {}"), None);
     }
 
     #[test]
     fn redacts_every_nonce() {
         let line = format!(
-            r#"MINKGO_READY {{"loginUrl":"http://127.0.0.1:1/auth/login?nonce={NONCE}"}} 和 nonce={NONCE}x!"#
+            r#"XKEEL_READY {{"loginUrl":"http://127.0.0.1:1/auth/login?nonce={NONCE}"}} 和 nonce={NONCE}x!"#
         );
         let r = redact(&line);
         assert!(!r.contains(NONCE));

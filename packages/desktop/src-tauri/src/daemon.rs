@@ -40,8 +40,8 @@ impl Daemon {
             .current_dir(&rt.cwd)
             .env("PATH", &l.env.path)
             .env("HOME", &l.env.home)
-            .env("MINKGO_HOST", "desktop")
-            .env("MINKGO_PORT", l.port.to_string())
+            .env("XKEEL_HOST", "desktop")
+            .env("XKEEL_PORT", l.port.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -49,10 +49,10 @@ impl Daemon {
             cmd.env("LANG", lang);
         }
         if let Some(web) = &rt.web_dir {
-            cmd.env("MINKGO_WEB_DIR", web);
+            cmd.env("XKEEL_WEB_DIR", web);
         }
         if let Some(dir) = &l.company_dir {
-            cmd.env("MINKGO_COMPANY_DIR", dir);
+            cmd.env("XKEEL_COMPANY_DIR", dir);
         }
         let mut child = cmd.spawn()?;
         let pid = child.id();
@@ -113,7 +113,7 @@ impl Daemon {
         }
     }
 
-    /// 让 Daemon 再签发一个一次性登录链接（结果经 stdout 的 MINKGO_LOGIN 回来）
+    /// 让 Daemon 再签发一个一次性登录链接（结果经 stdout 的 XKEEL_LOGIN 回来）
     pub fn request_login(&self) -> bool {
         self.send("login")
     }
@@ -167,7 +167,7 @@ mod tests {
 
     fn fake(script: &str) -> (Daemon, mpsc::Receiver<String>, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
-            "minkgo-fake-{}-{}",
+            "xkeel-fake-{}-{}",
             std::process::id(),
             script.len()
         ));
@@ -201,11 +201,11 @@ mod tests {
     fn ready_login_and_graceful_shutdown() {
         // 假 Daemon：打印 READY；收到 login 回一行 LOGIN；收到 shutdown 退出 0；stdin 关闭也退出
         let script = r#"
-echo "port=$MINKGO_PORT host=$MINKGO_HOST"
-echo 'MINKGO_READY {"v":1,"port":3999,"loginUrl":"http://127.0.0.1:3999/auth/login?nonce=AAAAAAAAAAAAAAAAAAAAAAAA","mode":"setup","readKeyFile":"/x"}'
+echo "port=$XKEEL_PORT host=$XKEEL_HOST"
+echo 'XKEEL_READY {"v":1,"port":3999,"loginUrl":"http://127.0.0.1:3999/auth/login?nonce=AAAAAAAAAAAAAAAAAAAAAAAA","mode":"setup","readKeyFile":"/x"}'
 while read -r cmd; do
   case "$cmd" in
-    login) echo 'MINKGO_LOGIN {"loginUrl":"http://127.0.0.1:3999/auth/login?nonce=BBBBBBBBBBBBBBBBBBBBBBBB"}' ;;
+    login) echo 'XKEEL_LOGIN {"loginUrl":"http://127.0.0.1:3999/auth/login?nonce=BBBBBBBBBBBBBBBBBBBBBBBB"}' ;;
     shutdown) exit 0 ;;
   esac
 done

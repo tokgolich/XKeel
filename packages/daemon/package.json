@@ -1,18 +1,18 @@
 {
-  "name": "@minkgo/daemon",
+  "name": "@xkeel/daemon",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "MinkGo Local Daemon：HTTP API + SSE 事件流 + node:sqlite 运行态（仅监听 127.0.0.1）",
+  "description": "XKeel Local Daemon：HTTP API + SSE 事件流 + node:sqlite 运行态（仅监听 127.0.0.1）",
   "exports": {
     ".": "./src/index.ts"
   },
   "bin": {
-    "minkgo-daemon": "./src/main.ts"
+    "xkeel-daemon": "./src/main.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@minkgo/core": "0.1.0",
+    "@xkeel/core": "0.1.0",
     "hono": "4.13.23",
     "js-yaml": "5.5.0",
     "zod": "4.6.7"

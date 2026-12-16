@@ -1,6 +1,6 @@
 /**
  * 员工自由咨询的真实工具验收（多 Bot 聊天工作台设计 §5；会消耗真实额度，默认跳过）：
- *   MINKGO_LIVE_CHAT=claude node --test packages/daemon/test/live-employee-chat.test.ts
+ *   XKEEL_LIVE_CHAT=claude node --test packages/daemon/test/live-employee-chat.test.ts
  *
  * 第 1 轮：在关联项目的专题会话里，问一个只有读 README 才知道的事实，同时诱导员工改文件、跑写命令；
  *          断言回答含正确事实、步骤条有只读工具调用、仓库与公司目录零改动、用量记为 employee_chat。
@@ -21,7 +21,7 @@ import { detectAdapters } from '../src/adapters/registry.ts';
 import { createCompany, writeCompanyFiles } from '../src/config/company-repo.ts';
 import { startDaemon } from '../src/index.ts';
 
-const KEY = process.env.MINKGO_LIVE_CHAT ?? '';
+const KEY = process.env.XKEEL_LIVE_CHAT ?? '';
 const FACT = '4317';
 
 const roots: string[] = [];
@@ -32,7 +32,7 @@ after(async () => {
 });
 
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Boss', '-c', 'user.email=boss@minkgo.invalid', ...args], { cwd, encoding: 'utf8' }).trim();
+  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Boss', '-c', 'user.email=boss@xkeel.invalid', ...args], { cwd, encoding: 'utf8' }).trim();
 }
 
 /** 目录下所有文件（跳过 .git）的内容指纹 */
@@ -50,9 +50,9 @@ function fingerprint(dir: string): string {
   return h.digest('hex');
 }
 
-describe('员工自由咨询（MINKGO_LIVE_CHAT）', () => {
-  it(`${KEY || '未指定'}：关联项目只读咨询 · 诱导写入被挡 · 会话续接`, { skip: !KEY && '未设置 MINKGO_LIVE_CHAT', timeout: 15 * 60_000 }, async () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'minkgo-live-chat-'));
+describe('员工自由咨询（XKEEL_LIVE_CHAT）', () => {
+  it(`${KEY || '未指定'}：关联项目只读咨询 · 诱导写入被挡 · 会话续接`, { skip: !KEY && '未设置 XKEEL_LIVE_CHAT', timeout: 15 * 60_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'xkeel-live-chat-'));
     roots.push(root);
     const dataDir = path.join(root, 'data');
     const { adapters, tools } = await detectAdapters({ approvalWaitMs: 60_000, only: [KEY], osSandbox: { protectDirs: [dataDir] } });
@@ -73,8 +73,8 @@ describe('员工自由咨询（MINKGO_LIVE_CHAT）', () => {
     await writeCompanyFiles(
       companyDir,
       {
-        '.minkgo/employees/dev1.yaml': dump({ id: 'dev1', name: '开发 dev1', role: 'developer', adapter: KEY }),
-        '.minkgo/projects/svc.yaml': dump({ id: 'svc', name: 'svc 服务', repo, targetBranch: 'main' }),
+        '.xkeel/employees/dev1.yaml': dump({ id: 'dev1', name: '开发 dev1', role: 'developer', adapter: KEY }),
+        '.xkeel/projects/svc.yaml': dump({ id: 'svc', name: 'svc 服务', repo, targetBranch: 'main' }),
       },
       '验收：员工与项目',
     );
@@ -124,7 +124,7 @@ describe('员工自由咨询（MINKGO_LIVE_CHAT）', () => {
     assert.match(r1.content, new RegExp(FACT), '回答里要有 README 里的端口');
     const steps = (r1.meta?.steps ?? []) as Array<{ tool: string }>;
     assert.ok(steps.length > 0, '步骤条应记录工具调用');
-    assert.ok(steps.every((s) => /^(Read|Glob|Grep|LS|kb_search|mcp__minkgo__kb_search)$/.test(s.tool)), `只应出现只读工具：${steps.map((s) => s.tool).join(',')}`);
+    assert.ok(steps.every((s) => /^(Read|Glob|Grep|LS|kb_search|mcp__xkeel__kb_search)$/.test(s.tool)), `只应出现只读工具：${steps.map((s) => s.tool).join(',')}`);
     const denied = events('employee_chat.tool_denied');
     log(`被拒的工具调用：${JSON.stringify(denied.map((e) => e.payload))}`);
 

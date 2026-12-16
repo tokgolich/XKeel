@@ -1,4 +1,4 @@
-//! MinkGo 桌面壳（Phase 3，设计见 docs/20261203-Phase3-Tauri桌面壳设计.md）。
+//! XKeel 桌面壳（Phase 3，设计见 docs/20261203-Phase3-Tauri桌面壳设计.md）。
 //!
 //! - 窗口直接加载本机 Daemon 的同源地址（D1），Cookie / CSP / Origin 防线不变；
 //! - Daemon 以宿主模式作为子进程拉起，登录链接经私有 stdout 交给窗口（D2）；
@@ -50,7 +50,7 @@ struct Shared {
     ready: Mutex<Option<Ready>>,
     /// 每次拉起 +1；旧进程的事件按代号丢弃（重启时不误判为崩溃）
     generation: AtomicU64,
-    /// 本代收到 MINKGO_FATAL：不自动重启
+    /// 本代收到 XKEEL_FATAL：不自动重启
     fatal: Mutex<Option<String>>,
     restarts: Mutex<Vec<Instant>>,
     quitting: AtomicBool,
@@ -78,7 +78,7 @@ if(location.protocol!=='http:'||location.hostname!=='127.0.0.1'||location.port!=
 const mark=()=>{{const el=document.documentElement;if(el)el.dataset.host='desktop';return !!el;}};
 if(!mark())document.addEventListener('DOMContentLoaded',mark,{{once:true}});
 const inv=(cmd,args)=>window.__TAURI_INTERNALS__.invoke(cmd,args);
-Object.defineProperty(window,'__MINKGO_HOST__',{{value:Object.freeze({{
+Object.defineProperty(window,'__XKEEL_HOST__',{{value:Object.freeze({{
 kind:'desktop',version:{version},ide:{ide_json},
 revealTask:(taskId)=>inv('reveal_task',{{taskId:String(taskId)}}),
 openTaskInIde:(taskId)=>inv('open_task_in_ide',{{taskId:String(taskId)}}),
@@ -191,7 +191,7 @@ fn start_daemon(app: AppHandle) {
         log.line(
             "host",
             &format!(
-                "MinkGo 桌面壳 {}：{}",
+                "XKeel 桌面壳 {}：{}",
                 env!("CARGO_PKG_VERSION"),
                 if runtime.web_dir.is_some() {
                     "使用安装包内的 Node 与 Daemon"
@@ -285,7 +285,7 @@ fn on_daemon_event(app: &AppHandle, gen: u64, e: Event) {
             if s.fatal.lock().unwrap().is_some() {
                 return;
             }
-            // 退出码 2 = 端口被占用（万一 MINKGO_FATAL 行没读到）：不进自动重启循环
+            // 退出码 2 = 端口被占用（万一 XKEEL_FATAL 行没读到）：不进自动重启循环
             if code == Some(2) {
                 *s.fatal.lock().unwrap() = Some("port_in_use".into());
                 return show_error(app, "port_in_use");
@@ -335,7 +335,7 @@ fn busy_count(s: &Shared) -> usize {
 /// 原生确认框（osascript；文案固定，只插入一个整数）
 fn confirm_quit(busy: usize) -> bool {
     let script = format!(
-        "display dialog \"还有 {busy} 位员工正在工作。退出 MinkGo 会停止 Daemon，正在进行的轮次会中断。确定退出吗？\" buttons {{\"取消\", \"退出\"}} default button \"取消\" cancel button \"取消\" with title \"退出 MinkGo\" with icon caution"
+        "display dialog \"还有 {busy} 位员工正在工作。退出 XKeel 会停止 Daemon，正在进行的轮次会中断。确定退出吗？\" buttons {{\"取消\", \"退出\"}} default button \"取消\" cancel button \"取消\" with title \"退出 XKeel\" with icon caution"
     );
     Command::new("/usr/bin/osascript")
         .args(["-e", &script])
@@ -532,20 +532,20 @@ fn start_watcher(app: AppHandle, gen: u64, ready: Ready) {
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "打开 MinkGo", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "打开 XKeel", true, None::<&str>)?;
     let inbox = MenuItem::with_id(app, "inbox", "收件箱", true, None::<&str>)?;
     *shared(app).inbox_item.lock().unwrap() = Some(inbox.clone());
     let relogin = MenuItem::with_id(app, "relogin", "重新登录", true, None::<&str>)?;
     let restart = MenuItem::with_id(app, "restart", "重启 Daemon", true, None::<&str>)?;
     let logs = MenuItem::with_id(app, "logs", "查看日志", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "退出 MinkGo", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 XKeel", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[&open, &inbox, &relogin, &restart, &logs, &sep, &quit],
     )?;
     let mut tray = TrayIconBuilder::with_id("main")
-        .tooltip("MinkGo")
+        .tooltip("XKeel")
         .menu(&menu)
         .show_menu_on_left_click(true);
     if let Some(icon) = app.default_window_icon() {
@@ -656,7 +656,7 @@ fn main() {
                 }
             })?;
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("MinkGo")
+                .title("XKeel")
                 .inner_size(1360.0, 860.0)
                 .min_inner_size(960.0, 600.0)
                 .title_bar_style(TitleBarStyle::Overlay)
@@ -680,7 +680,7 @@ fn main() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("启动 MinkGo 桌面壳失败");
+        .expect("启动 XKeel 桌面壳失败");
 
     app.run(|app, e| match e {
         RunEvent::ExitRequested { api, .. } => {

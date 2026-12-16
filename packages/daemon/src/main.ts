@@ -10,19 +10,19 @@ import { detectAdapters } from './adapters/registry.ts';
 import { attachHostControl, hostLine, hostModeOf } from './host.ts';
 import { ConfigError, DEFAULT_LIMITS, limitsFromEnv, resolveDataDir, startDaemon, webDirFromEnv, type RunningDaemon } from './index.ts';
 import { RawLog } from './runtime/raw-log.ts';
-import { MINKGO_VERSION } from './version.ts';
+import { XKEEL_VERSION } from './version.ts';
 
-const port = process.env.MINKGO_PORT ? Number(process.env.MINKGO_PORT) : 3737;
+const port = process.env.XKEEL_PORT ? Number(process.env.XKEEL_PORT) : 3737;
 // 宿主模式（桌面壳拉起）：登录链接只经私有 stdout 交给壳，见 host.ts
 const hostMode = hostModeOf(process.env);
 if (hostMode === 'invalid') {
-  console.error('[minkgo] MINKGO_HOST 只支持 desktop（由桌面壳设置）；不用桌面壳时请不要设置它。');
+  console.error('[xkeel] XKEEL_HOST 只支持 desktop（由桌面壳设置）；不用桌面壳时请不要设置它。');
   process.exit(1);
 }
 const webDir = webDirFromEnv();
-const only = process.env.MINKGO_ADAPTERS?.split(',').map((s) => s.trim()).filter(Boolean);
-console.log(`[minkgo] MinkGo ${MINKGO_VERSION}：正在检测本机 Agent 工具…`);
-const sandboxOff = process.env.MINKGO_AGENT_SANDBOX === 'off';
+const only = process.env.XKEEL_ADAPTERS?.split(',').map((s) => s.trim()).filter(Boolean);
+console.log(`[xkeel] XKeel ${XKEEL_VERSION}：正在检测本机 Agent 工具…`);
+const sandboxOff = process.env.XKEEL_AGENT_SANDBOX === 'off';
 const rawLog = RawLog.fromEnv(resolveDataDir());
 const { adapters, tools, sandboxed } = await detectAdapters({
   approvalWaitMs: limitsFromEnv().approvalWaitMs ?? DEFAULT_LIMITS.approvalWaitMs,
@@ -32,17 +32,17 @@ const { adapters, tools, sandboxed } = await detectAdapters({
 });
 for (const t of tools) {
   const state = !t.probe.installed ? '未安装' : !t.probe.loggedIn ? '已安装但未登录（请先在终端登录该工具）' : t.unusable ? `不可用：${t.unusable}` : '可用';
-  console.log(`[minkgo]   ${t.key}：${state}${t.probe.version ? `（${t.probe.version}）` : ''}`);
+  console.log(`[xkeel]   ${t.key}：${state}${t.probe.version ? `（${t.probe.version}）` : ''}`);
 }
 console.log(
   sandboxed
-    ? '[minkgo] Agent 进程运行在 OS 沙箱中（只能写本任务 Worktree，不能读 ~/.ssh、Daemon 凭据等）'
-    : `[minkgo] ⚠️ Agent 进程未启用 OS 沙箱（${sandboxOff ? 'MINKGO_AGENT_SANDBOX=off' : '当前平台不支持 sandbox-exec'}），安全只依赖意图层拦截`,
+    ? '[xkeel] Agent 进程运行在 OS 沙箱中（只能写本任务 Worktree，不能读 ~/.ssh、Daemon 凭据等）'
+    : `[xkeel] ⚠️ Agent 进程未启用 OS 沙箱（${sandboxOff ? 'XKEEL_AGENT_SANDBOX=off' : '当前平台不支持 sandbox-exec'}），安全只依赖意图层拦截`,
 );
 console.log(
   rawLog.enabled
-    ? `[minkgo] 原始事件日志：${rawLog.root}（已脱敏，保留 ${rawLog.retentionDays} 天；MINKGO_RAW_LOG=off 关闭）`
-    : '[minkgo] 原始事件日志已关闭（MINKGO_RAW_LOG=off）',
+    ? `[xkeel] 原始事件日志：${rawLog.root}（已脱敏，保留 ${rawLog.retentionDays} 天；XKEEL_RAW_LOG=off 关闭）`
+    : '[xkeel] 原始事件日志已关闭（XKEEL_RAW_LOG=off）',
 );
 let daemon: RunningDaemon;
 try {
@@ -54,33 +54,33 @@ try {
   }
   if (hostMode && e instanceof ConfigError) console.log(hostLine('FATAL', { code: 'config_invalid' }));
   if (!(e instanceof ConfigError)) throw e;
-  console.error(`[minkgo] ${e.message}`);
-  console.error('[minkgo] 公司配置无效，请按上面的提示修改 .minkgo/ 下的文件后重启（格式见 packages/daemon/README.md）。');
+  console.error(`[xkeel] ${e.message}`);
+  console.error('[xkeel] 公司配置无效，请按上面的提示修改 .xkeel/ 下的文件后重启（格式见 packages/daemon/README.md）。');
   process.exit(1);
 }
 if (daemon.mode === 'setup') {
-  console.log(`[minkgo] 还没有公司：已进入创建向导模式，打开下面的登录链接完成创建（默认公司目录 ${daemon.companyDir}）`);
+  console.log(`[xkeel] 还没有公司：已进入创建向导模式，打开下面的登录链接完成创建（默认公司目录 ${daemon.companyDir}）`);
 } else {
-  console.log(`[minkgo] 公司目录：${daemon.companyDir}`);
+  console.log(`[xkeel] 公司目录：${daemon.companyDir}`);
 }
-if (!adapters.size) console.log('[minkgo] 提示：没有可用的 Agent 工具，任务会停在 QUEUED。安装并登录 claude、agy 或 codex 后重启 Daemon。');
+if (!adapters.size) console.log('[xkeel] 提示：没有可用的 Agent 工具，任务会停在 QUEUED。安装并登录 claude、agy 或 codex 后重启 Daemon。');
 
 if (!existsSync(path.join(webDir, 'index.html'))) {
   console.log(
-    process.env.MINKGO_WEB_DIR?.trim()
-      ? `[minkgo] 提示：MINKGO_WEB_DIR 指向的目录里没有 Web 控制台（${webDir}）。`
-      : '[minkgo] 提示：Web 控制台尚未构建，请先在仓库根目录运行 npm run build，再打开登录链接。',
+    process.env.XKEEL_WEB_DIR?.trim()
+      ? `[xkeel] 提示：XKEEL_WEB_DIR 指向的目录里没有 Web 控制台（${webDir}）。`
+      : '[xkeel] 提示：Web 控制台尚未构建，请先在仓库根目录运行 npm run build，再打开登录链接。',
   );
 }
-console.log(`[minkgo] Daemon 已启动：http://127.0.0.1:${daemon.port}（仅本机）`);
-console.log(`[minkgo] 只读密钥文件：${daemon.readKeyFile}`);
-if (!hostMode) console.log(`[minkgo] 老板登录链接（一次性，10 分钟内有效，请勿分享）：\n  ${daemon.loginUrl}`);
+console.log(`[xkeel] Daemon 已启动：http://127.0.0.1:${daemon.port}（仅本机）`);
+console.log(`[xkeel] 只读密钥文件：${daemon.readKeyFile}`);
+if (!hostMode) console.log(`[xkeel] 老板登录链接（一次性，10 分钟内有效，请勿分享）：\n  ${daemon.loginUrl}`);
 
 let closing = false;
 const shutdown = async (signal: string): Promise<void> => {
   if (closing) return;
   closing = true;
-  console.log(`[minkgo] 收到 ${signal}，正在关闭…`);
+  console.log(`[xkeel] 收到 ${signal}，正在关闭…`);
   await daemon.close();
   await Promise.all([...adapters.values()].map((a) => a.close()));
   process.exit(0);
@@ -88,7 +88,7 @@ const shutdown = async (signal: string): Promise<void> => {
 process.on('SIGINT', () => void shutdown('SIGINT'));
 process.on('SIGTERM', () => void shutdown('SIGTERM'));
 if (hostMode) {
-  console.log(hostLine('READY', { port: daemon.port, loginUrl: daemon.loginUrl, mode: daemon.mode, readKeyFile: daemon.readKeyFile, version: MINKGO_VERSION }));
+  console.log(hostLine('READY', { port: daemon.port, loginUrl: daemon.loginUrl, mode: daemon.mode, readKeyFile: daemon.readKeyFile, version: XKEEL_VERSION }));
   attachHostControl({
     input: process.stdin,
     write: (line) => console.log(line),

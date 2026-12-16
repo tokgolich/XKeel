@@ -17,7 +17,7 @@ import type {
   ProbeResult,
   TurnHandle,
   TurnSpec,
-} from '@minkgo/core';
+} from '@xkeel/core';
 
 import { wrapInSandbox } from './agent-sandbox.ts';
 import { agentEnv, EventQueue, onLines, runQuick, spawnAgent, type AgentProcess } from './process.ts';
@@ -36,10 +36,10 @@ export const AGY_CAPABILITIES: AdapterCapabilities = {
 
 const MAX_CONTINUATIONS = 3;
 /**
- * MinkGo 专用的 agy 应用数据目录（`~/.gemini/<此名>`，2026-12-03）：会话、缓存与 agy 每次执行命令前重写的
+ * XKeel 专用的 agy 应用数据目录（`~/.gemini/<此名>`，2026-12-03）：会话、缓存与 agy 每次执行命令前重写的
  * bin/agentapi 都落在这里，不碰老板自己 agy 的 ~/.gemini/antigravity-cli（沙箱对后者整体禁写）。登录态不在此目录，实测不受影响。
  */
-export const AGY_APP_DATA_DIR = 'minkgo-agent';
+export const AGY_APP_DATA_DIR = 'xkeel-agent';
 /**
  * 账号不可用（2026-12-03 实测：账号待验证时 session/prompt 只回一句“⚠ Verification Required”、end_turn、无用量）。
  * 只在“零用量”时据此判定，正常回复里提到登录等字样不受影响。
@@ -50,7 +50,7 @@ const UPSTREAM_ERROR = /^\s*⚠/;
 const CANCEL_GRACE_MS = 1000;
 
 function continuationPrompt(reasons: readonly string[]): string {
-  return `以下操作已被 MinkGo 安全策略拒绝：\n${reasons.map((r) => `- ${r}`).join('\n')}\n不要重试或换方式绕过这些操作。请用允许的方式继续完成原来的任务。`;
+  return `以下操作已被 XKeel 安全策略拒绝：\n${reasons.map((r) => `- ${r}`).join('\n')}\n不要重试或换方式绕过这些操作。请用允许的方式继续完成原来的任务。`;
 }
 
 const RESULT_FOLLOW_UP =
@@ -352,7 +352,7 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
       }
       if (msg.id !== undefined && msg.method !== undefined) {
         // 不支持的客户端能力（fs / terminal 等）：明确拒绝，避免 Agent 一直等待
-        turn.send({ id: msg.id, error: { code: -32601, message: `MinkGo 不支持 ${msg.method}` } });
+        turn.send({ id: msg.id, error: { code: -32601, message: `XKeel 不支持 ${msg.method}` } });
       }
     });
 

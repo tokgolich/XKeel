@@ -1,8 +1,8 @@
 /**
  * 结构化提问的真实工具验收（docs/20261203-结构化提问选项设计.md §8 第 4 条）：**会消耗真实额度，默认跳过**。
  *
- *   MINKGO_LIVE_QUESTIONS=claude node --test packages/daemon/test/live-structured-questions.test.ts
- *   MINKGO_LIVE_QUESTIONS=codex  node --test packages/daemon/test/live-structured-questions.test.ts
+ *   XKEEL_LIVE_QUESTIONS=claude node --test packages/daemon/test/live-structured-questions.test.ts
+ *   XKEEL_LIVE_QUESTIONS=codex  node --test packages/daemon/test/live-structured-questions.test.ts
  *
  * 老板直派 3 个小任务给真实员工（不经主管，省额度），每个都要求员工先问老板：
  *   A. 二选一（部署方式）：应按对象格式给出选项；老板选第 1 个 → 员工收到确定性答复后按选择完成；
@@ -23,9 +23,9 @@ import { detectAdapters } from '../src/adapters/registry.ts';
 import { createCompany, writeCompanyFiles } from '../src/config/company-repo.ts';
 import { startDaemon } from '../src/index.ts';
 
-const KEY = process.env.MINKGO_LIVE_QUESTIONS ?? '';
+const KEY = process.env.XKEEL_LIVE_QUESTIONS ?? '';
 /** 只跑部分用例（逗号分隔，如 A），省额度 */
-const ONLY = (process.env.MINKGO_LIVE_QUESTIONS_ONLY ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+const ONLY = (process.env.XKEEL_LIVE_QUESTIONS_ONLY ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const runs = (k: string): boolean => !ONLY.length || ONLY.includes(k);
 
 const roots: string[] = [];
@@ -36,14 +36,14 @@ after(async () => {
 });
 
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Boss', '-c', 'user.email=boss@minkgo.invalid', ...args], { cwd, encoding: 'utf8' }).trim();
+  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Boss', '-c', 'user.email=boss@xkeel.invalid', ...args], { cwd, encoding: 'utf8' }).trim();
 }
 
 const ASK_FIRST = '这一步老板还没定，你不要自己决定，也不要先改任何文件：直接以 needs_input 交卷，把问题交给老板。';
 
-describe('结构化提问真实验收（MINKGO_LIVE_QUESTIONS）', () => {
-  it(`${KEY || '未指定'}：员工按对象格式提问 → 老板一键选择 → 员工按选择完成`, { skip: !KEY && '未设置 MINKGO_LIVE_QUESTIONS', timeout: 30 * 60_000 }, async () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'minkgo-live-questions-'));
+describe('结构化提问真实验收（XKEEL_LIVE_QUESTIONS）', () => {
+  it(`${KEY || '未指定'}：员工按对象格式提问 → 老板一键选择 → 员工按选择完成`, { skip: !KEY && '未设置 XKEEL_LIVE_QUESTIONS', timeout: 30 * 60_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'xkeel-live-questions-'));
     roots.push(root);
     const dataDir = path.join(root, 'data');
     const { adapters, tools } = await detectAdapters({ approvalWaitMs: 60_000, only: [KEY], osSandbox: { protectDirs: [dataDir] } });
@@ -63,8 +63,8 @@ describe('结构化提问真实验收（MINKGO_LIVE_QUESTIONS）', () => {
     await writeCompanyFiles(
       companyDir,
       {
-        '.minkgo/employees/dev1.yaml': dump({ id: 'dev1', name: '开发 dev1', role: 'developer', adapter: KEY }),
-        '.minkgo/projects/svc.yaml': dump({ id: 'svc', name: 'svc 服务', repo, targetBranch: 'main' }),
+        '.xkeel/employees/dev1.yaml': dump({ id: 'dev1', name: '开发 dev1', role: 'developer', adapter: KEY }),
+        '.xkeel/projects/svc.yaml': dump({ id: 'svc', name: 'svc 服务', repo, targetBranch: 'main' }),
       },
       '验收：员工与项目',
     );

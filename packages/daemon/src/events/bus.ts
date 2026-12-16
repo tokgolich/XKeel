@@ -27,7 +27,7 @@ export class EventBus {
         l(e);
       } catch (err) {
         // 单个订阅者异常不能影响其他订阅者，但必须留痕，不静默吞掉
-        console.error('[minkgo] SSE 订阅者处理事件失败：', err);
+        console.error('[xkeel] SSE 订阅者处理事件失败：', err);
       }
     }
   }

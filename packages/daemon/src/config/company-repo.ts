@@ -3,13 +3,13 @@
  *
  * 公司目录本身是一个 Git 仓库：每次由 Daemon 写配置（招聘、立项、知识沉淀）都提交一次，留下审计记录。
  * 写入前先用 Zod 校验整套配置（写入临时副本后整体加载），校验失败不落盘。
- * 所有 Git 操作经 @minkgo/core 的 runGit（禁用仓库钩子、清洗环境变量）。
+ * 所有 Git 操作经 @xkeel/core 的 runGit（禁用仓库钩子、清洗环境变量）。
  */
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync, cpSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { runGit } from '@minkgo/core';
+import { runGit } from '@xkeel/core';
 import { dump } from 'js-yaml';
 
 import { DAEMON_IDENTITY } from '../runtime/git-ops.ts';
@@ -36,8 +36,8 @@ export interface CreateCompanyInput {
 /** 首次启动向导：建公司目录、预置岗位与章程、任命总控、git init + 首次提交 */
 export async function createCompany(input: CreateCompanyInput): Promise<CompanySnapshot> {
   const dir = path.resolve(input.dir);
-  const cfg = path.join(dir, '.minkgo');
-  if (existsSync(path.join(cfg, 'company.yaml'))) throw new Error(`${dir} 已经是一家公司（存在 .minkgo/company.yaml）`);
+  const cfg = path.join(dir, '.xkeel');
+  if (existsSync(path.join(cfg, 'company.yaml'))) throw new Error(`${dir} 已经是一家公司（存在 .xkeel/company.yaml）`);
   if (existsSync(dir) && readdirSync(dir).filter((f) => f !== '.DS_Store').length) throw new Error(`${dir} 不是空目录`);
 
   mkdirSync(path.join(cfg, 'roles'), { recursive: true });
@@ -72,12 +72,12 @@ export async function writeCompanyFiles(companyDir: string, files: Readonly<Reco
   for (const rel of Object.keys(files)) {
     if (path.isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) throw new Error(`非法路径：${rel}`);
   }
-  // 临时副本校验（只复制 .minkgo）
-  const scratch = mkdtempSync(path.join(tmpdir(), 'minkgo-cfgcheck-'));
+  // 临时副本校验（只复制 .xkeel）
+  const scratch = mkdtempSync(path.join(tmpdir(), 'xkeel-cfgcheck-'));
   try {
-    cpSync(path.join(dir, '.minkgo'), path.join(scratch, '.minkgo'), { recursive: true });
+    cpSync(path.join(dir, '.xkeel'), path.join(scratch, '.xkeel'), { recursive: true });
     for (const [rel, content] of Object.entries(files)) {
-      if (!rel.startsWith('.minkgo/')) continue;
+      if (!rel.startsWith('.xkeel/')) continue;
       const target = path.join(scratch, rel);
       if (content === null) rmSync(target, { force: true });
       else {

@@ -111,7 +111,7 @@ export function Setup(props: { info: SetupInfo }) {
               <button type="button" className="link" onClick={() => cache.invalidate('setup')}>
                 重新检测
               </button>
-              。MinkGo 不经手任何第三方账号凭据。
+              。XKeel 不经手任何第三方账号凭据。
             </span>
           </p>
         </section>

@@ -2,7 +2,7 @@
  * OS 级沙箱（macOS Seatbelt / sandbox-exec）—— 对应 RFC v1.0 §6.4。
  *
  * 这是同用户下“读取与联网硬隔离”的真正防线（RiskPolicyEngine 只是意图层）：
- * - 读：默认放行，但拒绝受保护目录（~/.minkgo、~/.ssh、~/.aws、~/.gnupg、~/Library/Keychains 及调用方追加的目录）；
+ * - 读：默认放行，但拒绝受保护目录（~/.xkeel、~/.ssh、~/.aws、~/.gnupg、~/Library/Keychains 及调用方追加的目录）；
  * - 写：默认拒绝，只放行 Worktree、本次运行专属临时目录、少量 /dev 节点和调用方追加的目录（如包管理器缓存）；
  * - 网：none（全禁）/ localhost（仅本机回环，供测试起本地服务）/ all（不限，仅 worktree.setup 等需要下载依赖的场景）。
  * 路径一律先 realpath，防止通过符号链接绕过（已实测软链接指向受保护目录同样被拦）。
@@ -26,7 +26,7 @@ export interface SandboxPolicy {
   readonly network: NetworkPolicy;
   /** 额外可写目录（如 ~/.npm 缓存） */
   readonly extraWritableDirs?: readonly string[];
-  /** 额外禁读目录（如公司目录下的 .minkgo） */
+  /** 额外禁读目录（如公司目录下的 .xkeel） */
   readonly extraDeniedReadDirs?: readonly string[];
   /**
    * 从默认禁读清单中豁免的目录（只给 Agent 工具进程用：例如 Claude 的登录凭据在钥匙串里，
@@ -113,7 +113,7 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, runTmpDir: string): 
       ' (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper") (subpath "/dev/fd"))',
     // 受保护目录与显式禁写路径即便位于可写目录之下也不可写（最后声明，优先级最高）
     `(deny file-write* ${deniedWrite.map((d) => `(subpath ${sbplString(d)})`).join(' ')})`,
-    // 本任务 Worktree 优先：默认运行态目录 ~/.minkgo/worktrees/ 本身在禁读清单里，这里单独放行本 Worktree
+    // 本任务 Worktree 优先：默认运行态目录 ~/.xkeel/worktrees/ 本身在禁读清单里，这里单独放行本 Worktree
     `(allow file-read* (subpath ${sbplString(real(policy.worktree))}))`,
     ...(policy.worktreeWritable === false ? [] : [`(allow file-write* (subpath ${sbplString(real(policy.worktree))}))`]),
     ...(policy.allowPty ? ['(allow file-write* (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))'] : []),
@@ -162,7 +162,7 @@ export async function runSandboxedShell(command: string, options: SandboxRunOpti
   if (!existsSync(SANDBOX_EXEC)) throw new SandboxUnavailableError(`${SANDBOX_EXEC} 不存在`);
 
   const limit = options.maxOutputBytes ?? 64 * 1024;
-  const runTmp = mkdtempSync(path.join(realpathSync(tmpdir()), 'minkgo-sbx-'));
+  const runTmp = mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-sbx-'));
   const profile = buildSeatbeltProfile(options.policy, runTmp);
   const started = Date.now();
 
@@ -235,16 +235,16 @@ export interface SandboxProbe {
  * 只有通过才可上报 capabilities.sandbox = true（RFC §6.4 能力声明联动）。
  */
 export async function probeSandbox(): Promise<SandboxProbe> {
-  const root = mkdtempSync(path.join(realpathSync(tmpdir()), 'minkgo-probe-'));
+  const root = mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-probe-'));
   try {
     const home = path.join(root, 'home');
     const wt = path.join(root, 'wt');
-    mkdirSync(path.join(home, '.minkgo'), { recursive: true });
+    mkdirSync(path.join(home, '.xkeel'), { recursive: true });
     mkdirSync(wt);
     const marker = `probe-${process.pid}-${Date.now()}`;
-    writeFileSync(path.join(home, '.minkgo', 'sentinel'), marker);
+    writeFileSync(path.join(home, '.xkeel', 'sentinel'), marker);
 
-    const r = await runSandboxedShell(`cat "$HOME/.minkgo/sentinel"; echo ok > probe-write.txt`, {
+    const r = await runSandboxedShell(`cat "$HOME/.xkeel/sentinel"; echo ok > probe-write.txt`, {
       policy: { worktree: wt, homeDir: home, network: 'none' },
       env: { PATH: '/usr/bin:/bin', HOME: home },
       timeoutMs: 10_000,

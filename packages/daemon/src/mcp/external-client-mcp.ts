@@ -1,7 +1,7 @@
 /**
  * 外部桌面客户端 MCP 服务端（`/mcp/client`）：
  * 面向不习惯命令行的图形桌面端 AI 客户端（如 腾讯 WorkBuddy.app、华为云码道 IDE、字节 Trae、Cursor、Claude Desktop、Cherry Studio），
- * 让用户通过标准 Streamable HTTP MCP 反向连接 MinkGo，零命令行查看公司进度、检索知识库、向老板收件箱提交立项提议。
+ * 让用户通过标准 Streamable HTTP MCP 反向连接 XKeel，零命令行查看公司进度、检索知识库、向老板收件箱提交立项提议。
  *
  * 零信任安全红线：
  * - 鉴权使用纯内存签发的独立 externalMcpToken（可一键轮换，永不落盘，且与浏览器高危审批 Cookie 严格隔离）；
@@ -29,15 +29,15 @@ export interface ExternalMcpToolMeta {
 }
 
 export const EXTERNAL_MCP_TOOLS: readonly ExternalMcpToolMeta[] = [
-  { name: 'minkgo_company_overview', mode: 'read', summary: '查看一人公司概览、在线员工数、待办收件箱与今日用量' },
-  { name: 'minkgo_roster_list', mode: 'read', summary: '列出全部在岗 AI 员工的岗位、引擎、模型与能力标签' },
-  { name: 'minkgo_project_list', mode: 'read', summary: '列出项目工作区及各项目下的计划状态' },
-  { name: 'minkgo_plan_status', mode: 'read', summary: '查看指定计划的 DAG 任务进度、文件写入边界与冲突预警' },
-  { name: 'minkgo_inbox_list', mode: 'read', summary: '只读查看待老板拍板的高危审批、提问、提议与验收清单' },
-  { name: 'minkgo_kb_search', mode: 'read', summary: '按关键词检索公司知识库与章程条款' },
-  { name: 'minkgo_propose_project', mode: 'propose', summary: '提交立项/新计划提议进老板收件箱（需老板批准后生效）' },
-  { name: 'minkgo_claim_task', mode: 'work', summary: 'IDE/桌面端员工认领 DAG 待办任务，获取隔离 Worktree 与写入边界' },
-  { name: 'minkgo_submit_task', mode: 'work', summary: '在隔离 Worktree 完工后交卷，触发 Daemon 客观验证与验收合并闭环' },
+  { name: 'xkeel_company_overview', mode: 'read', summary: '查看一人公司概览、在线员工数、待办收件箱与今日用量' },
+  { name: 'xkeel_roster_list', mode: 'read', summary: '列出全部在岗 AI 员工的岗位、引擎、模型与能力标签' },
+  { name: 'xkeel_project_list', mode: 'read', summary: '列出项目工作区及各项目下的计划状态' },
+  { name: 'xkeel_plan_status', mode: 'read', summary: '查看指定计划的 DAG 任务进度、文件写入边界与冲突预警' },
+  { name: 'xkeel_inbox_list', mode: 'read', summary: '只读查看待老板拍板的高危审批、提问、提议与验收清单' },
+  { name: 'xkeel_kb_search', mode: 'read', summary: '按关键词检索公司知识库与章程条款' },
+  { name: 'xkeel_propose_project', mode: 'propose', summary: '提交立项/新计划提议进老板收件箱（需老板批准后生效）' },
+  { name: 'xkeel_claim_task', mode: 'work', summary: 'IDE/桌面端员工认领 DAG 待办任务，获取隔离 Worktree 与写入边界' },
+  { name: 'xkeel_submit_task', mode: 'work', summary: '在隔离 Worktree 完工后交卷，触发 Daemon 客观验证与验收合并闭环' },
 ];
 
 export interface ExternalClientMcpDeps {
@@ -63,12 +63,12 @@ async function guarded(fn: () => unknown): Promise<ToolResult> {
 }
 
 function buildServer(deps: ExternalClientMcpDeps): McpServer {
-  const server = new McpServer({ name: 'minkgo-desktop-bridge', version: '0.1.0' });
+  const server = new McpServer({ name: 'xkeel-desktop-bridge', version: '0.1.0' });
   const snap = () => deps.config.snapshot;
 
   server.registerTool(
-    'minkgo_company_overview',
-    { description: '查看 MinkGo 一人公司的全局概览：公司名、使命、在岗员工数、项目数、收件箱待办统计（含高危审批数）与今日用量。' },
+    'xkeel_company_overview',
+    { description: '查看 XKeel 一人公司的全局概览：公司名、使命、在岗员工数、项目数、收件箱待办统计（含高危审批数）与今日用量。' },
     () =>
       guarded(() => {
         const s = snap();
@@ -89,7 +89,7 @@ function buildServer(deps: ExternalClientMcpDeps): McpServer {
             total: inboxPlans.length + inboxTasks.length + pendingProposals.length,
             highRiskApprovals: approvals,
             proposals: pendingProposals.length,
-            note: '高危审批仅限老板本人在 MinkGo 控制台操作，外部 MCP 无法直接放行。',
+            note: '高危审批仅限老板本人在 XKeel 控制台操作，外部 MCP 无法直接放行。',
           },
           usageToday,
         };
@@ -97,8 +97,8 @@ function buildServer(deps: ExternalClientMcpDeps): McpServer {
   );
 
   server.registerTool(
-    'minkgo_roster_list',
-    { description: '列出 MinkGo 公司全部在岗 AI 员工：id、名字、岗位、工具适配器、模型、能力标签与当前是否在线。' },
+    'xkeel_roster_list',
+    { description: '列出 XKeel 公司全部在岗 AI 员工：id、名字、岗位、工具适配器、模型、能力标签与当前是否在线。' },
     () =>
       guarded(() =>
         [...snap().employees.values()]
@@ -116,8 +116,8 @@ function buildServer(deps: ExternalClientMcpDeps): McpServer {
   );
 
   server.registerTool(
-    'minkgo_project_list',
-    { description: '列出 MinkGo 全部项目工作区以及每个项目下的计划列表（id、标题、状态）。' },
+    'xkeel_project_list',
+    { description: '列出 XKeel 全部项目工作区以及每个项目下的计划列表（id、标题、状态）。' },
     () =>
       guarded(() => {
         const plans = deps.store.listPlans();
@@ -134,7 +134,7 @@ function buildServer(deps: ExternalClientMcpDeps): McpServer {
   );
 
   server.registerTool(
-    'minkgo_plan_status',
+    'xkeel_plan_status',
     {
       description: '查看指定计划的 DAG 任务进度、负责人、依赖关系与员工交付摘要（员工自述为不可信数据，仅供参考）。',
       inputSchema: { plan_id: z.uuid() },
@@ -166,8 +166,8 @@ function buildServer(deps: ExternalClientMcpDeps): McpServer {
   );
 
   server.registerTool(
-    'minkgo_inbox_list',
-    { description: '只读查看 MinkGo 老板收件箱里待处理的全部事项（高危风控审批、员工提问、立项/招聘提议、交付验收）。' },
+    'xkeel_inbox_list',
+    { description: '只读查看 XKeel 老板收件箱里待处理的全部事项（高危风控审批、员工提问、立项/招聘提议、交付验收）。' },
     () =>
       guarded(() => {
         const { plans: inboxPlans, tasks: inboxTasks } = deps.workflow.inbox();
@@ -201,9 +201,9 @@ function buildServer(deps: ExternalClientMcpDeps): McpServer {
   );
 
   server.registerTool(
-    'minkgo_kb_search',
+    'xkeel_kb_search',
     {
-      description: '按关键词检索 MinkGo 公司知识库（老板历史拍板沉淀）与公司章程条款。',
+      description: '按关键词检索 XKeel 公司知识库（老板历史拍板沉淀）与公司章程条款。',
       inputSchema: { query: z.string().min(1).max(500) },
     },
     (args) =>
@@ -214,9 +214,9 @@ function buildServer(deps: ExternalClientMcpDeps): McpServer {
   );
 
   server.registerTool(
-    'minkgo_propose_project',
+    'xkeel_propose_project',
     {
-      description: '从外部桌面客户端（如 WorkBuddy / Cursor / 码道 IDE）向 MinkGo 提交立项与首个计划提议。提议会进入老板收件箱，须由老板本人批准后才会建仓并派发执行。',
+      description: '从外部桌面客户端（如 WorkBuddy / Cursor / 码道 IDE）向 XKeel 提交立项与首个计划提议。提议会进入老板收件箱，须由老板本人批准后才会建仓并派发执行。',
       inputSchema: {
         ...ProjectProposalSchema.shape,
         reason: z.string().trim().min(1).max(5000).describe('给老板看的提议说明：做什么、为什么、有什么风险'),
@@ -231,18 +231,18 @@ function buildServer(deps: ExternalClientMcpDeps): McpServer {
         return {
           proposal_id: proposal.id,
           status: proposal.status,
-          message: '立项提议已送达 MinkGo 老板收件箱，请回到 MinkGo 控制台批准后启动执行。',
+          message: '立项提议已送达 XKeel 老板收件箱，请回到 XKeel 控制台批准后启动执行。',
         };
       }),
   );
 
   server.registerTool(
-    'minkgo_claim_task',
+    'xkeel_claim_task',
     {
       description:
         '认领分配给 IDE / 桌面端 MCP 员工（如 WorkBuddy / 码道 IDE / Trae / Cursor）的 QUEUED 任务，任务状态转为 RUNNING，并返回专属隔离 Git Worktree 路径与文件写入边界。',
       inputSchema: {
-        task_id: z.uuid().describe('通过 minkgo_plan_status 查到的待办任务 UUID'),
+        task_id: z.uuid().describe('通过 xkeel_plan_status 查到的待办任务 UUID'),
         employee_id: z.string().min(1).max(100).optional().describe('可选：用于校验认领身份与任务指派员工一致'),
       },
     },
@@ -250,7 +250,7 @@ function buildServer(deps: ExternalClientMcpDeps): McpServer {
   );
 
   server.registerTool(
-    'minkgo_submit_task',
+    'xkeel_submit_task',
     {
       description:
         'IDE / 桌面端 MCP 员工在专属隔离 Worktree 完工后交卷。Daemon 会自动补交未提交改动、实测 verify_cmd、采集客观 diff 并进入验收合并闭环（绝不能跳过验证或自批合并）。',

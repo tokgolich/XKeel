@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import type { AgentRuntimeAdapter } from '@minkgo/core';
+import type { AgentRuntimeAdapter } from '@xkeel/core';
 
 import { Sessions } from './auth/sessions.ts';
 import type { DetectedTool } from './adapters/registry.ts';
@@ -34,11 +34,11 @@ export type { StoredEvent } from './events/bus.ts';
 export type { KnowledgeHit } from './company/knowledge.ts';
 
 export interface DaemonOptions {
-  /** 运行态目录，默认 ~/.minkgo（可用 MINKGO_DATA_DIR 覆盖） */
+  /** 运行态目录，默认 ~/.xkeel（可用 XKEEL_DATA_DIR 覆盖） */
   readonly dataDir?: string;
   /** 默认 3737；传 0 由系统分配 */
   readonly port?: number;
-  /** 公司目录（含 `.minkgo/` 配置）：参数 > MINKGO_COMPANY_DIR > 上次向导创建的目录 > ~/MinkGo/company。不存在公司时进入向导模式 */
+  /** 公司目录（含 `.xkeel/` 配置）：参数 > XKEEL_COMPANY_DIR > 上次向导创建的目录 > ~/XKeel/company。不存在公司时进入向导模式 */
   readonly companyDir?: string;
   /** 控制台静态文件目录，默认 packages/web/dist；null 不托管 */
   readonly webDir?: string | null;
@@ -49,36 +49,36 @@ export interface DaemonOptions {
   readonly limits?: Partial<OrchestratorLimits>;
   /** 测试用：注入定时自动化的时钟（注入后不起计时器，由测试手动 tick） */
   readonly automationClock?: () => number;
-  /** 监听 .minkgo/ 变化热加载配置，默认开启 */
+  /** 监听 .xkeel/ 变化热加载配置，默认开启 */
   readonly watchConfig?: boolean;
   /** 原始事件日志（适配器写入；这里负责过期清理，并在轮次开始事件里给出文件路径） */
   readonly rawLog?: RawLog | null;
 }
 
-/** 运行态目录：参数 > MINKGO_DATA_DIR > ~/.minkgo */
+/** 运行态目录：参数 > XKEEL_DATA_DIR > ~/.xkeel */
 export function resolveDataDir(dataDir?: string): string {
-  return path.resolve(dataDir ?? process.env.MINKGO_DATA_DIR ?? path.join(homedir(), '.minkgo'));
+  return path.resolve(dataDir ?? process.env.XKEEL_DATA_DIR ?? path.join(homedir(), '.xkeel'));
 }
 
 const COMPANY_POINTER = 'company-dir';
 /** packages/web/dist（与本文件的相对位置固定） */
 export const DEFAULT_WEB_DIR = fileURLToPath(new URL('../../web/dist', import.meta.url));
 
-/** Web 控制台目录：MINKGO_WEB_DIR（桌面安装包把它指向包内产物，Phase 3c §6.1），否则仓库里的 packages/web/dist */
+/** Web 控制台目录：XKEEL_WEB_DIR（桌面安装包把它指向包内产物，Phase 3c §6.1），否则仓库里的 packages/web/dist */
 export function webDirFromEnv(env: NodeJS.ProcessEnv = process.env): string {
-  const v = env.MINKGO_WEB_DIR?.trim();
+  const v = env.XKEEL_WEB_DIR?.trim();
   return v ? path.resolve(v) : DEFAULT_WEB_DIR;
 }
 
-/** 公司目录：参数 > MINKGO_COMPANY_DIR > 运行态目录里记录的上次向导目录 > ~/MinkGo/company */
+/** 公司目录：参数 > XKEEL_COMPANY_DIR > 运行态目录里记录的上次向导目录 > ~/XKeel/company */
 export function resolveCompanyDir(dataDir: string, companyDir?: string): string {
-  if (companyDir ?? process.env.MINKGO_COMPANY_DIR) return path.resolve((companyDir ?? process.env.MINKGO_COMPANY_DIR) as string);
+  if (companyDir ?? process.env.XKEEL_COMPANY_DIR) return path.resolve((companyDir ?? process.env.XKEEL_COMPANY_DIR) as string);
   const pointer = path.join(dataDir, COMPANY_POINTER);
   if (existsSync(pointer)) {
     const p = readFileSync(pointer, 'utf8').trim();
     if (path.isAbsolute(p)) return p;
   }
-  return path.join(homedir(), 'MinkGo', 'company');
+  return path.join(homedir(), 'XKeel', 'company');
 }
 
 const inside = (child: string, parent: string): boolean => {
@@ -107,10 +107,10 @@ export function limitsFromEnv(): Partial<OrchestratorLimits> {
   const set = (k: keyof OrchestratorLimits, v: number | undefined): void => {
     if (v !== undefined) out[k] = v;
   };
-  set('maxManagerWakes', envMs('MINKGO_MAX_MANAGER_WAKES', 1));
-  set('turnTimeoutMs', envMs('MINKGO_TURN_TIMEOUT_SECONDS', 1000));
-  set('verifyTimeoutMs', envMs('MINKGO_VERIFY_TIMEOUT_SECONDS', 1000));
-  set('approvalWaitMs', envMs('MINKGO_APPROVAL_WAIT_SECONDS', 1000));
+  set('maxManagerWakes', envMs('XKEEL_MAX_MANAGER_WAKES', 1));
+  set('turnTimeoutMs', envMs('XKEEL_TURN_TIMEOUT_SECONDS', 1000));
+  set('verifyTimeoutMs', envMs('XKEEL_VERIFY_TIMEOUT_SECONDS', 1000));
+  set('approvalWaitMs', envMs('XKEEL_APPROVAL_WAIT_SECONDS', 1000));
   return out;
 }
 
@@ -148,7 +148,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 
   const bus = new EventBus();
-  const store = new Store(path.join(dataDir, 'minkgo.db'), bus);
+  const store = new Store(path.join(dataDir, 'xkeel.db'), bus);
   // 原始事件日志：启动时和之后每天清理一次过期目录
   const rawLog = options.rawLog ?? null;
   const cleanRawLog = (): void => {
@@ -156,7 +156,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     try {
       rawLog.cleanup();
     } catch (e) {
-      console.error('[minkgo] 原始事件日志清理失败：', e);
+      console.error('[xkeel] 原始事件日志清理失败：', e);
     }
   };
   cleanRawLog();
@@ -222,7 +222,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
           },
         });
 
-  const hasCompany = existsSync(path.join(companyDir, '.minkgo', 'company.yaml'));
+  const hasCompany = existsSync(path.join(companyDir, '.xkeel', 'company.yaml'));
   try {
     // 有 company.yaml 但配置无效：仍然抛 ConfigError（不进向导，避免覆盖老板的配置）
     if (hasCompany) boot();

@@ -5,7 +5,7 @@
  * 检查器「人设与记忆」Tab：空态 → 写人设（含 XSS 载荷）→ 预览按纯文本显示 → 保存 → 再改 → 历史 2 条 → 查看旧版 → 恢复；
  * 派发任务时员工 Prompt 带上人设；聊天回复「记进记忆」；审阅「要求修改」勾选「这条意见也记进记忆」→ 记忆里多出两条，来源由服务端生成。
  *
- * 运行：npm run build && npm run e2e。MINKGO_E2E_SHOTS=<目录> 时另存截图。
+ * 运行：npm run build && npm run e2e。XKEEL_E2E_SHOTS=<目录> 时另存截图。
  */
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -15,16 +15,16 @@ import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { chromium, type Browser, type Page } from '@playwright/test';
-import { StubAdapter, type StubScript } from '@minkgo/core';
+import { StubAdapter, type StubScript } from '@xkeel/core';
 
 import { createCompany, writeCompanyFiles } from '../../daemon/src/config/company-repo.ts';
 import { startDaemon, type RunningDaemon } from '../../daemon/src/index.ts';
 import { git, makeRepo } from '../../daemon/test/helpers.ts';
 
 const WEB_DIST = fileURLToPath(new URL('../dist', import.meta.url));
-const root = mkdtempSync(path.join(tmpdir(), 'minkgo-web-profile-'));
+const root = mkdtempSync(path.join(tmpdir(), 'xkeel-web-profile-'));
 const companyDir = path.join(root, 'company');
-const SHOTS = process.env.MINKGO_E2E_SHOTS ?? null;
+const SHOTS = process.env.XKEEL_E2E_SHOTS ?? null;
 let d: RunningDaemon;
 let browser: Browser;
 let page: Page;
@@ -65,7 +65,7 @@ const devScripts: StubScript[] = [
 
 async function dumpOnFailure(e: unknown): Promise<never> {
   if (page) {
-    const dir = process.env.MINKGO_E2E_ARTIFACTS ?? path.join(tmpdir(), 'minkgo-e2e-artifacts');
+    const dir = process.env.XKEEL_E2E_ARTIFACTS ?? path.join(tmpdir(), 'xkeel-e2e-artifacts');
     mkdirSync(dir, { recursive: true });
     await page.screenshot({ path: path.join(dir, 'profile-failure.png'), fullPage: true }).catch(() => undefined);
     const text = await page.locator('body').innerText().catch(() => '');
@@ -90,8 +90,8 @@ async function run(): Promise<void> {
   await writeCompanyFiles(
     companyDir,
     {
-      '.minkgo/employees/writer.yaml': 'id: writer\nname: 写手\nrole: developer\nadapter: stub-dev\n',
-      '.minkgo/projects/notes.yaml': `id: notes\nname: 笔记库\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
+      '.xkeel/employees/writer.yaml': 'id: writer\nname: 写手\nrole: developer\nadapter: stub-dev\n',
+      '.xkeel/projects/notes.yaml': `id: notes\nname: 笔记库\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
     },
     '准备员工与项目',
   );
@@ -130,7 +130,7 @@ async function run(): Promise<void> {
   await persona.getByRole('button', { name: '编辑' }).click();
   await persona.getByRole('button', { name: '保存' }).click();
   await persona.getByText('最近 1 次修改').waitFor();
-  assert.equal(readFileSync(path.join(companyDir, '.minkgo/employees/writer.md'), 'utf8'), `先结论后细节。${XSS}\n`);
+  assert.equal(readFileSync(path.join(companyDir, '.xkeel/employees/writer.md'), 'utf8'), `先结论后细节。${XSS}\n`);
   assert.equal(git(companyDir, 'log', '-1', '--format=%s'), '人设：修改 写手');
 
   // 再改一次 → 2 条历史 → 查看旧版 → 恢复

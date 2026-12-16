@@ -4,7 +4,7 @@ set -eu
 CARGO="$(command -v cargo 2>/dev/null || true)"
 [ -n "$CARGO" ] || CARGO="$HOME/.cargo/bin/cargo"
 if [ ! -x "$CARGO" ]; then
-  echo "[minkgo] 没有找到 cargo：先安装 Rust（见 packages/desktop/README.md）" >&2
+  echo "[xkeel] 没有找到 cargo：先安装 Rust（见 packages/desktop/README.md）" >&2
   exit 1
 fi
 cd "$(dirname "$0")/src-tauri"
@@ -21,10 +21,10 @@ case "${1:-}" in
     node ../scripts/prepare-bundle.ts
     # CI=true：做 dmg 时跳过用 AppleScript 驱动 Finder 摆图标（会弹自动化权限、可能卡住）
     CI=true "$CARGO" tauri build --bundles app,dmg --config tauri.bundle.conf.json
-    APP=target/release/bundle/macos/MinkGo.app
+    APP=target/release/bundle/macos/XKeel.app
     /usr/bin/codesign --verify --deep --strict "$APP"
-    echo "[minkgo] 签名校验通过（ad-hoc）：$APP"
-    MINKGO_BUNDLE_DIR="$APP/Contents/Resources/runtime" node ../scripts/bundle-check.ts
+    echo "[xkeel] 签名校验通过（ad-hoc）：$APP"
+    XKEEL_BUNDLE_DIR="$APP/Contents/Resources/runtime" node ../scripts/bundle-check.ts
     du -sh "$APP" target/release/bundle/dmg/*.dmg
     ;;
   *) echo "用法：cargo.sh check|dev|build" >&2; exit 2 ;;

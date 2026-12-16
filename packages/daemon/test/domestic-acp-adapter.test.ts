@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 
-import type { AgentEvent } from '@minkgo/core';
+import type { AgentEvent } from '@xkeel/core';
 
 import {
   DOMESTIC_ACP_SPECS,
@@ -21,7 +21,7 @@ import {
 } from '../src/adapters/acp-domestic-adapter.ts';
 import { wrapInSandbox } from '../src/adapters/agent-sandbox.ts';
 
-const tmp = mkdtempSync(path.join(tmpdir(), 'minkgo-domestic-acp-'));
+const tmp = mkdtempSync(path.join(tmpdir(), 'xkeel-domestic-acp-'));
 after(() => rmSync(tmp, { recursive: true, force: true }));
 
 /** 写入一个可执行的模拟国产 ACP CLI（Node 脚本），完整支持 --version 与 JSON-RPC stdio */
@@ -65,7 +65,7 @@ rl.on('line', (line) => {
     if (promptCount === 1) {
       send({ method: 'session/update', params: { update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '准备清理缓存' } } } });
       send({ method: 'session/update', params: { update: { sessionUpdate: 'tool_call', kind: 'read', rawInput: { path: 'README.md' } } } });
-      // 发起高危权限请求，等待 MinkGo 拦截答复
+      // 发起高危权限请求，等待 XKeel 拦截答复
       const reqId = 9001;
       const onPerm = (replyLine) => {
         const r = JSON.parse(replyLine);
@@ -122,12 +122,12 @@ describe('国产通用 ACP 适配器（GenericAcpAdapter）', () => {
 
   it('normalizeDomesticAcpTool 兼容单/双下划线 MCP 工具名与标准工具归一', () => {
     assert.equal(
-      normalizeDomesticAcpTool({ name: 'mcp__minkgo__kb_search', rawInput: { query: 'test' } }, ['minkgo'], 'codebuddy').toolName,
-      'mcp__minkgo__kb_search',
+      normalizeDomesticAcpTool({ name: 'mcp__xkeel__kb_search', rawInput: { query: 'test' } }, ['xkeel'], 'codebuddy').toolName,
+      'mcp__xkeel__kb_search',
     );
     assert.equal(
-      normalizeDomesticAcpTool({ name: 'mcp_minkgo_roster_list', rawInput: {} }, ['minkgo'], 'qoder').toolName,
-      'mcp__minkgo__roster_list',
+      normalizeDomesticAcpTool({ name: 'mcp_xkeel_roster_list', rawInput: {} }, ['xkeel'], 'qoder').toolName,
+      'mcp__xkeel__roster_list',
     );
     assert.deepEqual(
       normalizeDomesticAcpTool({ kind: 'execute', rawInput: { command: 'rm -rf ./dist' } }, [], 'qwen'),
@@ -169,7 +169,7 @@ describe('国产通用 ACP 适配器（GenericAcpAdapter）', () => {
       model: 'qoder-pro',
       env: {},
       wallClockMs: 15_000,
-      mcpServers: [{ name: 'minkgo', url: 'http://127.0.0.1:9999/mcp', bearer: 'secret-token-123' }],
+      mcpServers: [{ name: 'xkeel', url: 'http://127.0.0.1:9999/mcp', bearer: 'secret-token-123' }],
     });
 
     const events: AgentEvent[] = [];

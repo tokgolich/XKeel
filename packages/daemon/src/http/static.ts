@@ -66,7 +66,7 @@ export function mountStatic(app: Hono<AppEnv>, distDir: string | null): void {
     const p = c.req.path;
     if (RESERVED.test(p)) return c.json({ error: 'not_found' }, 404);
     if (!distDir || !existsSync(path.join(distDir, 'index.html'))) {
-      return new Response('MinkGo 控制台尚未构建：请在仓库根目录运行 npm run build 后刷新。', {
+      return new Response('XKeel 控制台尚未构建：请在仓库根目录运行 npm run build 后刷新。', {
         status: 503,
         headers: { ...SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8' },
       });

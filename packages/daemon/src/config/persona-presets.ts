@@ -1,7 +1,7 @@
 /**
  * 内置「一人 AI 公司（OPC）」员工身份模板库：
  * 涵盖 AI 原生工程（置顶）、软件与安全、产品与调研、AIGC 与内容增长、数据与自动化 5 大类共 14 套即用身份；
- * 招募时一键自动填充岗位、能力标签与专业人设 Prompt（写入 `.minkgo/employees/<id>.md`），也支持当场二次编辑或完全自定义。
+ * 招募时一键自动填充岗位、能力标签与专业人设 Prompt（写入 `.xkeel/employees/<id>.md`），也支持当场二次编辑或完全自定义。
  */
 export type PersonaCategory = 'ai-native' | 'engineering' | 'product' | 'aigc-growth' | 'data';
 

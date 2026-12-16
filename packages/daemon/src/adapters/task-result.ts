@@ -3,7 +3,7 @@
  * 不支持原生结构化产出的工具（agy ACP）从最终文本末尾的 JSON 块中提取。
  * 员工输出属于不可信数据：只接受严格符合 Schema 的对象，否则返回 null，由 Daemon 兜底封装。
  */
-import type { TaskResult } from '@minkgo/core';
+import type { TaskResult } from '@xkeel/core';
 import { z } from 'zod';
 
 import { OpenQuestionSchema } from '../company/questions.ts';

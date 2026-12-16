@@ -1,9 +1,9 @@
 /**
  * 原始事件日志（第 7 批，RFC §5「原始事件流日志」）：每个 Agent 轮次一个 JSONL 文件，
- * 记录 MinkGo 与 CLI 之间收发的原始帧，用于排错与回放（不用重跑、不再花额度）。
+ * 记录 XKeel 与 CLI 之间收发的原始帧，用于排错与回放（不用重跑、不再花额度）。
  *
  * 位置：<运行态目录>/runs/<YYYYMMDD>/<turnId>.jsonl（目录 0700、文件 0600）。运行态目录在 Agent OS 沙箱的禁读名单里，员工读不到。
- * 每行：{ ts, dir: 'in' | 'out' | 'stderr', line }；dir 以 MinkGo 为视角：out = 发给 CLI，in = CLI 输出。
+ * 每行：{ ts, dir: 'in' | 'out' | 'stderr', line }；dir 以 XKeel 为视角：out = 发给 CLI，in = CLI 输出。
  *
  * 脱敏是硬要求（AGENTS §3.4-4）：原始帧里有 MCP Bearer（agy session/new 的 headers、Codex thread/start 的 http_headers）。
  * 写盘前两道处理：① JSON 行按字段名把凭据类字段的值整体替换；② 再按值兜底，把本轮签发的 Bearer 原文和任何 `Bearer xxx` 替换掉。
@@ -22,9 +22,9 @@ export interface RawLogWriter {
 export interface RawLogOptions {
   /** 运行态目录；日志写在其下的 runs/ */
   readonly dataDir: string;
-  /** MINKGO_RAW_LOG=off 时为 false */
+  /** XKEEL_RAW_LOG=off 时为 false */
   readonly enabled?: boolean;
-  /** 保留天数（MINKGO_RAW_LOG_DAYS），默认 14 */
+  /** 保留天数（XKEEL_RAW_LOG_DAYS），默认 14 */
   readonly retentionDays?: number;
   readonly maxLineChars?: number;
   readonly maxFileBytes?: number;
@@ -77,12 +77,12 @@ export class RawLog {
     this.maxFileBytes = opts.maxFileBytes ?? 20 * 1024 * 1024;
   }
 
-  /** 从环境变量构造：MINKGO_RAW_LOG=off 关闭；MINKGO_RAW_LOG_DAYS 保留天数（正整数） */
+  /** 从环境变量构造：XKEEL_RAW_LOG=off 关闭；XKEEL_RAW_LOG_DAYS 保留天数（正整数） */
   static fromEnv(dataDir: string, env: NodeJS.ProcessEnv = process.env): RawLog {
-    const days = env.MINKGO_RAW_LOG_DAYS;
+    const days = env.XKEEL_RAW_LOG_DAYS;
     const n = days === undefined || days === '' ? 14 : Number(days);
-    if (!Number.isInteger(n) || n <= 0) throw new Error('环境变量 MINKGO_RAW_LOG_DAYS 必须是正整数');
-    return new RawLog({ dataDir, enabled: env.MINKGO_RAW_LOG !== 'off', retentionDays: n });
+    if (!Number.isInteger(n) || n <= 0) throw new Error('环境变量 XKEEL_RAW_LOG_DAYS 必须是正整数');
+    return new RawLog({ dataDir, enabled: env.XKEEL_RAW_LOG !== 'off', retentionDays: n });
   }
 
   /** 某个轮次日志文件的路径（未开启或 turnId 不合法时为 null）；文件按开始日期归档 */
@@ -102,7 +102,7 @@ export class RawLog {
       fd = openSync(file, 'a', 0o600);
     } catch (e) {
       // 日志是排错辅助：打不开不影响轮次本身，但要留痕
-      console.error('[minkgo] 原始事件日志无法打开：', e);
+      console.error('[xkeel] 原始事件日志无法打开：', e);
       return null;
     }
     let bytes = 0;

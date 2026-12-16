@@ -2,7 +2,7 @@
  * 用量台账计量器（第 7 批，RFC §4.3「用量台账」）：每个 Agent 轮次一个。
  * 开始时登记 running 行，usage 事件逐次累加，收尾时写入耗时与结果；end() 可重复调用。
  */
-import type { AgentEvent } from '@minkgo/core';
+import type { AgentEvent } from '@xkeel/core';
 
 import type { Store, UsageStart } from '../db/store.ts';
 

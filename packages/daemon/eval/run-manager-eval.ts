@@ -1,17 +1,17 @@
 /**
  * 主管评测运行器（第 6 批设计 §4；会消耗真实额度，默认不跑、不进 npm test）：
- *   MINKGO_EVAL=claude,codex node packages/daemon/eval/run-manager-eval.ts
+ *   XKEEL_EVAL=claude,codex node packages/daemon/eval/run-manager-eval.ts
  *
  * 每条用例：用向导同一套代码建公司（总控担任主管）→ 按用例写花名册与项目 → 真实 Daemon + 真实主管轮次 →
  * 计划停在 Plan Gate（PLAN_PENDING）或问老板（AWAITING_BOSS）即止，员工不执行 → 确定性评分（eval/score.ts）。
  * 结果写入 samples/manager-eval/results/<日期>-<适配器>.json，并在 docs/20261202-主管评测记录.md 末尾追加一行。
  *
  * 环境变量：
- *   MINKGO_EVAL            要评测的适配器（逗号分隔）
- *   MINKGO_EVAL_CASES      只跑这些用例 id（逗号分隔，默认全部）
- *   MINKGO_EVAL_BUDGET_USD 折算金额上限（默认 2；Claude 有金额）
- *   MINKGO_EVAL_MAX_TOKENS 输入 + 输出 Token 上限（默认 200 万；Codex / agy 只有 Token）
- *   MINKGO_EVAL_NOTE       写进评测记录的备注（如“改主管 Prompt 前”）
+ *   XKEEL_EVAL            要评测的适配器（逗号分隔）
+ *   XKEEL_EVAL_CASES      只跑这些用例 id（逗号分隔，默认全部）
+ *   XKEEL_EVAL_BUDGET_USD 折算金额上限（默认 2；Claude 有金额）
+ *   XKEEL_EVAL_MAX_TOKENS 输入 + 输出 Token 上限（默认 200 万；Codex / agy 只有 Token）
+ *   XKEEL_EVAL_NOTE       写进评测记录的备注（如“改主管 Prompt 前”）
  */
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -32,15 +32,15 @@ const RESULTS_DIR = path.join(ROOT, 'samples/manager-eval/results');
 const RECORD = path.join(ROOT, 'docs/20261202-主管评测记录.md');
 
 const list = (v: string | undefined): string[] => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-const adaptersToRun = list(process.env.MINKGO_EVAL);
-const onlyCases = list(process.env.MINKGO_EVAL_CASES);
-const budgetUsd = Number(process.env.MINKGO_EVAL_BUDGET_USD ?? 2);
-const maxTokens = Number(process.env.MINKGO_EVAL_MAX_TOKENS ?? 2_000_000);
-const note = process.env.MINKGO_EVAL_NOTE ?? '';
+const adaptersToRun = list(process.env.XKEEL_EVAL);
+const onlyCases = list(process.env.XKEEL_EVAL_CASES);
+const budgetUsd = Number(process.env.XKEEL_EVAL_BUDGET_USD ?? 2);
+const maxTokens = Number(process.env.XKEEL_EVAL_MAX_TOKENS ?? 2_000_000);
+const note = process.env.XKEEL_EVAL_NOTE ?? '';
 const SETTLED = ['PLAN_PENDING', 'AWAITING_BOSS', 'EXECUTING', 'READY_FOR_BOSS', 'MERGED', 'CANCELLED', 'FAILED'];
 
 if (!adaptersToRun.length) {
-  console.error('用法：MINKGO_EVAL=claude,codex node packages/daemon/eval/run-manager-eval.ts（会消耗真实额度）');
+  console.error('用法：XKEEL_EVAL=claude,codex node packages/daemon/eval/run-manager-eval.ts（会消耗真实额度）');
   process.exit(2);
 }
 
@@ -51,7 +51,7 @@ const cases: EvalCase[] = readdirSync(CASES_DIR)
   .filter((c) => !onlyCases.length || onlyCases.includes(c.id));
 
 function git(cwd: string, ...args: string[]): void {
-  execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=MinkGo Eval', '-c', 'user.email=eval@minkgo.invalid', ...args], { cwd, stdio: 'ignore' });
+  execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=XKeel Eval', '-c', 'user.email=eval@xkeel.invalid', ...args], { cwd, stdio: 'ignore' });
 }
 
 interface CaseRun {
@@ -90,14 +90,14 @@ async function runCase(key: string, adapter: ManagedAdapter, c: EvalCase, root: 
 
   await createCompany({ dir: companyDir, name: '评测公司', mission: '评测主管的拆解能力', chief: { name: '总控', adapter: key } });
   const files: Record<string, string> = {
-    '.minkgo/projects/demo.yaml': dump({ id: 'demo', name: c.title, repo, targetBranch: 'main' }),
+    '.xkeel/projects/demo.yaml': dump({ id: 'demo', name: c.title, repo, targetBranch: 'main' }),
   };
   for (const e of c.roster) {
-    files[`.minkgo/employees/${e.id}.yaml`] = dump({ id: e.id, name: `员工 ${e.id}`, role: e.role, adapter: key, capability_tags: e.capability_tags });
+    files[`.xkeel/employees/${e.id}.yaml`] = dump({ id: e.id, name: `员工 ${e.id}`, role: e.role, adapter: key, capability_tags: e.capability_tags });
   }
   for (const [name, content] of Object.entries(c.knowledge)) files[`knowledge/${name}`] = content;
   for (const [id, content] of Object.entries(c.memory)) files[`memory/${id}.md`] = content;
-  if (c.charter_append) files['.minkgo/charter.md'] = `${readFileSync(path.join(companyDir, '.minkgo', 'charter.md'), 'utf8').trimEnd()}\n\n${c.charter_append.trim()}\n`;
+  if (c.charter_append) files['.xkeel/charter.md'] = `${readFileSync(path.join(companyDir, '.xkeel', 'charter.md'), 'utf8').trimEnd()}\n\n${c.charter_append.trim()}\n`;
   await writeCompanyFiles(companyDir, files, '评测：花名册与项目');
 
   const d = await startDaemon({
@@ -186,7 +186,7 @@ function resultFile(adapter: string): string {
   return f;
 }
 
-const root = mkdtempSync(path.join(tmpdir(), 'minkgo-eval-'));
+const root = mkdtempSync(path.join(tmpdir(), 'xkeel-eval-'));
 let spentUsd = 0;
 let spentTokens = 0;
 try {

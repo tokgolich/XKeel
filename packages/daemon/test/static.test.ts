@@ -12,11 +12,11 @@ import { Hono } from 'hono';
 import type { AppEnv } from '../src/http/app.ts';
 import { mountStatic } from '../src/http/static.ts';
 
-const root = mkdtempSync(path.join(tmpdir(), 'minkgo-static-'));
+const root = mkdtempSync(path.join(tmpdir(), 'xkeel-static-'));
 after(() => rmSync(root, { recursive: true, force: true }));
 const dist = path.join(root, 'dist');
 mkdirSync(path.join(dist, 'assets'), { recursive: true });
-writeFileSync(path.join(dist, 'index.html'), '<!doctype html><title>MinkGo</title>');
+writeFileSync(path.join(dist, 'index.html'), '<!doctype html><title>XKeel</title>');
 writeFileSync(path.join(dist, 'assets', 'app.js'), 'console.log(1)');
 writeFileSync(path.join(root, 'secret.txt'), 'SECRET');
 symlinkSync(path.join(root, 'secret.txt'), path.join(dist, 'leak.txt'));
@@ -41,7 +41,7 @@ describe('控制台静态托管', () => {
   });
 
   it('SPA 回退：无扩展名路径返回首页；带扩展名但不存在返回 404', async () => {
-    assert.match(await (await get('/inbox')).text(), /MinkGo/);
+    assert.match(await (await get('/inbox')).text(), /XKeel/);
     assert.equal((await get('/assets/missing.js')).status, 404);
   });
 

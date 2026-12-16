@@ -1,5 +1,5 @@
 /**
- * 建公司时复制进 `.minkgo/` 的预置内容（公司模型修订 §3、§5）：岗位模板与章程模板。
+ * 建公司时复制进 `.xkeel/` 的预置内容（公司模型修订 §3、§5）：岗位模板与章程模板。
  * 复制后归老板所有，可以随意修改；Daemon 不会再覆盖。
  */
 import type { Permission, RoleConfig } from './company-config.ts';

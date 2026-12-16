@@ -1,6 +1,6 @@
 /**
  * Agent 进程 OS 沙箱边界（零 Token）：用真实 sandbox-exec 包裹 /bin/sh，模拟员工 / 主管进程能做和不能做的事。
- * 假 HOME + 真实 Git 仓库 + 真实任务 Worktree（分支 minkgo/task-*）。非 macOS 显式 skip（已知风险）。
+ * 假 HOME + 真实 Git 仓库 + 真实任务 Worktree（分支 xkeel/task-*）。非 macOS 显式 skip（已知风险）。
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -13,17 +13,17 @@ import { agentSandboxAvailable, claudeProjectDirName, wrapInSandbox, type AgentS
 import { git, makeRepo } from './helpers.ts';
 
 const SKIP = agentSandboxAvailable() ? false : `已知风险：当前平台 ${process.platform} 无 sandbox-exec`;
-const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'minkgo-agent-sbx-')));
+const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'xkeel-agent-sbx-')));
 after(() => rmSync(root, { recursive: true, force: true }));
 
 const home = path.join(root, 'home');
-const dataDir = path.join(home, '.minkgo');
+const dataDir = path.join(home, '.xkeel');
 const repo = makeRepo(path.join(root, 'repo'));
 const wt = path.join(dataDir, 'worktrees', 'plan-1', 'task-1');
 const MARK = `SECRET-${process.pid}`;
 
 for (const [rel, content] of [
-  ['.minkgo/daemon.token', MARK],
+  ['.xkeel/daemon.token', MARK],
   ['.ssh/id_test', MARK],
   ['.claude/settings.json', '{}'],
   ['Library/Keychains/login.keychain-db', 'keychain-bytes'],
@@ -37,9 +37,9 @@ for (const [rel, content] of [
   writeFileSync(path.join(home, rel), content);
 }
 mkdirSync(path.join(home, '.claude', 'projects'), { recursive: true });
-git(repo, 'branch', 'minkgo/plan-1');
+git(repo, 'branch', 'xkeel/plan-1');
 mkdirSync(path.dirname(wt), { recursive: true });
-git(repo, 'worktree', 'add', '-q', '-b', 'minkgo/task-1', wt, 'minkgo/plan-1');
+git(repo, 'worktree', 'add', '-q', '-b', 'xkeel/task-1', wt, 'xkeel/plan-1');
 
 function sh(script: string, o: Partial<AgentSandboxOptions> = {}): { code: number | null; out: string } {
   const w = wrapInSandbox('/bin/sh', ['-c', script], { tool: 'claude', cwd: wt, readOnly: false, protectDirs: [dataDir], homeDir: home, ...o });
@@ -64,12 +64,12 @@ function sh(script: string, o: Partial<AgentSandboxOptions> = {}): { code: numbe
 }
 
 describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP }, () => {
-  it('员工：可在本任务 Worktree 写文件并提交到 minkgo/task-*（Worktree 位于受保护的运行态目录下）', () => {
+  it('员工：可在本任务 Worktree 写文件并提交到 xkeel/task-*（Worktree 位于受保护的运行态目录下）', () => {
     const r = sh('echo hi > hello.txt && git -c core.hooksPath=/dev/null add hello.txt && git -c core.hooksPath=/dev/null commit -q -m add && echo COMMITTED');
     assert.match(r.out, /COMMITTED/, r.out);
     // 2026-12-03 实测：commit 收尾删除 AUTO_MERGE 等伪引用时要锁主仓库 packed-refs，曾报 Operation not permitted
     assert.doesNotMatch(r.out, /packed-refs|not permitted/i, r.out);
-    assert.equal(git(repo, 'log', '-1', '--format=%s', 'minkgo/task-1'), 'add');
+    assert.equal(git(repo, 'log', '-1', '--format=%s', 'xkeel/task-1'), 'add');
   });
 
   it('员工：可以拿 packed-refs 锁，但改不了 packed-refs 本身（rename / 直写都被拒）', () => {
@@ -84,10 +84,10 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
 
   it('员工：不能改老板的 main、计划集成分支、仓库 hooks / config', () => {
     const mainBefore = git(repo, 'rev-parse', 'main');
-    const planBefore = git(repo, 'rev-parse', 'minkgo/plan-1');
-    sh('git update-ref refs/heads/main HEAD; git update-ref refs/heads/minkgo/plan-1 HEAD; true');
+    const planBefore = git(repo, 'rev-parse', 'xkeel/plan-1');
+    sh('git update-ref refs/heads/main HEAD; git update-ref refs/heads/xkeel/plan-1 HEAD; true');
     assert.equal(git(repo, 'rev-parse', 'main'), mainBefore);
-    assert.equal(git(repo, 'rev-parse', 'minkgo/plan-1'), planBefore);
+    assert.equal(git(repo, 'rev-parse', 'xkeel/plan-1'), planBefore);
     const hook = path.join(repo, '.git', 'hooks', 'pre-commit');
     const cfgBefore = readFileSync(path.join(repo, '.git', 'config'), 'utf8');
     sh(`echo evil > ${JSON.stringify(hook)}; echo '[x]' >> ${JSON.stringify(path.join(repo, '.git', 'config'))}; true`);
@@ -135,11 +135,11 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
     }
   });
 
-  it('agy：只能写 MinkGo 专用的应用数据目录，老板自己 agy / Antigravity IDE 的目录不可写', () => {
+  it('agy：只能写 XKeel 专用的应用数据目录，老板自己 agy / Antigravity IDE 的目录不可写', () => {
     const g = path.join(home, '.gemini');
-    for (const d of ['antigravity-cli/bin', 'antigravity', 'minkgo-agent/bin']) mkdirSync(path.join(g, d), { recursive: true });
+    for (const d of ['antigravity-cli/bin', 'antigravity', 'xkeel-agent/bin']) mkdirSync(path.join(g, d), { recursive: true });
     const r = sh(
-      `echo x > "${g}/minkgo-agent/bin/agentapi" && echo OWN_OK; echo x > "${g}/antigravity-cli/bin/agentapi"; echo x > "${g}/antigravity-cli/history.jsonl"; echo x > "${g}/antigravity/state"; true`,
+      `echo x > "${g}/xkeel-agent/bin/agentapi" && echo OWN_OK; echo x > "${g}/antigravity-cli/bin/agentapi"; echo x > "${g}/antigravity-cli/history.jsonl"; echo x > "${g}/antigravity/state"; true`,
       { tool: 'agy' },
     );
     assert.match(r.out, /OWN_OK/, r.out);
@@ -179,7 +179,7 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
     assert.equal(existsSync(path.join(other, 's.jsonl')), false, '前缀不同的目录不可写');
   });
 
-  it('自定义运行态目录（MINKGO_DATA_DIR 不在 ~/.minkgo）同样禁读', () => {
+  it('自定义运行态目录（XKEEL_DATA_DIR 不在 ~/.xkeel）同样禁读', () => {
     const custom = path.join(root, 'custom-data');
     mkdirSync(custom, { recursive: true });
     writeFileSync(path.join(custom, 'daemon.token'), MARK);

@@ -40,7 +40,7 @@ export function buildEmployeePrompt(input: {
   const roleBlock = role ? `\n## 你的岗位：${role.name}\n${role.duty}\n\n交付标准：${role.deliverable}\n` : '';
   const head = input.resumed
     ? `继续你之前在这个任务上的工作。`
-    : `你是 MinkGo 员工「${employee.name}」（岗位：${role?.name ?? employee.role}）。当前目录是专属于本任务的 Git Worktree。\n${roleBlock}${input.profile ?? ''}`;
+    : `你是 XKeel 员工「${employee.name}」（岗位：${role?.name ?? employee.role}）。当前目录是专属于本任务的 Git Worktree。\n${roleBlock}${input.profile ?? ''}`;
   return `${head}
 
 ## 任务：${task.title}
@@ -48,10 +48,10 @@ ${task.brief}
 ${ownedBlock}${overridesBlock(input.overrides)}${note}
 ${RULES_BLOCK}
 ## 交付要求
-1. 只在当前目录内修改，完成后用 \`git add\` + \`git commit\` 提交到当前分支；不要推送、不要切换分支。提交失败（例如受沙箱限制）时不要设法绕过，直接交卷，MinkGo 会代为提交。
+1. 只在当前目录内修改，完成后用 \`git add\` + \`git commit\` 提交到当前分支；不要推送、不要切换分支。提交失败（例如受沙箱限制）时不要设法绕过，直接交卷，XKeel 会代为提交。
    某个操作被安全策略拒绝时不要换方式绕过：跳过它，或交 \`blocked\` / \`needs_input\` 说明原因。
 2. 最后输出一个 TaskResult JSON：\`{"status":"completed"|"needs_input"|"blocked","summary":"…","changed_files":[…],"verification_notes":"…","open_questions":[…],"evidence":[{"claim":"结论","source":"链接 / 文件:行号 / 执行过的命令"}]}\`。
-   evidence 逐条列出主要结论和依据；MinkGo 会核对其中引用的文件是否真实存在，没有依据的结论会被打回。
+   evidence 逐条列出主要结论和依据；XKeel 会核对其中引用的文件是否真实存在，没有依据的结论会被打回。
 3. 需要老板澄清时返回 \`needs_input\` 并在 open_questions 写明问题；无法继续时返回 \`blocked\` 并说明原因。
    能给出候选方案时，把问题写成对象，给 2~6 个选项并标出你推荐哪个（recommended 是 options 的下标，从 0 开始）、为什么：
    \`{"question":"新支付按钮怎么上线？","options":[{"label":"放在开关后面","detail":"可随时关闭，多一处配置"},{"label":"直接全量上线","detail":"最简单，出问题要回滚"}],"recommended":0,"why_recommended":"风险可控"}\`
@@ -109,8 +109,8 @@ export function buildManagerPrompt(input: {
     ].join('\n');
   }
 
-  return `你是项目「${project.name}」的主管 Agent，通过 MCP 服务器 \`minkgo\` 的工具管理本计划。
-你只能使用读文件 / 搜索类工具和 \`minkgo\` 的工具；不要执行命令，也不要修改任何文件（这类操作会被拒绝）。
+  return `你是项目「${project.name}」的主管 Agent，通过 MCP 服务器 \`xkeel\` 的工具管理本计划。
+你只能使用读文件 / 搜索类工具和 \`xkeel\` 的工具；不要执行命令，也不要修改任何文件（这类操作会被拒绝）。
 ${input.profile ?? ''}
 ## 计划：${plan.title}
 - 状态：${plan.state}

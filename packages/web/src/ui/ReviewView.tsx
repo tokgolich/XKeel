@@ -48,7 +48,7 @@ interface Draft {
   comments: DraftComment[];
 }
 
-const draftKey = (taskId: string, head: string) => `minkgo_review_draft:${taskId}:${head}`;
+const draftKey = (taskId: string, head: string) => `xkeel_review_draft:${taskId}:${head}`;
 function loadDraft(key: string): Draft {
   try {
     const raw = localStorage.getItem(key);

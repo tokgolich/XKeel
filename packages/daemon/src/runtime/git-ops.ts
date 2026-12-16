@@ -5,17 +5,17 @@
 import { copyFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
-import { GitError, disablePushForWorktree, isWorktreeClean, runGit } from '@minkgo/core';
+import { GitError, disablePushForWorktree, isWorktreeClean, runGit } from '@xkeel/core';
 
-export const planBranch = (planId: string): string => `minkgo/plan-${planId}`;
-export const taskBranch = (taskId: string): string => `minkgo/task-${taskId}`;
+export const planBranch = (planId: string): string => `xkeel/plan-${planId}`;
+export const taskBranch = (taskId: string): string => `xkeel/task-${taskId}`;
 
 /** Daemon 自身提交（集成分支上的合并提交）使用的身份，不借用用户的 git 身份 */
 export const DAEMON_IDENTITY = {
-  GIT_AUTHOR_NAME: 'MinkGo Daemon',
-  GIT_AUTHOR_EMAIL: 'daemon@minkgo.invalid',
-  GIT_COMMITTER_NAME: 'MinkGo Daemon',
-  GIT_COMMITTER_EMAIL: 'daemon@minkgo.invalid',
+  GIT_AUTHOR_NAME: 'XKeel Daemon',
+  GIT_AUTHOR_EMAIL: 'daemon@xkeel.invalid',
+  GIT_COMMITTER_NAME: 'XKeel Daemon',
+  GIT_COMMITTER_EMAIL: 'daemon@xkeel.invalid',
 };
 
 async function revParse(cwd: string, ref: string): Promise<string> {
@@ -173,7 +173,7 @@ export type FinalMergeOutcome =
  * 最终合并（RFC §4.3）：Daemon 永不碰用户主工作区。
  * - 目标分支已包含集成分支 → 视为老板已手动合并；
  * - 目标分支未被任何 Worktree 检出、且可快进 → update-ref 快进（带旧值校验，防并发覆盖）；
- * - 托管工作区（MinkGo 自己建的，RFC §3.4 判定 23）：目标分支检出在工作区本身、工作区完全干净（含未跟踪文件）且可快进
+ * - 托管工作区（XKeel 自己建的，RFC §3.4 判定 23）：目标分支检出在工作区本身、工作区完全干净（含未跟踪文件）且可快进
  *   → 在工作区里 `merge --ff-only`（禁钩子）；有任何改动或已分叉一律拒绝，不做合并提交、不覆盖；
  * - 其余情况（目标分支正被检出 / 已分叉）→ 要求老板在自己的工作区手动合并。
  */
@@ -193,7 +193,7 @@ export async function finalizeIntoTarget(repo: string, targetBranch: string, pla
       return { status: 'manual_merge_required', reason: `托管工作区的 ${targetBranch} 已有新的提交，无法快进；请在 ${repo} 中手动合并 ${planBranch(planId)} 后再确认。` };
     }
     if (!(await isWorktreeClean(repo))) {
-      return { status: 'manual_merge_required', reason: `托管工作区 ${repo} 有未提交的改动，MinkGo 不会覆盖。请先提交或清理后再确认。` };
+      return { status: 'manual_merge_required', reason: `托管工作区 ${repo} 有未提交的改动，XKeel 不会覆盖。请先提交或清理后再确认。` };
     }
     try {
       await runGit(['merge', '--ff-only', '--no-edit', plan], { cwd: repo });
@@ -205,7 +205,7 @@ export async function finalizeIntoTarget(repo: string, targetBranch: string, pla
   if (checkedOutAt) {
     return {
       status: 'manual_merge_required',
-      reason: `目标分支 ${targetBranch} 正在 ${checkedOutAt} 中检出，MinkGo 不会改动你的工作区。请在那里执行 \`git merge ${planBranch(planId)}\` 后再确认。`,
+      reason: `目标分支 ${targetBranch} 正在 ${checkedOutAt} 中检出，XKeel 不会改动你的工作区。请在那里执行 \`git merge ${planBranch(planId)}\` 后再确认。`,
     };
   }
   if (!(await isAncestor(target, plan))) {

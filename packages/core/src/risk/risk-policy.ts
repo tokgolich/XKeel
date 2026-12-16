@@ -25,7 +25,7 @@ export interface RiskContext {
   readonly worktreeRoot: string;
   /** 运行 Daemon 的用户主目录 */
   readonly homeDir: string;
-  /** 公司目录（其下 `.minkgo/` 为配置唯一真相，员工不可改） */
+  /** 公司目录（其下 `.xkeel/` 为配置唯一真相，员工不可改） */
   readonly companyDir: string;
   /** 已审计、允许员工读取的敏感文件（相对 Worktree 路径，如 `.env.local`，来自 worktree.copy） */
   readonly auditedSensitiveFiles?: readonly string[];
@@ -43,7 +43,7 @@ export type ExtraRule = (call: ToolCall, ctx: RiskContext) => RiskVerdict | null
 const WRITE_TOOLS: readonly FileToolName[] = ['Edit', 'Write'];
 
 /** HARD_DENY 的受保护目录（相对 homeDir） */
-export const PROTECTED_HOME_DIRS: readonly string[] = ['.minkgo', '.ssh', '.aws', '.gnupg', 'Library/Keychains'];
+export const PROTECTED_HOME_DIRS: readonly string[] = ['.xkeel', '.ssh', '.aws', '.gnupg', 'Library/Keychains'];
 
 /**
  * Agent 工具自身的明文凭据 / 账号配置（相对 homeDir）：只在意图层硬拒，**不进 OS 沙箱禁读名单**——
@@ -90,7 +90,7 @@ function evaluateFile(call: Extract<ToolCall, { kind: 'file' }>, ctx: RiskContex
   const target = normalizePath(call.path, worktree);
   const inWorktree = isInside(target, worktree);
 
-  // 本任务 Worktree 优先：默认运行态目录下（~/.minkgo/worktrees/）的 Worktree 仍可正常读写；
+  // 本任务 Worktree 优先：默认运行态目录下（~/.xkeel/worktrees/）的 Worktree 仍可正常读写；
   // 用 .. 逃逸出 Worktree 的路径已在 normalizePath 中解析，不会命中这里
   for (const dir of PROTECTED_HOME_DIRS) {
     if (!inWorktree && isInside(target, path.join(home, dir))) {
@@ -102,8 +102,8 @@ function evaluateFile(call: Extract<ToolCall, { kind: 'file' }>, ctx: RiskContex
       return verdict('HARD_DENY', 'deny.agent_credentials', `访问 Agent 工具凭据 ~/${p}`);
     }
   }
-  if (isInside(target, path.join(normalizePath(ctx.companyDir, '/'), '.minkgo'))) {
-    return verdict('HARD_DENY', 'deny.company_config', '访问公司配置目录 .minkgo/（员工不可篡改）');
+  if (isInside(target, path.join(normalizePath(ctx.companyDir, '/'), '.xkeel'))) {
+    return verdict('HARD_DENY', 'deny.company_config', '访问公司配置目录 .xkeel/（员工不可篡改）');
   }
 
   const isWrite = WRITE_TOOLS.includes(call.tool);
@@ -157,8 +157,8 @@ function evaluateBash(command: string, ctx: RiskContext): RiskVerdict {
   if (protectedDir) {
     return verdict('HARD_DENY', 'deny.protected_home_dir', `命令涉及受保护目录 ~/${protectedDir}`);
   }
-  if (command.includes(path.join(ctx.companyDir, '.minkgo'))) {
-    return verdict('HARD_DENY', 'deny.company_config', '命令涉及公司配置目录 .minkgo/');
+  if (command.includes(path.join(ctx.companyDir, '.xkeel'))) {
+    return verdict('HARD_DENY', 'deny.company_config', '命令涉及公司配置目录 .xkeel/');
   }
   const credential = mentionsHomePath(command, ctx.homeDir, AGENT_CREDENTIAL_PATHS);
   if (credential) {

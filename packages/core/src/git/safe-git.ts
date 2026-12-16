@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-export const PUSH_DISABLED_URL = 'DISABLED_BY_MINKGO';
+export const PUSH_DISABLED_URL = 'DISABLED_BY_XKEEL';
 
 /** Git 子进程允许继承的环境变量（其余一律丢弃） */
 const GIT_ENV_ALLOWLIST: readonly string[] = ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'USER', 'LOGNAME', 'SHELL'];

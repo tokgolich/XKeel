@@ -11,14 +11,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 
-import { StubAdapter } from '@minkgo/core';
+import { StubAdapter } from '@xkeel/core';
 
 import { PROFILE_LIMITS } from '../src/company/profile.ts';
 import { createCompany } from '../src/config/company-repo.ts';
 import { PERSONA_CATEGORIES, PERSONA_PRESETS } from '../src/config/persona-presets.ts';
 import { startDaemon, type RunningDaemon } from '../src/index.ts';
 
-const root = mkdtempSync(path.join(tmpdir(), 'minkgo-presets-'));
+const root = mkdtempSync(path.join(tmpdir(), 'xkeel-presets-'));
 const companyDir = path.join(root, 'company');
 let d: RunningDaemon;
 let base: string;
@@ -42,7 +42,7 @@ before(async () => {
   base = `http://127.0.0.1:${d.port}`;
   const loginRes = await fetch(d.loginUrl, { redirect: 'manual' });
   bossCookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
-  assert.ok(bossCookie.startsWith('minkgo_sid='));
+  assert.ok(bossCookie.startsWith('xkeel_sid='));
 });
 
 after(async () => {
@@ -97,8 +97,8 @@ describe('内置 AI 时代身份模板库与一键招募', () => {
     assert.equal(hired.hasPersona, true);
 
     // 验证 YAML 与 Markdown 人设均已落盘且 /profile 接口立即读出
-    assert.ok(existsSync(path.join(companyDir, '.minkgo', 'employees', 'agent-eng.yaml')));
-    const mdPath = path.join(companyDir, '.minkgo', 'employees', 'agent-eng.md');
+    assert.ok(existsSync(path.join(companyDir, '.xkeel', 'employees', 'agent-eng.yaml')));
+    const mdPath = path.join(companyDir, '.xkeel', 'employees', 'agent-eng.md');
     assert.ok(existsSync(mdPath));
     assert.match(readFileSync(mdPath, 'utf8'), /AI Agent 编排工程师/);
 
@@ -170,9 +170,9 @@ describe('内置 AI 时代身份模板库与一键招募', () => {
       sandboxSummary: string;
     };
     assert.equal(ws.employee.adapterOnline, true);
-    assert.ok(ws.mcpTools.chat.includes('minkgo_propose_project'));
-    assert.ok(ws.mcpTools.chat.includes('minkgo_claim_task'));
-    assert.ok(ws.mcpTools.chat.includes('minkgo_submit_task'));
+    assert.ok(ws.mcpTools.chat.includes('xkeel_propose_project'));
+    assert.ok(ws.mcpTools.chat.includes('xkeel_claim_task'));
+    assert.ok(ws.mcpTools.chat.includes('xkeel_submit_task'));
     assert.equal(ws.mcpTools.chat.length, 9);
     assert.match(ws.sandboxSummary, /\/mcp\/client/);
   });

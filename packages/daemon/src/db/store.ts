@@ -1,5 +1,5 @@
 /**
- * 运行态存储（RFC §5：~/.minkgo/minkgo.db，node:sqlite WAL）。
+ * 运行态存储（RFC §5：~/.xkeel/xkeel.db，node:sqlite WAL）。
  * - 状态写入带 version 乐观锁，防止并发覆盖；
  * - 状态变更与事件追加放在同一事务里，保证“状态 ↔ 事件流”一致；
  * - 配置（公司 / 员工 YAML）不进 SQLite（RFC §5 双轨规则）。
@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import type { PlanCtx, PlanState, TaskCtx, TaskState } from '@minkgo/core';
+import type { PlanCtx, PlanState, TaskCtx, TaskState } from '@xkeel/core';
 
 import type { EventBus, StoredEvent } from '../events/bus.ts';
 import { migrate } from './migrations.ts';

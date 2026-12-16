@@ -11,7 +11,7 @@ pub struct Runtime {
     pub node: PathBuf,
     pub entry: PathBuf,
     pub cwd: PathBuf,
-    /// 设了就作为 MINKGO_WEB_DIR 传给 Daemon；dev 模式由 Daemon 自己找仓库里的产物
+    /// 设了就作为 XKEEL_WEB_DIR 传给 Daemon；dev 模式由 Daemon 自己找仓库里的产物
     pub web_dir: Option<PathBuf>,
 }
 
@@ -54,7 +54,7 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("minkgo-rt-{}-{name}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("xkeel-rt-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "MinkGo",
+  "productName": "XKeel",
   "version": "0.1.0",
-  "identifier": "dev.minkgo.desktop",
+  "identifier": "dev.xkeel.desktop",
   "build": { "frontendDist": "../ui" },
   "app": {
     "windows": [],

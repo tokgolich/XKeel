@@ -1,9 +1,9 @@
-# MinkGo
+# XKeel
 
 > 把你本机的 AI Agent 组织成一家一人公司。  
 > *(Recruit your local AI agents into a one-person company.)*
 
-**MinkGo** 是一个面向个人开发者的“一人 AI 公司”总控台：你可以创建公司、从本地 Agent 工具（如 Claude Code、Codex、Antigravity、Workbuddy 等）中任命一位**主管 Agent**，并按开发、设计、测试、调研等岗位招募多位本地 Agent 员工，由主管负责任务拆解与团队协作交付。
+**XKeel** 是一个面向个人开发者的“一人 AI 公司”总控台：你可以创建公司、从本地 Agent 工具（如 Claude Code、Codex、Antigravity、Workbuddy 等）中任命一位**主管 Agent**，并按开发、设计、测试、调研等岗位招募多位本地 Agent 员工，由主管负责任务拆解与团队协作交付。
 
 ---
 

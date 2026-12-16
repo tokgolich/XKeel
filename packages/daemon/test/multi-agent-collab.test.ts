@@ -4,7 +4,7 @@
  *    - 并行任务重叠路径立即预警；
  *    - 有直接/传递依赖的串行任务绝不误报；
  *    - 越界路径（..）被规范化过滤；
- * 2. 外部 IDE / 桌面端 MCP 员工认领（minkgo_claim_task）与交卷（minkgo_submit_task）全闭环：
+ * 2. 外部 IDE / 桌面端 MCP 员工认领（xkeel_claim_task）与交卷（xkeel_submit_task）全闭环：
  *    - 分配给 mcp-workbuddy 的任务保持 QUEUED 且 Worktree 已就绪，不被本机 CLI 误拉起；
  *    - WorkBuddy 通过 MCP 认领 → 在隔离 Worktree 写文件 → 交卷 → Daemon 自动补提交 + 客观 diff 采集 + 进入 REVIEWING 验收；
  *    - 零信任防线：不可越权认领本机 CLI 员工的任务，不可用错误 employee_id 认领或交卷。
@@ -17,7 +17,7 @@ import { after, before, describe, it } from 'node:test';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { StubAdapter } from '@minkgo/core';
+import { StubAdapter } from '@xkeel/core';
 
 import { evidenceSuspicions } from '../src/company/evidence.ts';
 import { createCompany, writeCompanyFiles } from '../src/config/company-repo.ts';
@@ -34,7 +34,7 @@ async function waitUntil(pred: () => boolean, timeoutMs = 8000): Promise<void> {
   throw new Error(`waitUntil 超时（${timeoutMs}ms）`);
 }
 
-const root = mkdtempSync(path.join(tmpdir(), 'minkgo-collab-'));
+const root = mkdtempSync(path.join(tmpdir(), 'xkeel-collab-'));
 const companyDir = path.join(root, 'company');
 let d: RunningDaemon;
 let base: string;
@@ -51,9 +51,9 @@ before(async () => {
   await writeCompanyFiles(
     companyDir,
     {
-      '.minkgo/employees/dev-cli.yaml': 'id: dev-cli\nname: 程远\nrole: developer\nadapter: stub-dev\ncapability_tags: [backend]\n',
-      '.minkgo/employees/ide-wb.yaml': 'id: ide-wb\nname: 言析\nrole: developer\nadapter: mcp-workbuddy\ncapability_tags: [prompt, ui]\n',
-      '.minkgo/projects/demo.yaml': `id: demo\nname: 核心网关\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
+      '.xkeel/employees/dev-cli.yaml': 'id: dev-cli\nname: 程远\nrole: developer\nadapter: stub-dev\ncapability_tags: [backend]\n',
+      '.xkeel/employees/ide-wb.yaml': 'id: ide-wb\nname: 言析\nrole: developer\nadapter: mcp-workbuddy\ncapability_tags: [prompt, ui]\n',
+      '.xkeel/projects/demo.yaml': `id: demo\nname: 核心网关\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
     },
     'init collab test',
   );
@@ -71,7 +71,7 @@ before(async () => {
   base = `http://127.0.0.1:${d.port}`;
   const loginRes = await fetch(d.loginUrl, { redirect: 'manual' });
   bossCookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
-  assert.ok(bossCookie.startsWith('minkgo_sid='));
+  assert.ok(bossCookie.startsWith('xkeel_sid='));
 });
 
 after(async () => {
@@ -144,21 +144,21 @@ describe('多 Agent 协作：事前路径冲突检测与 IDE/MCP 认领交卷', 
     try {
       // 红线校验：用错误的 employee_id 认领会被拒绝
       const badClaim = await client.callTool({
-        name: 'minkgo_claim_task',
+        name: 'xkeel_claim_task',
         arguments: { task_id: task.id, employee_id: 'dev-cli' },
       });
       assert.equal(badClaim.isError, true);
 
       // 红线校验：不能认领分配给本机 CLI 员工的任务
       const cliClaim = await client.callTool({
-        name: 'minkgo_claim_task',
+        name: 'xkeel_claim_task',
         arguments: { task_id: cliTask.id },
       });
       assert.equal(cliClaim.isError, true);
 
       // 合法认领 mcp-workbuddy 任务 → QUEUED 转 RUNNING，返回专属隔离 Worktree 路径与写入边界
       const claimRes = await client.callTool({
-        name: 'minkgo_claim_task',
+        name: 'xkeel_claim_task',
         arguments: { task_id: task.id, employee_id: 'ide-wb' },
       });
       assert.equal(claimRes.isError ?? false, false);
@@ -177,7 +177,7 @@ describe('多 Agent 协作：事前路径冲突检测与 IDE/MCP 认领交卷', 
 
       // 3. 通过 MCP 交卷 → Daemon 自动补提交 + 采集客观 diff + 走完 VERIFYING 进入 REVIEWING
       const submitRes = await client.callTool({
-        name: 'minkgo_submit_task',
+        name: 'xkeel_submit_task',
         arguments: {
           task_id: task.id,
           employee_id: 'ide-wb',

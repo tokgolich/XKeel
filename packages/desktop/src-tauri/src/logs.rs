@@ -68,10 +68,10 @@ mod tests {
 
     #[test]
     fn writes_redacted_and_prunes_only_old_daemon_logs() {
-        let dir = std::env::temp_dir().join(format!("minkgo-logs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("xkeel-logs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let log = DaemonLog::open(&dir).unwrap();
-        log.line("out", "MINKGO_READY {\"loginUrl\":\"http://127.0.0.1:1/auth/login?nonce=SECRETSECRETSECRETSECRET\"}");
+        log.line("out", "XKEEL_READY {\"loginUrl\":\"http://127.0.0.1:1/auth/login?nonce=SECRETSECRETSECRETSECRET\"}");
         let text = std::fs::read_to_string(&log.path).unwrap();
         assert!(!text.contains("SECRETSECRET"));
         assert!(text.contains("nonce=***"));
