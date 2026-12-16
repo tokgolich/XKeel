@@ -1148,6 +1148,150 @@
       },
       "decision": "ALLOW",
       "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "ls src/git src/risk"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "eslint packages/core/src/git packages/core/src/risk"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "cp -r src/git /tmp/bak"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "which git node"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "HOME=/tmp npm test; git status"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git diff-tree --no-commit-id --name-only -r HEAD"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git ls-remote origin"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git hash-object README.md"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git sparse-checkout list"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git show-branch"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git cherry"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git var GIT_AUTHOR_IDENT"
+      },
+      "decision": "ALLOW",
+      "rule": "allow.bash"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git update-index --refresh"
+      },
+      "decision": "ASK_BOSS",
+      "rule": "ask.git_plumbing"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git maintenance run"
+      },
+      "decision": "ASK_BOSS",
+      "rule": "ask.git_plumbing"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "git --exec-path=/tmp/evil status"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_config_write"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "my_wrapper git push origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "my_wrapper /usr/bin/git push origin main"
+      },
+      "decision": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "call": {
+        "kind": "bash",
+        "command": "my_wrapper git status"
+      },
+      "decision": "ASK_BOSS",
+      "rule": "ask.embedded_git"
     }
   ]
 }

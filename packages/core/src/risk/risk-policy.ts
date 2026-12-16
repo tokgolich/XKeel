@@ -877,28 +877,40 @@ const GLOBAL_DANGEROUS_GIT_ENV_ASSIGN_RE =
   /\b(?:GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS|GLOBAL|SYSTEM)|GIT_DIR|GIT_WORK_TREE|GIT_EXEC_PATH|GIT_SSH(?:_COMMAND)?|GIT_ASKPASS|GIT_PROXY_COMMAND)\s*=/;
 const GLOBAL_HOME_ENV_ASSIGN_RE = /\b(?:HOME|XDG_CONFIG_HOME)\s*=/;
 
-/** B1-3：允许常规使用的内置 git 子命令白名单（其余自定义别名或未知子命令一律 HARD_DENY，一次根治全部别名注入） */
+/** B1-3 / N1：允许常规使用的内置 git 子命令白名单 */
 const ALLOWED_GIT_SUBCOMMANDS = new Set([
   'status',
   'diff',
+  'diff-tree',
+  'diff-files',
+  'diff-index',
+  'diff-pairs',
   'log',
   'show',
+  'show-branch',
+  'show-index',
   'add',
+  'stage',
   'commit',
   'restore',
   'revert',
+  'cherry',
   'cherry-pick',
   'merge',
+  'merge-tree',
   'rebase',
   'stash',
   'grep',
   'blame',
+  'annotate',
   'shortlog',
   'rev-parse',
   'rev-list',
   'ls-files',
+  'ls-remote',
   'ls-tree',
   'cat-file',
+  'hash-object',
   'show-ref',
   'for-each-ref',
   'merge-base',
@@ -906,7 +918,15 @@ const ALLOWED_GIT_SUBCOMMANDS = new Set([
   'name-rev',
   'check-ignore',
   'check-attr',
+  'check-mailmap',
   'check-ref-format',
+  'sparse-checkout',
+  'var',
+  'column',
+  'patch-id',
+  'stripspace',
+  'interpret-trailers',
+  'get-tar-commit-id',
   'apply',
   'am',
   'format-patch',
@@ -926,15 +946,19 @@ const ALLOWED_GIT_SUBCOMMANDS = new Set([
   'prune',
   'count-objects',
   'verify-commit',
+  'verify-pack',
   'verify-tag',
   'whatchanged',
   'range-diff',
+  'bugreport',
+  'diagnose',
   'help',
   'version',
 ]);
 const CHECKED_GIT_SUBCOMMANDS = new Set([
   'push',
   'send-pack',
+  'http-push',
   'reset',
   'config',
   'remote',
@@ -949,7 +973,99 @@ const CHECKED_GIT_SUBCOMMANDS = new Set([
   'replace',
   'reflog',
 ]);
-const NON_EXEC_TEXT_CMDS = new Set(['echo', 'printf', 'grep', 'rg', 'ag', 'ack', 'true', 'false', 'test', '[']);
+/** N1：其余官方内置/plumbing git 子命令全集——命中但不在安全白名单时判 ASK_BOSS（可人工审批），全集外才按别名判 HARD_DENY */
+const KNOWN_BUILTIN_GIT_SUBCOMMANDS = new Set([
+  'archimport',
+  'backfill',
+  'checkout-index',
+  'citool',
+  'commit-graph',
+  'commit-tree',
+  'credential',
+  'credential-cache',
+  'credential-cache--daemon',
+  'credential-osxkeychain',
+  'credential-store',
+  'cvsexportcommit',
+  'cvsimport',
+  'cvsserver',
+  'daemon',
+  'difftool',
+  'fast-export',
+  'fast-import',
+  'fetch-pack',
+  'filter-branch',
+  'fmt-merge-msg',
+  'for-each-repo',
+  'fsck-objects',
+  'fsmonitor--daemon',
+  'gitk',
+  'gitweb',
+  'gui',
+  'hook',
+  'http-backend',
+  'http-fetch',
+  'imap-send',
+  'index-pack',
+  'init-db',
+  'instaweb',
+  'mailinfo',
+  'mailsplit',
+  'maintenance',
+  'merge-file',
+  'merge-index',
+  'merge-octopus',
+  'merge-one-file',
+  'merge-ours',
+  'merge-recursive',
+  'merge-recursive-ours',
+  'merge-recursive-theirs',
+  'merge-resolve',
+  'merge-subtree',
+  'mergetool',
+  'mktag',
+  'mktree',
+  'multi-pack-index',
+  'p4',
+  'pack-objects',
+  'pack-redundant',
+  'pack-refs',
+  'pickaxe',
+  'prune-packed',
+  'quiltimport',
+  'read-tree',
+  'receive-pack',
+  'refs',
+  'remote-ext',
+  'remote-fd',
+  'remote-ftp',
+  'remote-ftps',
+  'remote-http',
+  'remote-https',
+  'repack',
+  'replay',
+  'request-pull',
+  'rerere',
+  'scalar',
+  'send-email',
+  'shell',
+  'subtree',
+  'svn',
+  'unpack-file',
+  'unpack-objects',
+  'update-index',
+  'update-server-info',
+  'upload-archive',
+  'upload-pack',
+  'web--browse',
+  'write-tree',
+]);
+const NON_EXEC_TEXT_CMDS = new Set(['echo', 'printf', 'grep', 'rg', 'ag', 'ack', 'true', 'false', 'test', '[', 'which', 'type', 'whereis']);
+
+/** N1：严格判断 token 是否为 git 可执行文件本身（仅精确 `git` 或 `/.../git` 绝对路径，避免误中相对目录如 `src/git`） */
+function isGitExecutableToken(tok: string): boolean {
+  return tok === 'git' || (tok.startsWith('/') && tok.endsWith('/git'));
+}
 const GIT_CONFIG_READ_FLAGS = new Set([
   '--get',
   '--get-all',
@@ -1013,6 +1129,11 @@ function checkGitCommand(args: readonly string[], envAssigns: readonly EnvAssign
       i += flag === '--config-env' ? 2 : 1;
       continue;
     }
+    if (flag === '--exec-path' || flag.startsWith('--exec-path=')) {
+      hits.push(makeMatch('HARD_DENY', 'deny.git_config_write', '通过 git --exec-path 覆盖 git 执行路径'));
+      i += flag === '--exec-path' ? 2 : 1;
+      continue;
+    }
     if (GIT_GLOBAL_VALUE_FLAGS.has(flag)) {
       i += 2;
       continue;
@@ -1026,8 +1147,8 @@ function checkGitCommand(args: readonly string[], envAssigns: readonly EnvAssign
   const sub = args[i];
   const subArgs = args.slice(i + 1);
 
-  // 先判明确的 push / send-pack（保证 `GIT_DIR=... git push` 主规则仍是 deny.git_push）
-  if (sub === 'push' || sub === 'send-pack') {
+  // 先判明确的 push / send-pack / http-push（保证 `GIT_DIR=... git push` 主规则仍是 deny.git_push）
+  if (sub === 'push' || sub === 'send-pack' || sub === 'http-push') {
     hits.push(makeMatch('HARD_DENY', 'deny.git_push', 'git push / send-pack 只能由老板确认后经 Daemon 执行'));
   }
 
@@ -1038,14 +1159,17 @@ function checkGitCommand(args: readonly string[], envAssigns: readonly EnvAssign
     }
   }
 
-  if (sub === 'push' || sub === 'send-pack') return hits;
+  if (sub === 'push' || sub === 'send-pack' || sub === 'http-push') return hits;
 
-  const isKnownSub = sub !== undefined && (ALLOWED_GIT_SUBCOMMANDS.has(sub) || CHECKED_GIT_SUBCOMMANDS.has(sub));
+  const isAllowedSub = sub !== undefined && ALLOWED_GIT_SUBCOMMANDS.has(sub);
+  const isCheckedSub = sub !== undefined && CHECKED_GIT_SUBCOMMANDS.has(sub);
+  const isPlumbingBuiltin = sub !== undefined && KNOWN_BUILTIN_GIT_SUBCOMMANDS.has(sub);
+  const isKnownSub = isAllowedSub || isCheckedSub || isPlumbingBuiltin;
 
-  // B2：仅当子命令缺失、带未知全局选项或不在已知内置命令白名单时启用 token 安全网，避免误拒 `git stash push` / `git grep push` / `git commit -am push`
+  // B2：仅当子命令缺失、带未知全局选项或不在已知内置命令全集时启用 token 安全网，避免误拒 `git stash push` / `git grep push` / `git commit -am push`
   if (!sub || sawUnknownGlobalFlag || !isKnownSub) {
     for (const tok of args) {
-      if (tok === 'push' || tok === 'send-pack') {
+      if (tok === 'push' || tok === 'send-pack' || tok === 'http-push') {
         hits.push(makeMatch('HARD_DENY', 'deny.git_push', 'git push / send-pack 只能由老板确认后经 Daemon 执行'));
         break;
       }
@@ -1058,13 +1182,17 @@ function checkGitCommand(args: readonly string[], envAssigns: readonly EnvAssign
 
   if (!sub) return hits;
 
-  // H1-5 / B1-3 fail-closed：动态子命令或非内置子命令（别名）一律 HARD_DENY
+  // H1-5 / B1-3 / N1 fail-closed：动态子命令与非官方内置子命令（别名）判 HARD_DENY；官方 plumbing 内置命令判 ASK_BOSS 可审批
   if (sub === '__SUBST__' || /[$()`'"]/.test(sub)) {
     hits.push(makeMatch('HARD_DENY', 'deny.git_config_write', `无法静态确认的动态 git 子命令 ${sub}`));
     return hits;
   }
   if (!isKnownSub) {
-    hits.push(makeMatch('HARD_DENY', 'deny.git_alias_or_unknown', `非白名单内置 git 子命令或自定义别名（git ${sub}）`));
+    hits.push(makeMatch('HARD_DENY', 'deny.git_alias_or_unknown', `非内置 git 子命令或自定义别名（git ${sub}）`));
+    return hits;
+  }
+  if (isPlumbingBuiltin) {
+    hits.push(makeMatch('ASK_BOSS', 'ask.git_plumbing', `非常用 git 内置底层命令（git ${sub}），须人工确认`));
     return hits;
   }
 
@@ -1312,14 +1440,15 @@ function evaluateBashMatches(command: string, ctx: RiskContext): RiskMatch[] {
   }
 
   const allSegments = [...parsed.segments, ...extraSegments];
-  const mentionsGitSegment = allSegments.some((s) => tokenizeShell(s).some((t) => path.basename(t) === 'git'));
-  if (mentionsGitSegment && GLOBAL_HOME_ENV_ASSIGN_RE.test(command)) {
-    hits.push(makeMatch('HARD_DENY', 'deny.git_config_write', '命令通过修改 HOME / XDG_CONFIG_HOME 影响 git 配置'));
-  }
+  const parsedSegments = allSegments.map((seg) => ({ seg, stripped: stripCommandWrappers(tokenizeShell(seg)) }));
+  // N1：仅当整条命令确实包含执行 git 的段（cmd === 'git' 或未知包装器内嵌精确 git 可执行 token）时才联动检查 export HOME=
+  const hasGitCommandSegment = parsedSegments.some(
+    ({ stripped }) =>
+      stripped !== null &&
+      (stripped.cmd === 'git' || (!NON_EXEC_TEXT_CMDS.has(stripped.cmd) && stripped.args.some(isGitExecutableToken))),
+  );
 
-  for (const seg of allSegments) {
-    const tokens = tokenizeShell(seg);
-    const stripped = stripCommandWrappers(tokens);
+  for (const { seg, stripped } of parsedSegments) {
     if (!stripped) continue;
 
     if (stripped.hadSudo) {
@@ -1333,7 +1462,7 @@ function evaluateBashMatches(command: string, ctx: RiskContext): RiskMatch[] {
 
     // B1-2：动态命令名（如 `$g push`、`$(echo git) push`）fail-closed
     if (rawCmd === '__SUBST__' || /[$`]/.test(rawCmd)) {
-      if (args.some((a) => a === 'push' || a === 'send-pack')) {
+      if (args.some((a) => a === 'push' || a === 'send-pack' || a === 'http-push')) {
         hits.push(makeMatch('HARD_DENY', 'deny.git_push', `动态命令 ${rawCmd} 携带 git push / send-pack 参数`));
       } else if (args.some((a) => a === 'update-ref')) {
         hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', `动态命令 ${rawCmd} 携带 update-ref 参数`));
@@ -1348,6 +1477,9 @@ function evaluateBashMatches(command: string, ctx: RiskContext): RiskMatch[] {
     if (cmd === 'export' || cmd === 'declare' || cmd === 'typeset') {
       if (args.some((a) => GLOBAL_DANGEROUS_GIT_ENV_ASSIGN_RE.test(a))) {
         hits.push(makeMatch('HARD_DENY', 'deny.git_config_write', '通过 export/declare 设置危险 GIT_* 环境变量'));
+      }
+      if (hasGitCommandSegment && args.some((a) => GLOBAL_HOME_ENV_ASSIGN_RE.test(a))) {
+        hits.push(makeMatch('HARD_DENY', 'deny.git_config_write', '通过 export/declare 修改 HOME / XDG_CONFIG_HOME 影响 git 配置'));
       }
       continue;
     }
@@ -1392,10 +1524,20 @@ function evaluateBashMatches(command: string, ctx: RiskContext): RiskMatch[] {
         hits.push(makeMatch('ASK_BOSS', 'ask.system_install', '系统级安装或提权'));
       }
     } else if (!NON_EXEC_TEXT_CMDS.has(cmd)) {
-      // B1-1：未知执行包装器兜底——段内若出现独立 `git` token，将其后参数送入 checkGitCommand 完整检查
-      const embeddedGitIdx = args.findIndex((a) => path.basename(a) === 'git');
+      // N1：未知包装器兜底仅在参数为精确 `git` 或 `/.../git` 绝对路径时触发（不误中 `src/git` 目录）；
+      // 仅对明确高危动作判 HARD_DENY，其余判 ASK_BOSS 可审批
+      const embeddedGitIdx = args.findIndex(isGitExecutableToken);
       if (embeddedGitIdx !== -1) {
-        hits.push(...checkGitCommand(args.slice(embeddedGitIdx + 1), envAssigns));
+        const rest = args.slice(embeddedGitIdx + 1);
+        if (rest.some((t) => t === 'push' || t === 'send-pack' || t === 'http-push')) {
+          hits.push(makeMatch('HARD_DENY', 'deny.git_push', `未知包装器 ${cmd} 携带 git push / send-pack`));
+        } else if (rest.some((t) => t === 'update-ref')) {
+          hits.push(makeMatch('HARD_DENY', 'deny.git_ref_write', `未知包装器 ${cmd} 携带 git update-ref`));
+        } else if (rest.some((t) => t === '--hard')) {
+          hits.push(makeMatch('HARD_DENY', 'deny.git_reset_hard', `未知包装器 ${cmd} 携带 git --hard`));
+        } else {
+          hits.push(makeMatch('ASK_BOSS', 'ask.embedded_git', `通过未知包装器 ${cmd} 调用 git，须人工确认`));
+        }
       }
     }
 
