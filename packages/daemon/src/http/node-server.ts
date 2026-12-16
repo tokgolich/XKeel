@@ -2,8 +2,11 @@
  * 最小 Node http ↔ Web Fetch 适配层（替代 @hono/node-server，避免引入低 Star 依赖）。
  * 支持流式响应体（SSE），客户端断开时中止请求的 AbortSignal。
  */
+import { chmodSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
+
+import { isCliSocketRouteAllowed, markCliSocketRequest } from './cli-socket.ts';
 
 export type FetchHandler = (req: Request) => Response | Promise<Response>;
 
@@ -54,13 +57,29 @@ async function writeResponse(res: ServerResponse, response: Response): Promise<v
   });
 }
 
-export function serve(handler: FetchHandler, options: { host: string; port: number }): Promise<Server> {
-  const server = createServer(async (req, res) => {
+function createFetchServer(handler: FetchHandler, opts?: { readonly cliSocket?: boolean }): Server {
+  return createServer(async (req, res) => {
     const controller = new AbortController();
     res.on('close', () => controller.abort());
     try {
+      if (opts?.cliSocket) {
+        const rawUrl = req.url ?? '/';
+        const check = isCliSocketRouteAllowed(req.method ?? 'GET', rawUrl);
+        if (!check.allowed) {
+          res.writeHead(403, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              error: 'cli_socket_forbidden',
+              message: `${check.reason ?? '该操作不允许通过本地 cli.sock 执行'}；高危审批、Plan Gate 批准、无沙箱授权与计划解冻仅可在 Web 控制台完成`,
+            }),
+          );
+          return;
+        }
+      }
       const body = await readBody(req);
-      const response = await handler(toRequest(req, body, controller.signal));
+      const request = toRequest(req, body, controller.signal);
+      if (opts?.cliSocket) markCliSocketRequest(request);
+      const response = await handler(request);
       await writeResponse(res, response);
     } catch (err) {
       const tooLarge = err instanceof Error && err.message === 'payload_too_large';
@@ -69,8 +88,28 @@ export function serve(handler: FetchHandler, options: { host: string; port: numb
       if (!tooLarge) console.error('[xkeel] HTTP 适配层异常：', err);
     }
   });
+}
+
+export function serve(handler: FetchHandler, options: { host: string; port: number }): Promise<Server> {
+  const server = createFetchServer(handler);
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(options.port, options.host, () => resolve(server));
+  });
+}
+
+/** 监听本地 Unix Domain Socket（权限严格 0600），仅接受本地 cli.sock 白名单请求 */
+export function serveUnix(handler: FetchHandler, options: { socketPath: string }): Promise<Server> {
+  const server = createFetchServer(handler, { cliSocket: true });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(options.socketPath, () => {
+      try {
+        chmodSync(options.socketPath, 0o600);
+        resolve(server);
+      } catch (err) {
+        server.close(() => reject(err));
+      }
+    });
   });
 }

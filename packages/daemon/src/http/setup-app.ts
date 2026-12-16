@@ -69,10 +69,12 @@ export function createSetupApp(deps: {
   webDir?: string | null;
 }): Hono<AppEnv> {
   const { app, need } = securedApp(deps.port, deps.sessions);
-  app.get('/api/setup', need('boss'), (c) =>
+  app.get('/api/setup', need('cli_or_boss'), (c) =>
     c.json({
       mode: 'setup',
       defaultDir: deps.defaultDir,
+      companyDir: deps.defaultDir,
+      port: deps.port,
       tools: deps.tools.map((t) => ({
         key: t.key,
         installed: t.probe.installed,

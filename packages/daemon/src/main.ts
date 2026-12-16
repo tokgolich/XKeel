@@ -5,6 +5,7 @@
  */
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { parseArgs } from 'node:util';
 
 import { detectAdapters } from './adapters/registry.ts';
 import { attachHostControl, hostLine, hostModeOf } from './host.ts';
@@ -12,7 +13,20 @@ import { ConfigError, DEFAULT_LIMITS, limitsFromEnv, resolveDataDir, startDaemon
 import { RawLog } from './runtime/raw-log.ts';
 import { XKEEL_VERSION } from './version.ts';
 
-const port = process.env.XKEEL_PORT ? Number(process.env.XKEEL_PORT) : 3737;
+const cliFlags = parseArgs({
+  args: process.argv.slice(2),
+  strict: false,
+  options: {
+    'data-dir': { type: 'string' },
+    'company-dir': { type: 'string' },
+    port: { type: 'string' },
+  },
+}).values;
+
+const dataDir = resolveDataDir(typeof cliFlags['data-dir'] === 'string' ? cliFlags['data-dir'] : undefined);
+const explicitCompanyDir = typeof cliFlags['company-dir'] === 'string' ? cliFlags['company-dir'] : undefined;
+const portRaw = typeof cliFlags.port === 'string' ? cliFlags.port : process.env.XKEEL_PORT;
+const port = portRaw !== undefined && portRaw !== '' ? Number(portRaw) : 3737;
 // 宿主模式（桌面壳拉起）：登录链接只经私有 stdout 交给壳，见 host.ts
 const hostMode = hostModeOf(process.env);
 if (hostMode === 'invalid') {
@@ -23,10 +37,10 @@ const webDir = webDirFromEnv();
 const only = process.env.XKEEL_ADAPTERS?.split(',').map((s) => s.trim()).filter(Boolean);
 console.log(`[xkeel] XKeel ${XKEEL_VERSION}：正在检测本机 Agent 工具…`);
 const sandboxOff = process.env.XKEEL_AGENT_SANDBOX === 'off';
-const rawLog = RawLog.fromEnv(resolveDataDir());
+const rawLog = RawLog.fromEnv(dataDir);
 const { adapters, tools, sandboxed } = await detectAdapters({
   approvalWaitMs: limitsFromEnv().approvalWaitMs ?? DEFAULT_LIMITS.approvalWaitMs,
-  osSandbox: sandboxOff ? null : { protectDirs: [resolveDataDir()] },
+  osSandbox: sandboxOff ? null : { protectDirs: [dataDir] },
   rawLog,
   ...(only?.length ? { only } : {}),
 });
@@ -46,7 +60,15 @@ console.log(
 );
 let daemon: RunningDaemon;
 try {
-  daemon = await startDaemon({ port, adapters, tools, rawLog, webDir });
+  daemon = await startDaemon({
+    dataDir,
+    ...(explicitCompanyDir ? { companyDir: explicitCompanyDir } : {}),
+    port,
+    adapters,
+    tools,
+    rawLog,
+    webDir,
+  });
 } catch (e) {
   if (hostMode && (e as NodeJS.ErrnoException).code === 'EADDRINUSE') {
     console.log(hostLine('FATAL', { code: 'port_in_use', port }));
@@ -73,6 +95,7 @@ if (!existsSync(path.join(webDir, 'index.html'))) {
   );
 }
 console.log(`[xkeel] Daemon 已启动：http://127.0.0.1:${daemon.port}（仅本机）`);
+if (daemon.cliSocketPath) console.log(`[xkeel] 本地 CLI Socket：${daemon.cliSocketPath}（0600，仅只读查询与普通派活）`);
 console.log(`[xkeel] 只读密钥文件：${daemon.readKeyFile}`);
 if (!hostMode) console.log(`[xkeel] 老板登录链接（一次性，10 分钟内有效，请勿分享）：\n  ${daemon.loginUrl}`);
 

@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
+import type { Server } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -8,6 +9,7 @@ import type { AgentRuntimeAdapter } from '@xkeel/core';
 import { Sessions } from './auth/sessions.ts';
 import type { DetectedTool } from './adapters/registry.ts';
 import { BotChatDesk } from './company/bot-chat.ts';
+import { discoverCompanyDir, persistCompanyPointer } from './cli/company-discovery.ts';
 import { AutomationScheduler } from './runtime/automations.ts';
 import { ProposalDesk } from './company/proposals.ts';
 import { ConfigStore } from './config/company-config.ts';
@@ -16,19 +18,24 @@ import { Store } from './db/store.ts';
 import { Workflow } from './domain/workflow.ts';
 import { EventBus } from './events/bus.ts';
 import { createApp } from './http/app.ts';
+import { cleanupCliSocketFile, createCliSocketFetchHandler, prepareCliSocketPath, resolveCliSocketPath } from './http/cli-socket.ts';
 import { createSetupApp } from './http/setup-app.ts';
-import { serve } from './http/node-server.ts';
+import { serve, serveUnix } from './http/node-server.ts';
 import { Orchestrator, type OrchestratorLimits } from './runtime/orchestrator.ts';
 import type { RawLog } from './runtime/raw-log.ts';
 
 export { ConfigStore, ConfigError, loadCompanyConfig } from './config/company-config.ts';
 export { Orchestrator, DEFAULT_LIMITS, CommandRejectedError, CommandInvalidError } from './runtime/orchestrator.ts';
 export { createApp } from './http/app.ts';
+export { resolveCliSocketPath, createCliSocketFetchHandler, isCliSocketRouteAllowed } from './http/cli-socket.ts';
 export { Sessions, SESSION_COOKIE } from './auth/sessions.ts';
 export { Store } from './db/store.ts';
 export { EventBus } from './events/bus.ts';
 export { Workflow } from './domain/workflow.ts';
-export { serve } from './http/node-server.ts';
+export { serve, serveUnix } from './http/node-server.ts';
+export { runCli } from './cli/commands.ts';
+export { SupervisorController, buildSecureNodeArgs, spawnBackgroundSupervisor } from './cli/supervisor.ts';
+export { discoverCompanyDir, ensureCompanyInitialized, assertNoCompanyConflict, CompanyDiscoveryError } from './cli/company-discovery.ts';
 export type { ApprovalRow, BossOverride, BotThreadRow, ChatImageAttachment, ChatMessage, ChatMessageMeta, ChatStepSummary, PlanRow, ProposalRow, TaskRow, UsageGroup, UsageGroupBy, UsageTotals } from './db/store.ts';
 export type { StoredEvent } from './events/bus.ts';
 export type { KnowledgeHit } from './company/knowledge.ts';
@@ -53,6 +60,8 @@ export interface DaemonOptions {
   readonly watchConfig?: boolean;
   /** 原始事件日志（适配器写入；这里负责过期清理，并在轮次开始事件里给出文件路径） */
   readonly rawLog?: RawLog | null;
+  /** 本地 CLI Unix Socket（默认 true 按 resolveCliSocketPath(dataDir) 自动监听；传 false 关闭） */
+  readonly cliSocket?: boolean | string;
 }
 
 /** 运行态目录：参数 > XKEEL_DATA_DIR > ~/.xkeel */
@@ -60,7 +69,6 @@ export function resolveDataDir(dataDir?: string): string {
   return path.resolve(dataDir ?? process.env.XKEEL_DATA_DIR ?? path.join(homedir(), '.xkeel'));
 }
 
-const COMPANY_POINTER = 'company-dir';
 /** packages/web/dist（与本文件的相对位置固定） */
 export const DEFAULT_WEB_DIR = fileURLToPath(new URL('../../web/dist', import.meta.url));
 
@@ -70,15 +78,14 @@ export function webDirFromEnv(env: NodeJS.ProcessEnv = process.env): string {
   return v ? path.resolve(v) : DEFAULT_WEB_DIR;
 }
 
-/** 公司目录：参数 > XKEEL_COMPANY_DIR > 运行态目录里记录的上次向导目录 > ~/XKeel/company */
-export function resolveCompanyDir(dataDir: string, companyDir?: string): string {
-  if (companyDir ?? process.env.XKEEL_COMPANY_DIR) return path.resolve((companyDir ?? process.env.XKEEL_COMPANY_DIR) as string);
-  const pointer = path.join(dataDir, COMPANY_POINTER);
-  if (existsSync(pointer)) {
-    const p = readFileSync(pointer, 'utf8').trim();
-    if (path.isAbsolute(p)) return p;
-  }
-  return path.join(homedir(), 'XKeel', 'company');
+/** 公司目录：参数 > XKEEL_COMPANY_DIR > <dataDir>/last-company-dir（失效自动作废回落） > ~/XKeel/company */
+export function resolveCompanyDir(dataDir: string, companyDir?: string, opts?: { readonly homeDir?: string; readonly env?: NodeJS.ProcessEnv }): string {
+  return discoverCompanyDir({
+    dataDir,
+    ...(companyDir !== undefined ? { explicitCompanyDir: companyDir } : {}),
+    ...(opts?.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
+    ...(opts?.env !== undefined ? { env: opts.env } : {}),
+  }).companyDir;
 }
 
 const inside = (child: string, parent: string): boolean => {
@@ -120,6 +127,8 @@ export interface RunningDaemon {
   /** 再签发一个一次性登录链接（宿主模式下由桌面壳经私有 stdin 索取；规则同 loginUrl） */
   newLoginUrl(): string;
   readonly readKeyFile: string;
+  /** 本地 0600 CLI Unix Socket 路径（关闭时为 null） */
+  readonly cliSocketPath: string | null;
   /** setup：向导模式（还没有公司）；running：正常模式 */
   readonly mode: 'setup' | 'running';
   readonly companyDir: string;
@@ -173,7 +182,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
 
   /** 加载公司配置并启动编排器（启动时或向导完成后各调用一次） */
   const boot = (): Booted => {
-    const config = new ConfigStore(companyDir);
+    const config = new ConfigStore(companyDir, { dataDir });
     config.onChange((e) =>
       store.appendEvent(
         e.ok
@@ -201,7 +210,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
 
   const buildApp = (): { fetch: (req: Request) => Response | Promise<Response> } =>
     running
-      ? createApp({ store, bus, sessions, workflow, orchestrator: running.orchestrator, config: running.config, chief: running.chief, automations: running.automations, port, webDir })
+      ? createApp({ store, bus, sessions, workflow, orchestrator: running.orchestrator, config: running.config, chief: running.chief, automations: running.automations, port, dataDir, webDir })
       : createSetupApp({
           port,
           webDir,
@@ -212,7 +221,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
             const dir = path.resolve(input.dir);
             assertSeparateDirs(dataDir, dir);
             await createCompany({ dir, name: input.name, mission: input.mission, chief: { name: input.chief.name, adapter: input.chief.adapter, ...(input.chief.model ? { model: input.chief.model } : {}) } });
-            writeFileSync(path.join(dataDir, COMPANY_POINTER), dir, { mode: 0o600 });
+            persistCompanyPointer(dataDir, dir);
             companyDir = dir;
             const booted = boot();
             app = buildApp();
@@ -233,12 +242,54 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
 
   // 端口为 0 时先占位拿到实际端口，再构建依赖端口的 Host / Origin 白名单
   let app = buildApp();
-  const server = await serve((req) => app.fetch(req), { host: '127.0.0.1', port });
+  let server: Server;
+  try {
+    server = await serve((req) => app.fetch(req), { host: '127.0.0.1', port });
+  } catch (e) {
+    clearInterval(rawLogTimer);
+    (running as Booted | null)?.config.close();
+    store.close();
+    throw e;
+  }
   const addr = server.address();
   if (addr && typeof addr === 'object' && addr.port !== port) {
     port = addr.port;
     app = buildApp();
   }
+
+  let cliServer: Server | null = null;
+  let cliSocketPath: string | null = null;
+  if (options.cliSocket !== false) {
+    const resolvedSocket =
+      typeof options.cliSocket === 'string'
+        ? { socketPath: path.resolve(options.cliSocket), fallbackDir: null, isFallback: false }
+        : resolveCliSocketPath(dataDir);
+    const allowSkipOnBusy = options.cliSocket === undefined && options.port === 0;
+    try {
+      await prepareCliSocketPath(resolvedSocket);
+      cliServer = await serveUnix(
+        createCliSocketFetchHandler((req) => app.fetch(req)),
+        { socketPath: resolvedSocket.socketPath },
+      );
+      cliSocketPath = resolvedSocket.socketPath;
+    } catch (e) {
+      if (allowSkipOnBusy && (e as NodeJS.ErrnoException).code === 'EADDRINUSE') {
+        // 同 dataDir 下并行启动临时随机端口测试实例时，保留首个活跃实例的 cli.sock 不覆盖
+        cliServer = null;
+        cliSocketPath = null;
+      } else {
+        clearInterval(rawLogTimer);
+        (running as Booted | null)?.config.close();
+        await new Promise<void>((resolve) => {
+          server.closeAllConnections();
+          server.close(() => resolve());
+        });
+        store.close();
+        throw e;
+      }
+    }
+  }
+
   // 重启对账在端口确定之后（派发的轮次需要正确的 MCP 地址）
   await (running as Booted | null)?.orchestrator.recover();
   // 定时自动化在重启对账之后开始检查（Daemon 停机期间错过的触发点按补跑规则处理）
@@ -246,7 +297,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
 
   const newLoginUrl = (): string => `http://127.0.0.1:${port}/auth/login?nonce=${sessions.issueLoginNonce()}`;
   const loginUrl = newLoginUrl();
-  store.appendEvent({ entityType: 'system', entityId: 'daemon', type: 'daemon.started', payload: { port, mode: running ? 'running' : 'setup' } });
+  store.appendEvent({ entityType: 'system', entityId: 'daemon', type: 'daemon.started', payload: { port, mode: running ? 'running' : 'setup', ...(cliSocketPath ? { cliSocketPath } : {}) } });
 
   const need = (): Booted => {
     if (!running) throw new Error('Daemon 处于向导模式：还没有公司');
@@ -257,6 +308,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     loginUrl,
     newLoginUrl,
     readKeyFile,
+    cliSocketPath,
     get mode() {
       return running ? 'running' : 'setup';
     },
@@ -283,6 +335,17 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       await r?.automations.close();
       await r?.chief.close();
       await r?.orchestrator.close();
+      if (cliServer) {
+        const unixServer = cliServer;
+        cliServer = null;
+        await new Promise<void>((resolve) => {
+          unixServer.closeAllConnections();
+          unixServer.close(() => resolve());
+        });
+      }
+      if (cliSocketPath) {
+        cleanupCliSocketFile(cliSocketPath);
+      }
       await new Promise<void>((resolve, reject) => {
         server.closeAllConnections();
         server.close((err) => {
