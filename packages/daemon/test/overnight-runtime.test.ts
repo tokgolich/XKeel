@@ -34,14 +34,17 @@ import {
   DEFAULT_RATE_LIMIT_BACKOFF_MS,
   DEFAULT_RATE_LIMIT_JITTER_MAX_MS,
   DEFAULT_RATE_LIMIT_JITTER_MIN_MS,
+  defaultProcessControl,
   isBillingFatalTurnError,
   MAX_RETRY_AFTER_MS,
   MIN_RETRY_AFTER_MS,
   Orchestrator,
   parsePsLstartCommand,
+  parsePsLstartMs,
   type OrchestratorDeps,
   type OrchestratorLimits,
   type ProcessControl,
+  type ProcessGroupMember,
   type ProcessIdentity,
 } from '../src/runtime/orchestrator.ts';
 import { parsePmsetBattOutput, runReadinessCheck, type ReadinessPowerStatus } from '../src/runtime/readiness.ts';
@@ -730,6 +733,25 @@ describe('AC-7 & AC-10 崩溃恢复、进程身份校验、只重验、全终态
       parsePsLstartCommand('Wed Dec 16 21:00:05 2026 /usr/local/bin/claude --print'),
       { startedAt: 'Wed Dec 16 21:00:05 2026', command: '/usr/local/bin/claude --print' },
     );
+    assert.equal(parsePsLstartCommand('三 12/16 21:00:05 2026 /usr/local/bin/claude'), null, '非 C locale 格式必须返回 null');
+    assert.ok(parsePsLstartMs('Wed Dec 16 21:00:05 2026') !== null);
+
+    // M1 回归：即便宿主环境透传 zh_CN.UTF-8，defaultProcessControl.inspect 也强制 LC_ALL=C/LANG=C 正确解析当前进程
+    const prevLang = process.env.LANG;
+    const prevLcAll = process.env.LC_ALL;
+    process.env.LANG = 'zh_CN.UTF-8';
+    process.env.LC_ALL = 'zh_CN.UTF-8';
+    try {
+      const selfIdent = await defaultProcessControl.inspect(process.pid);
+      assert.ok(selfIdent !== null, '中文 LANG/LC_ALL 下 defaultProcessControl.inspect 仍必须成功解析 C locale lstart');
+      assert.ok(parsePsLstartMs(selfIdent.startedAt) !== null, '解析出的 startedAt 必须是合法 C locale 时间戳');
+      assert.ok(selfIdent.command.length > 0);
+    } finally {
+      if (prevLang === undefined) delete process.env.LANG;
+      else process.env.LANG = prevLang;
+      if (prevLcAll === undefined) delete process.env.LC_ALL;
+      else process.env.LC_ALL = prevLcAll;
+    }
 
     const h1 = createHarness();
     // 准备两条带 active_pgid 的崩溃残留任务：A 身份匹配、B 模拟 PID 被无关进程复用
@@ -789,6 +811,54 @@ describe('AC-7 & AC-10 崩溃恢复、进程身份校验、只重验、全终态
     assert.ok(cleaned, '身份匹配的孤儿进程应写入 task.orphan_process_cleaned');
     assert.equal((cleaned.payload as { escalatedSigkill?: boolean }).escalatedSigkill, true);
     assert.ok(h2.store.listEntityEvents('task', tReused.id).some((e) => e.type === 'task.orphan_process_skipped'));
+
+    // leader 已退出但组内残留孙进程兜底：时间晚于 leader 的成员应清理，早于 leader（PGID 复用）应跳过防误杀
+    const h3 = createHarness();
+    const pGrp = h3.workflow.createPlan({ projectId: 'demo', title: '组员兜底测试', goal: 'g', inputTrust: 'trusted_local' });
+    const pGrpRow = h3.store.getPlan(pGrp.id)!;
+    h3.store.updatePlanState(pGrp.id, pGrpRow.version, 'EXECUTING', { ...pGrpRow.ctx, reviewer: 'boss' });
+    const tChildAlive = h3.workflow.addTask(pGrp.id, { title: '残留子进程', brief: 'x', employeeId: 'dev', dependsOn: [] });
+    const tPgidReused = h3.workflow.addTask(pGrp.id, { title: 'PGID 复用', brief: 'x', employeeId: 'dev', dependsOn: [] });
+    h3.store.updateTaskState(tChildAlive.id, h3.store.getTask(tChildAlive.id)!.version, 'RUNNING', tChildAlive.ctx);
+    h3.store.updateTaskState(tPgidReused.id, h3.store.getTask(tPgidReused.id)!.version, 'RUNNING', tPgidReused.ctx);
+    h3.store.setTaskActiveProcess(tChildAlive.id, { pgid: 55_001, startedAt: 'Wed Dec 16 21:00:05 2026', cmdSig: 'claude' });
+    h3.store.setTaskActiveProcess(tPgidReused.id, { pgid: 55_002, startedAt: 'Wed Dec 16 21:00:05 2026', cmdSig: 'claude' });
+    await h3.closeNow();
+
+    const grpKills: Array<{ pgid: number; signal: string }> = [];
+    const groupMembers = new Map<number, ProcessGroupMember[]>([
+      [55_001, [{ pid: 55_099, identity: { startedAt: 'Wed Dec 16 21:00:12 2026', command: 'node worker.js' } }]],
+      [55_002, [{ pid: 55_088, identity: { startedAt: 'Wed Dec 16 20:55:00 2026', command: 'unrelated daemon' } }]],
+    ]);
+    const h4 = createHarness({
+      root: h3.root,
+      repo: h3.repo,
+      processControl: {
+        async inspect() {
+          return null; // 模拟两个进程组的 leader 均已退出
+        },
+        async listGroupMembers(pgid: number) {
+          return groupMembers.get(pgid) ?? [];
+        },
+        killGroup(pgid: number, signal: NodeJS.Signals) {
+          grpKills.push({ pgid, signal });
+          if (signal === 'SIGKILL') groupMembers.delete(pgid);
+        },
+        graceMs: 1,
+        sleep: async () => undefined,
+      },
+    });
+    await h4.orchestrator.recover();
+    assert.deepEqual(
+      grpKills,
+      [
+        { pgid: 55_001, signal: 'SIGTERM' },
+        { pgid: 55_001, signal: 'SIGKILL' },
+      ],
+      'leader 退出后对晚于 leader 启动的残留孙进程组应清理，对早于 leader 的 PGID 复用组绝不误杀',
+    );
+    assert.ok(h4.store.listEntityEvents('task', tChildAlive.id).some((e) => e.type === 'task.orphan_process_cleaned'));
+    assert.ok(h4.store.listEntityEvents('task', tPgidReused.id).some((e) => e.type === 'task.orphan_process_skipped'));
   });
 
   it('过夜 VERIFYING 崩溃：recover() 直接经 VERIFYING + AUTO_RESUME 只重跑 verify_cmd，不重跑员工、不消耗 reworkCount', async () => {
@@ -967,8 +1037,8 @@ describe('AC-7 & AC-10 崩溃恢复、进程身份校验、只重验、全终态
               run: async (spec) => {
                 assert.equal(spec.sessionId, undefined, '冷启动必须清空 sessionId');
                 assert.match(spec.prompt, /会话冷启动降级|前序会话已失效|冷启动/);
-                assert.match(spec.prompt, /wip\.txt/);
-                assert.match(spec.prompt, /partial\.ts/);
+                assert.match(spec.prompt, /<untrusted_employee_output>[\s\S]*wip\.txt[\s\S]*<\/untrusted_employee_output>/);
+                assert.match(spec.prompt, /<untrusted_employee_output>[\s\S]*partial\.ts[\s\S]*<\/untrusted_employee_output>/);
               },
             },
             writeCommitStep({ 'final.ts': 'export const ok = true;\n' }),

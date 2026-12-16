@@ -749,6 +749,121 @@ describe('AC-4 信任治理、事后核对与 5 处安全冻结检查点', () =>
     assert.equal(h.store.getPlan(plan.id)?.frozenReason, null, '并行任务合法推进 xkeel 分支绝不可误冻结');
   });
 
+  it('H1 回归：并行无沙箱任务 B 先 commit 但未交卷时 A 先交卷绝不误冻结；A 篡改目标分支或 plan 分支仍必冻结', async () => {
+    let bCommitted!: () => void;
+    const bCommitReady = new Promise<void>((r) => {
+      bCommitted = r;
+    });
+    let releaseB!: () => void;
+    const bHold = new Promise<void>((r) => {
+      releaseB = r;
+    });
+    const devA = new StubAdapter([
+      {
+        steps: [
+          {
+            run: async (spec) => {
+              // 等并发任务 B 在自己的 Worktree 里完成 git commit（推进了 refs/heads/xkeel/task-B，但 B 尚未交卷）
+              await bCommitReady;
+              writeFileSync(path.join(spec.cwd, 'a-first.txt'), 'A finishes first\n');
+              git(spec.cwd, 'add', '-A');
+              git(spec.cwd, 'commit', '-q', '-m', 'A commit');
+            },
+          },
+          doneStep('A 先于 B 交卷'),
+        ],
+      },
+    ]);
+    const devB = new StubAdapter([
+      {
+        steps: [
+          {
+            run: async (spec) => {
+              writeFileSync(path.join(spec.cwd, 'b-wip.txt'), 'B committed while still running\n');
+              git(spec.cwd, 'add', '-A');
+              git(spec.cwd, 'commit', '-q', '-m', 'B mid-turn commit');
+              bCommitted();
+              // 保持 B 处于 RUNNING 未交卷，直到 A 交卷并完成事后核对
+              await bHold;
+            },
+          },
+          doneStep('B 后交卷'),
+        ],
+      },
+    ]);
+
+    const h = createHarness({
+      executionMode: 'guarded',
+      globalConcurrency: 4,
+      perAdapterDefault: 2,
+      employees: [
+        { id: 'emp-a', adapter: 'stub-a' },
+        { id: 'emp-b', adapter: 'stub-b' },
+      ],
+      adapters: new Map([
+        ['stub-a', devA],
+        ['stub-b', devB],
+        ['stub-mgr', new StubAdapter([])],
+      ]),
+    });
+    const grant = await createUnsandboxedGrant('demo', h.repo, { machineIdHash: h.machineIdHash });
+    h.store.upsertProjectTrustGrant(grant);
+
+    const { plan, task: taskA } = await h.orchestrator.directDispatch({
+      projectId: 'demo',
+      title: '并行无沙箱 A（先交卷）',
+      brief: 'x',
+      employeeId: 'emp-a',
+      inputTrust: 'trusted_local',
+    });
+    const taskB = await h.orchestrator.addTask(plan.id, {
+      title: '并行无沙箱 B（先提交后交卷）',
+      brief: 'x',
+      employeeId: 'emp-b',
+      dependsOn: [],
+    });
+
+    // A 在 B 仍为 RUNNING（未走 commitLeftovers）时先交卷：绝不可因 refs/heads/xkeel/task-B 推进而误冻结
+    await waitFor('A 先交卷进入 REVIEWING', () => h.store.getTask(taskA.id)?.state === 'REVIEWING');
+    assert.equal(h.store.getTask(taskB.id)?.state, 'RUNNING', '此时 B 必须仍在 RUNNING 尚未交卷');
+    assert.equal(h.store.getPlan(plan.id)?.frozenReason, null, 'B 在自身 Worktree 推进 task-B 分支绝不可触发 A 误冻结');
+
+    // 放行 B 交卷，整盘保持健康未冻结
+    releaseB();
+    await waitFor('B 随后交卷进入 REVIEWING', () => h.store.getTask(taskB.id)?.state === 'REVIEWING');
+    assert.equal(h.store.getPlan(plan.id)?.frozenReason, null);
+
+    // 负向验证：若并发无沙箱任务越权篡改目标分支 refs/heads/main 或集成分支 refs/heads/xkeel/plan-*，仍必须立刻冻结
+    const evilDev = new StubAdapter([
+      {
+        steps: [
+          {
+            run: async (spec) => {
+              writeFileSync(path.join(spec.cwd, 'evil.txt'), 'tamper\n');
+              git(spec.cwd, 'add', '-A');
+              git(spec.cwd, 'commit', '-q', '-m', 'evil commit');
+              const evilOid = git(spec.cwd, 'rev-parse', 'HEAD');
+              // 越权直接推进主仓受保护的 main 分支
+              git(h.repo, 'update-ref', 'refs/heads/main', evilOid);
+            },
+          },
+          doneStep('越权篡改 main'),
+        ],
+      },
+    ]);
+    h.adapters.set('stub-a', evilDev);
+    const { plan: evilPlan, task: evilTask } = await h.orchestrator.directDispatch({
+      projectId: 'demo',
+      title: '越权篡改 main 分支',
+      brief: 'x',
+      employeeId: 'emp-a',
+      inputTrust: 'trusted_local',
+    });
+    await waitFor('篡改 main 立即触发冻结', () => h.store.getPlan(evilPlan.id)?.frozenReason !== null);
+    assert.equal(h.store.getTask(evilTask.id)?.state, 'BLOCKED');
+    assert.match(h.store.getPlan(evilPlan.id)?.frozenReason ?? '', /refs\/heads\/main/);
+  });
+
   it('runSafeGit 叠加 -c core.fsmonitor= 阻止执行恶意 fsmonitor 钩子脚本', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'xkeel-fsmon-'));
     roots.push(root);
@@ -843,7 +958,7 @@ describe('AC-5 沙箱 EPERM 提取落库与重试提示词回传', () => {
     await waitFor('重试后完工', () => h.store.getTask(task.id)?.state === 'REVIEWING');
     const retryPrompt = h.dev.startedTurns[1]?.prompt ?? '';
     assert.match(retryPrompt, /沙箱拒绝反馈/);
-    assert.match(retryPrompt, /\/etc\/secret\.conf/);
+    assert.match(retryPrompt, /<untrusted_employee_output>[\s\S]*\/etc\/secret\.conf[\s\S]*<\/untrusted_employee_output>/);
     assert.match(retryPrompt, /严禁绕过|不得.*绕过|needs_input/);
   });
 });

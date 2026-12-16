@@ -55,7 +55,7 @@ import { loadKnowledge, searchKnowledge, type KnowledgeHit } from '../company/kn
 import { profileBlock } from '../company/profile.ts';
 import { AnswerInvalidError, formatAnswers, questionOfBossAsk, questionsOfResult, type Answers } from '../company/questions.ts';
 import { permissionsOf, type ConfigStore, type EmployeeConfig, type Permission, type ProjectConfig } from '../config/company-config.ts';
-import type { PlanRow, Store, TaskRow } from '../db/store.ts';
+import type { DaemonGitWrite, PlanRow, Store, TaskRow } from '../db/store.ts';
 import { NotFoundError, type Workflow } from '../domain/workflow.ts';
 import {
   fileHunks,
@@ -153,33 +153,74 @@ export interface ProcessIdentity {
   readonly command: string;
 }
 
+export interface ProcessGroupMember {
+  readonly pid: number;
+  readonly identity: ProcessIdentity;
+}
+
 export interface ProcessControl {
   inspect(pid: number): Promise<ProcessIdentity | null>;
+  /** 当 leader 已退出时，查询同一 PGID 下是否仍有残留成员进程（防孤儿孙进程遗漏） */
+  listGroupMembers?(pgid: number): Promise<readonly ProcessGroupMember[]>;
   killGroup(pgid: number, signal: NodeJS.Signals): void;
   readonly graceMs?: number;
   sleep?(ms: number): Promise<void>;
 }
 
-/** 解析 `ps -o lstart=,command= -p <pid>` 输出（首 5 段为 lstart，余下为完整 command） */
+const C_LOCALE_ENV = (): NodeJS.ProcessEnv => ({ ...process.env, LC_ALL: 'C', LANG: 'C' });
+
+/** 解析 C locale 下的 `ps -o lstart=,command= -p <pid>` 输出（首 5 段为英文 lstart，余下为完整 command） */
 export function parsePsLstartCommand(stdout: string): ProcessIdentity | null {
   const line = stdout
     .split(/\r?\n/)
     .map((l) => l.trim())
     .find((l) => l.length > 0);
   if (!line) return null;
-  const m = /^(\S+\s+\S+\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.+)$/.exec(line);
+  const m = /^([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.+)$/.exec(line);
   if (!m) return null;
   return { startedAt: m[1]!.replace(/\s+/g, ' ').trim(), command: m[2]!.trim() };
 }
 
-const defaultProcessControl: ProcessControl = {
+/** 解析 C locale `lstart` 字符串为毫秒时间戳（无法解析返回 null） */
+export function parsePsLstartMs(startedAt: string | null): number | null {
+  if (!startedAt) return null;
+  const ms = Date.parse(startedAt);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+export const defaultProcessControl: ProcessControl = {
   async inspect(pid: number): Promise<ProcessIdentity | null> {
     try {
-      const { stdout } = await execFileAsync('ps', ['-o', 'lstart=,command=', '-p', String(pid)], { timeout: 5_000 });
+      // 固定 C locale，避免桌面壳透传 zh_CN.UTF-8 等区域设置导致 lstart 格式变化而解析失败（M1）
+      const { stdout } = await execFileAsync('ps', ['-o', 'lstart=,command=', '-p', String(pid)], {
+        timeout: 5_000,
+        env: C_LOCALE_ENV(),
+      });
       return parsePsLstartCommand(stdout);
     } catch {
       return null;
     }
+  },
+  async listGroupMembers(pgid: number): Promise<readonly ProcessGroupMember[]> {
+    let pids: number[] = [];
+    try {
+      const { stdout } = await execFileAsync('pgrep', ['-g', String(pgid)], {
+        timeout: 5_000,
+        env: C_LOCALE_ENV(),
+      });
+      pids = stdout
+        .split(/\s+/)
+        .map((s) => Number.parseInt(s, 10))
+        .filter((n) => Number.isInteger(n) && n > 0);
+    } catch {
+      return [];
+    }
+    const members: ProcessGroupMember[] = [];
+    for (const pid of pids) {
+      const identity = await this.inspect(pid);
+      if (identity) members.push({ pid, identity });
+    }
+    return members;
   },
   killGroup(pgid: number, signal: NodeJS.Signals): void {
     try {
@@ -490,6 +531,8 @@ export class Orchestrator {
   private readonly allTerminalFired = new Set<string>();
   /** 每个任务的澄清问题版本：每次进入 NEEDS_INPUT 加一，用来区分“主管看过的旧问题”和轮次中途冒出的新问题 */
   private readonly questionVersion = new Map<string, number>();
+  /** 每个任务最近一次轮次/外部认领活动时间戳（ms，用于并行无沙箱事后核对精准识别重叠活跃任务分支） */
+  private readonly lastTaskActivityMs = new Map<string, number>();
   private pumping = false;
   private repump = false;
 
@@ -1867,6 +1910,7 @@ export class Orchestrator {
       const pendingNote = task.pendingNote;
       const r = this.workflow.transitionTask(task.id, { type: 'SLOT_ACQUIRED' });
       this.store.patchTask(task.id, { employeeSnapshot: emp, pendingNote: null });
+      this.lastTaskActivityMs.set(task.id, this.now());
       this.store.appendEvent({
         entityType: 'task',
         entityId: task.id,
@@ -1930,6 +1974,7 @@ export class Orchestrator {
         ...(input.evidence ? { evidence: [...input.evidence] } : {}),
       };
       this.store.patchTask(task.id, { result, escalatedAt: null });
+      this.lastTaskActivityMs.set(task.id, this.now());
       this.store.appendEvent({
         entityType: 'task',
         entityId: task.id,
@@ -2322,6 +2367,54 @@ export class Orchestrator {
   }
 
   /**
+   * 采集同项目内与本轮运行窗口重叠的并发活跃任务分支（H1 修复）：
+   * 并行任务 B 在自己 Worktree 内自行 `git commit` 会直接推进共享的 `refs/heads/xkeel/task-B`，
+   * 若任务 A 先于 B 交卷，此时 B 尚未走 `commitLeftovers` 登记持久化 `daemon_git_writes`。
+   * 仅在内存中为满足重叠条件的并发活跃任务 `refs/heads/xkeel/task-<id>` 生成本次核对豁免条目；
+   * 绝不豁免目标分支、`refs/heads/xkeel/plan-*`、未启动任务（PENDING/QUEUED）或已完结历史任务（COMPLETED/CANCELLED）。
+   */
+  private async collectConcurrentTaskBranchWrites(
+    projectId: string,
+    repoRoot: string,
+    selfTaskId: string,
+    before: PreRunGitSnapshot,
+  ): Promise<DaemonGitWrite[]> {
+    const beforeMs = Date.parse(before.capturedAt);
+    const targetRef = before.targetBranch.startsWith('refs/') ? before.targetBranch : `refs/heads/${before.targetBranch}`;
+    const recordedAt = new Date(Math.max(this.now(), Number.isFinite(beforeMs) ? beforeMs : 0)).toISOString();
+    const activeStates = new Set<TaskState>(['RUNNING', 'APPROVAL_PENDING', 'VERIFYING']);
+    const overlapExitStates = new Set<TaskState>(['REVIEWING', 'RATE_LIMITED', 'FAILED', 'INTERRUPTED', 'TIMED_OUT', 'NEEDS_INPUT', 'BLOCKED']);
+    const writes: DaemonGitWrite[] = [];
+
+    for (const p of this.store.listPlans()) {
+      if (p.projectId !== projectId) continue;
+      for (const other of this.store.listTasks(p.id)) {
+        if (other.id === selfTaskId || !other.worktreePath) continue;
+        const isActiveNow = this.employeeTurns.has(other.id) || activeStates.has(other.state);
+        const lastAct = this.lastTaskActivityMs.get(other.id);
+        const updatedMs = Date.parse(other.updatedAt);
+        const overlappedExit =
+          overlapExitStates.has(other.state) &&
+          Number.isFinite(beforeMs) &&
+          ((lastAct !== undefined && lastAct >= beforeMs) || (Number.isFinite(updatedMs) && updatedMs >= beforeMs));
+        if (!isActiveNow && !overlappedExit) continue;
+
+        const refName = `refs/heads/${taskBranch(other.id)}`;
+        if (refName === targetRef) continue;
+        try {
+          const oid = (await runSafeGit(['rev-parse', '--verify', '--quiet', `${refName}^{commit}`], { cwd: repoRoot })).stdout.trim();
+          if (oid) {
+            writes.push({ id: `concurrent:${other.id}`, projectId, refName, newOid: oid, recordedAt });
+          }
+        } catch {
+          // 并发任务分支尚未建立或不可读，忽略
+        }
+      }
+    }
+    return writes;
+  }
+
+  /**
    * 核对无沙箱任务运行前后主仓快照（AC-4.4）：
    * - 返回 true 表示无异常（或无需核对）；
    * - 返回 false 表示检出篡改并已立即冻结所属 Plan、发出 plan.security_frozen 事件。
@@ -2358,7 +2451,9 @@ export class Orchestrator {
       this.store.setTaskPreRunGitSnapshot(taskId, null);
       return true;
     }
-    const daemonGitWrites = this.store.listDaemonGitWrites(project.id, before.capturedAt);
+    const persistedWrites = this.store.listDaemonGitWrites(project.id, before.capturedAt);
+    const concurrentWrites = await this.collectConcurrentTaskBranchWrites(project.id, project.repo, taskId, before);
+    const daemonGitWrites = concurrentWrites.length ? [...persistedWrites, ...concurrentWrites] : persistedWrites;
     const res = await verifyRepoAfterRun(before, project.repo, {
       taskBranch: taskBranch(taskId),
       daemonGitWrites,
@@ -2429,6 +2524,7 @@ export class Orchestrator {
       }),
     };
     this.employeeTurns.set(taskId, turn);
+    this.lastTaskActivityMs.set(taskId, this.now());
 
     this.spawn(`employee turn ${taskId}`, async () => {
       let finished = false;
@@ -2787,6 +2883,7 @@ export class Orchestrator {
     turn.clock.stop();
     if (turn.pendingApproval) clearTimeout(turn.pendingApproval.timer);
     turn.pendingApproval = null;
+    this.lastTaskActivityMs.set(turn.taskId, this.now());
     if (this.employeeTurns.get(turn.taskId) === turn) this.employeeTurns.delete(turn.taskId);
   }
 
@@ -3410,15 +3507,62 @@ export class Orchestrator {
 
   // ───────────────────────── 启动恢复与进程身份防误杀（AC-10） ─────────────────────────
 
-  /** 清理上次崩溃残留的旧进程组：先经 `ps -o lstart=,command= -p <pgid>` 核对身份防 PID 复用误杀 */
+  /** 清理上次崩溃残留的旧进程组：先经 C locale `ps -o lstart=,command= -p <pgid>` 核对身份防 PID 复用误杀；leader 已退出时经 `pgrep -g` 兜底检查组内残留成员 */
   private async cleanupOrphanProcessLocked(task: TaskRow): Promise<void> {
     const pgid = task.activePgid;
     if (pgid === null) return;
+    const graceMs = this.procControl.graceMs ?? PROCESS_KILL_GRACE_MS;
+    const sleep = this.procControl.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
     try {
       const actual = await this.procControl.inspect(pgid);
       if (actual === null) {
+        // leader 已退出：用 listGroupMembers（默认 pgrep -g）检查组内是否仍有残留孙进程，并按启动时间因果校验防 PGID 复用误杀
+        const members = this.procControl.listGroupMembers ? await this.procControl.listGroupMembers(pgid) : [];
+        if (!members.length) return;
+        const expectedMs = parsePsLstartMs(task.activeProcStartedAt);
+        const allValidDescendants =
+          expectedMs !== null &&
+          members.every((m) => {
+            const memberMs = parsePsLstartMs(m.identity.startedAt);
+            return memberMs !== null && memberMs >= expectedMs - 2_000;
+          });
+        if (!allValidDescendants) {
+          this.store.appendEvent({
+            entityType: 'task',
+            entityId: task.id,
+            type: 'task.orphan_process_skipped',
+            payload: {
+              pgid,
+              reason: 'group_member_timestamp_mismatch',
+              expectedStartedAt: task.activeProcStartedAt,
+              members,
+            },
+          });
+          return;
+        }
+        this.procControl.killGroup(pgid, 'SIGTERM');
+        if (graceMs > 0) await sleep(graceMs);
+        let escalatedSigkill = false;
+        const remaining = this.procControl.listGroupMembers ? await this.procControl.listGroupMembers(pgid) : [];
+        if (
+          remaining.length > 0 &&
+          remaining.every((m) => {
+            const memberMs = parsePsLstartMs(m.identity.startedAt);
+            return memberMs !== null && memberMs >= expectedMs - 2_000;
+          })
+        ) {
+          this.procControl.killGroup(pgid, 'SIGKILL');
+          escalatedSigkill = true;
+        }
+        this.store.appendEvent({
+          entityType: 'task',
+          entityId: task.id,
+          type: 'task.orphan_process_cleaned',
+          payload: { pgid, startedAt: task.activeProcStartedAt, leaderExited: true, memberCount: members.length, escalatedSigkill },
+        });
         return;
       }
+
       const matched = matchesProcessIdentity(
         { startedAt: task.activeProcStartedAt, cmdSig: task.activeProcCmdSig },
         actual,
@@ -3439,8 +3583,6 @@ export class Orchestrator {
       }
 
       this.procControl.killGroup(pgid, 'SIGTERM');
-      const graceMs = this.procControl.graceMs ?? PROCESS_KILL_GRACE_MS;
-      const sleep = this.procControl.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
       if (graceMs > 0) await sleep(graceMs);
 
       let escalatedSigkill = false;
@@ -3451,6 +3593,20 @@ export class Orchestrator {
       ) {
         this.procControl.killGroup(pgid, 'SIGKILL');
         escalatedSigkill = true;
+      } else if (stillAlive === null && this.procControl.listGroupMembers) {
+        const expectedMs = parsePsLstartMs(task.activeProcStartedAt);
+        const remaining = await this.procControl.listGroupMembers(pgid);
+        if (
+          remaining.length > 0 &&
+          expectedMs !== null &&
+          remaining.every((m) => {
+            const memberMs = parsePsLstartMs(m.identity.startedAt);
+            return memberMs !== null && memberMs >= expectedMs - 2_000;
+          })
+        ) {
+          this.procControl.killGroup(pgid, 'SIGKILL');
+          escalatedSigkill = true;
+        }
       }
       this.store.appendEvent({
         entityType: 'task',
