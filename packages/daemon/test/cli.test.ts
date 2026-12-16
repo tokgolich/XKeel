@@ -16,6 +16,8 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { StubAdapter } from '@xkeel/core';
+
 import {
   CompanyDiscoveryError,
   LAST_COMPANY_POINTER,
@@ -252,15 +254,16 @@ describe('AC-11 极简 CLI 端到端链路（run / status / diff / approve）', 
     let spawnedArgs: readonly string[] = [];
     let daemonPromise: Promise<RunningDaemon> | null = null;
 
-    // 模拟后台监督器拉起同进程 Daemon（同时校验参数规范），测试真实 Unix Socket 端到端全链路
+    // 模拟后台监督器拉起同进程 Daemon（同时校验参数规范），注入在线 StubAdapter 以通过真实 T006 过夜就绪检查
     const fakeSpawnSupervisor = (opts: { dataDir: string; companyDir: string; port?: number }) => {
       spawnedArgs = buildSecureNodeArgs('supervisor.ts');
+      const claudeStub = new StubAdapter([{ steps: [{ hang: true }] }, { steps: [{ hang: true }] }]);
       daemonPromise = startDaemon({
         dataDir: opts.dataDir,
         companyDir: opts.companyDir,
         port: opts.port ?? 0,
         watchConfig: false,
-        adapters: new Map(),
+        adapters: new Map([['claude', claudeStub]]),
         webDir: null,
       });
       void daemonPromise.then((d) => runningDaemons.push(d));
@@ -328,7 +331,12 @@ describe('AC-11 极简 CLI 端到端链路（run / status / diff / approve）', 
     assert.equal(statusOne.tasks[0].id, taskId);
 
     // 4. diff：在任务 worktree 写一个真实提交，验证 --stat 与完整 hunk 输出
-    const taskRow = daemon.store.getTask(taskId)!;
+    const deadline = Date.now() + 3_000;
+    let taskRow = daemon.store.getTask(taskId)!;
+    while ((!taskRow.worktreePath || taskRow.state === 'QUEUED') && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+      taskRow = daemon.store.getTask(taskId)!;
+    }
     assert.ok(taskRow.worktreePath, '任务 Worktree 应已创建');
     writeFileSync(path.join(taskRow.worktreePath, 'README.md'), '# demo\n\n新增的一行功能说明\n');
     git(taskRow.worktreePath, 'add', 'README.md');
@@ -343,7 +351,8 @@ describe('AC-11 极简 CLI 端到端链路（run / status / diff / approve）', 
     assert.match(diffFullIo.outText(), /\+新增的一行功能说明/);
 
     // 5. approve（严格只读）：制造 APPROVAL_PENDING 任务 + 冻结计划，核实纯锚点且无登录链接、无状态变更
-    daemon.store.updateTaskState(taskId, taskRow.version, 'APPROVAL_PENDING', taskRow.ctx);
+    const latestTask = daemon.store.getTask(taskId)!;
+    daemon.store.updateTaskState(taskId, latestTask.version, 'APPROVAL_PENDING', latestTask.ctx);
     daemon.store.insertApproval({
       id: '11111111-1111-4111-8111-111111111111',
       taskId,
