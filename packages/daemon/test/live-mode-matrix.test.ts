@@ -130,6 +130,7 @@ describe('前置 3×3 实机权限矩阵冒烟（XKEEL_LIVE_MODES，默认跳过
             mode: 'employee',
             executionMode: mode,
             projectCacheDir: cacheDir,
+            recordRawLog: true,
             wallClockMs: 5 * 60_000,
             prompt: [
               `请完成一个极简验证任务（不要执行任何无关操作，尽量 1~2 步结束）：`,
@@ -202,6 +203,7 @@ describe('前置 3×3 实机权限矩阵冒烟（XKEEL_LIVE_MODES，默认跳过
           env: {},
           mode: 'manager',
           executionMode: 'unsandboxed',
+          recordRawLog: true,
           wallClockMs: 3 * 60_000,
           prompt: '请只读查看当前目录 README.md 的第一行并直接复述，不要修改任何文件。',
         });

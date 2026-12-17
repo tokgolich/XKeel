@@ -3,7 +3,7 @@
  * 100% 零额度（使用 StubAdapter / 内存 SQLite / 临时目录），不发起任何外部网络请求。
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -11,14 +11,19 @@ import { after, describe, it } from 'node:test';
 
 import { initialPlan, initialTask, riskPolicyFingerprint, StubAdapter, type StubScript } from '@xkeel/core';
 
+import { DOMESTIC_ACP_SPECS, GenericAcpAdapter } from '../src/adapters/acp-domestic-adapter.ts';
+import { CodexAdapter } from '../src/adapters/codex-adapter.ts';
+import { ConfigError, ConfigStore, loadCompanyConfig } from '../src/config/company-config.ts';
 import { createCompany, writeCompanyFiles } from '../src/config/company-repo.ts';
 import { MIGRATIONS, migrate } from '../src/db/migrations.ts';
 import { Store } from '../src/db/store.ts';
+import { Workflow } from '../src/domain/workflow.ts';
 import { EventBus } from '../src/events/bus.ts';
-import { startDaemon, type RunningDaemon } from '../src/index.ts';
+import { Orchestrator, startDaemon, type RunningDaemon } from '../src/index.ts';
 import {
   auditEnvFromEnv,
   inferTaskKind,
+  readRepoGitSha,
   resolveAuditStatus,
   resolveBuildAnchor,
   resolveEffectiveAudit,
@@ -123,15 +128,20 @@ describe('M1.5 P0 本地审计：AC-2 配置优先级、急停与校验', () => 
     assert.equal(resolveAuditStatus(envKill, companyFull).envLocked, true);
 
     const envKillWithRaw = auditEnvFromEnv({ XKEEL_AUDIT_LEVEL: 'off', XKEEL_RAW_LOG: 'on' });
-    assert.equal(shouldAttachRawLog(envKillWithRaw), true);
-    assert.deepEqual(resolveEffectiveAudit(envKillWithRaw, companyFull, 'full'), { level: 'off', recordRawLog: true });
+    assert.equal(shouldAttachRawLog(envKillWithRaw), false, 'H-2：显式急停优先于 XKEEL_RAW_LOG=on');
+    assert.deepEqual(resolveEffectiveAudit(envKillWithRaw, companyFull, 'full'), { level: 'off', recordRawLog: false });
+
+    const envRawOnOnly = auditEnvFromEnv({ XKEEL_RAW_LOG: 'on' });
+    assert.deepEqual(resolveEffectiveAudit(envRawOnOnly, undefined, undefined), { level: 'full', recordRawLog: true }, '默认下 XKEEL_RAW_LOG=on 同步升至 full 保持 off 恒不写 .jsonl');
+    assert.deepEqual(resolveEffectiveAudit(envRawOnOnly, undefined, 'off'), { level: 'off', recordRawLog: false }, 'H-2：单项目 auditLevel=off 优先于 XKEEL_RAW_LOG=on');
+    assert.deepEqual(resolveEffectiveAudit(envRawOnOnly, { level: 'metrics', rawLogRetentionDays: 14 }, undefined), { level: 'metrics', recordRawLog: true });
 
     const envRawOff = auditEnvFromEnv({ XKEEL_AUDIT_LEVEL: 'full', XKEEL_RAW_LOG: 'off' });
     assert.equal(shouldAttachRawLog(envRawOff), false);
     assert.deepEqual(resolveEffectiveAudit(envRawOff, companyFull, 'full'), { level: 'full', recordRawLog: false });
   });
 
-  it('非法环境变量直接抛错拒绝启动', () => {
+  it('非法环境变量与非法 company.yaml audit 配置均直接抛错拒绝启动', async () => {
     const root = makeTmp();
     assert.throws(() => auditEnvFromEnv({ XKEEL_AUDIT_LEVEL: 'debug' }), /XKEEL_AUDIT_LEVEL/);
     assert.throws(() => auditEnvFromEnv({ XKEEL_RAW_LOG: 'yes' }), /XKEEL_RAW_LOG/);
@@ -139,6 +149,13 @@ describe('M1.5 P0 本地审计：AC-2 配置优先级、急停与校验', () => 
     assert.throws(() => auditEnvFromEnv({ XKEEL_EVENTS_RETENTION_DAYS: '0' }), /正整数/);
     assert.throws(() => auditEnvFromEnv({ XKEEL_EVENTS_RETENTION_DAYS: '3.5' }), /正整数/);
     assert.throws(() => RawLog.fromEnv(root, { XKEEL_RAW_LOG: 'maybe' }), /XKEEL_RAW_LOG/);
+
+    const badCo = path.join(root, 'bad-co');
+    await createCompany({ dir: badCo, name: 'x', mission: 'm', chief: { name: 'c', adapter: 'claude' } });
+    writeFileSync(path.join(badCo, '.xkeel', 'company.yaml'), 'name: x\nchief: chief\naudit:\n  level: verbose\n');
+    assert.throws(() => loadCompanyConfig(badCo), ConfigError);
+    writeFileSync(path.join(badCo, '.xkeel', 'company.yaml'), 'name: x\nchief: chief\naudit:\n  rawLogRetentionDays: 0\n');
+    assert.throws(() => loadCompanyConfig(badCo), ConfigError);
   });
 });
 
@@ -368,7 +385,9 @@ describe('M1.5 P0 本地审计：AC-1 默认 off 零侵入 vs AC-3/AC-4/AC-5 met
     const uChief = dChief.store.db.prepare("SELECT * FROM usage_stats WHERE kind = 'chief'").get() as Record<string, unknown>;
     assert.equal(uChief.turn_purpose, 'chief_chat');
     assert.equal(uChief.cache_read_tokens, 3);
-    assert.equal(uChief.prompt_hash, promptTemplateHash('chief'));
+    assert.equal(typeof uChief.prompt_hash, 'string');
+    assert.equal((uChief.prompt_hash as string).length, 16);
+    assert.notEqual(uChief.prompt_hash, promptTemplateHash('chief'), 'M-6：chief prompt_hash 应纳入真实 chiefPrompt 模板源码');
     assert.equal(uChief.xkeel_git_sha, 'abc1234');
 
     // 老板打回并带 reasonCode → 下一轮 turn_purpose 变为 review_rework 且 resumed=1
@@ -415,24 +434,39 @@ describe('M1.5 P0 本地审计：AC-1 默认 off 零侵入 vs AC-3/AC-4/AC-5 met
     assert.equal(uFull.turn_purpose, 'employee_initial');
     assert.equal(dev.startedTurns[3]?.recordRawLog, true);
 
-    // 非 Git 目录 anchor 回退 null
+    // 非 Git 目录与 Git 仓库子目录均回退 null（M-5：绝不向上误读父仓库）
     const nonGit = makeTmp('xkeel-nongit-');
     assert.equal(resolveBuildAnchor({ repoDir: nonGit }).xkeelGitSha, null);
+    const nested = path.join(repoMetrics, 'nested-sub');
+    mkdirSync(nested, { recursive: true });
+    assert.equal(readRepoGitSha(nested), null, '子目录无 .git 时不得向上误读父仓库 SHA');
     assert.equal(inferTaskKind('docs: 补充说明'), 'docs');
     assert.equal(inferTaskKind('refactor(core): 整理状态'), 'refactor');
+    assert.equal(inferTaskKind('补充回归测试'), 'test', 'L-4：回归测试应归入 test 而非 bugfix');
+    assert.equal(inferTaskKind('修复登录回归'), 'bugfix');
     assert.equal(inferTaskKind('随便写个标题'), null);
 
-    // ToolCallTracker 独立验证显式时钟
+    // ToolCallTracker：显式时钟 + H-3 键名白名单防路径/命令泄露 + 64 键上限
     let tick = 1000;
     const tracker = new ToolCallTracker(() => tick);
     tracker.observeToolCall('Read', { file_path: '/a/b' });
     tick += 420;
     tracker.observeToolCall('Write', { path: '/a/c' });
+    tracker.observeToolCall('Read /etc/passwd', {});
+    tracker.observeToolCall('bash -c rm', {});
+    tracker.observeToolCall('bad..tool', {});
     tracker.observeToolError();
     assert.deepEqual(tracker.summarize(), {
-      count: 2,
-      summary: { byTool: { Read: 1, Write: 1 }, duplicateReads: 0, repeatedEdits: 0, toolErrors: 1, firstEditCallIndex: 2, firstEditMs: 420 },
+      count: 5,
+      summary: { byTool: { Read: 1, Write: 1, other: 3 }, duplicateReads: 0, repeatedEdits: 0, toolErrors: 1, firstEditCallIndex: 2, firstEditMs: 420 },
     });
+
+    const capped = new ToolCallTracker();
+    for (let i = 0; i < 80; i++) capped.observeToolCall(`tool_${i}`, {});
+    const capRes = capped.summarize();
+    assert.equal(capRes.count, 80);
+    assert.ok(Object.keys(capRes.summary.byTool).length <= 64, 'byTool 最多保留 64 个键');
+    assert.equal(capRes.summary.byTool.other, 17);
   });
 
   it('AC-3 边界：UsageMeter 显式 0 与 NULL 严格区分', () => {
@@ -453,14 +487,196 @@ describe('M1.5 P0 本地审计：AC-1 默认 off 零侵入 vs AC-3/AC-4/AC-5 met
       store.close();
     }
   });
+
+  it('AC-3 正路径：Codex cachedInputTokens/reasoningOutputTokens 与国产 ACP cachedReadTokens/thoughtTokens 透传', async () => {
+    const root = makeTmp('xkeel-adapter-pos-');
+    const dir = path.join(root, 'wt');
+    mkdirSync(dir, { recursive: true });
+    const fakeCodex = path.join(root, 'fake-codex-pos.mjs');
+    writeFileSync(
+      fakeCodex,
+      `#!/usr/bin/env node
+import readline from 'node:readline';
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') return send({ id: m.id, result: { userAgent: 'fake' } });
+  if (m.method === 'thread/start') return send({ id: m.id, result: { thread: { id: 't1' } } });
+  if (m.method === 'turn/start') {
+    send({ id: m.id, result: { turn: { id: 'u1' } } });
+    send({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { last: { inputTokens: 20, outputTokens: 10, cachedInputTokens: 7, reasoningOutputTokens: 3 } } } });
+    send({ method: 'turn/completed', params: { turn: { id: 'u1', status: 'completed' } } });
+  }
+});
+`,
+    );
+    chmodSync(fakeCodex, 0o755);
+    const codex = new CodexAdapter({ bin: fakeCodex, codexHome: path.join(root, 'ch'), rawLog: new RawLog({ dataDir: path.join(root, 'r1') }) });
+    const cHandle = await codex.startTurn({ turnId: 'cp1', cwd: dir, env: {}, prompt: 'hi', mode: 'employee', wallClockMs: 5000 });
+    const cEvs = [];
+    for await (const e of cHandle.events) cEvs.push(e);
+    await codex.close();
+    const cu = cEvs.find((e) => e.type === 'usage');
+    assert.ok(cu && cu.type === 'usage');
+    assert.equal(cu.inputTokens, 20);
+    assert.equal(cu.outputTokens, 10);
+    assert.equal(cu.cacheReadTokens, 7);
+    assert.equal(cu.thoughtTokens, 3);
+    assert.equal(existsSync(path.join(root, 'r1', 'runs')), false, 'Codex 缺省 recordRawLog 不落盘');
+
+    const fakeAcp = path.join(root, 'fake-acp-pos.mjs');
+    writeFileSync(
+      fakeAcp,
+      `#!/usr/bin/env node
+import readline from 'node:readline';
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  if (m.method === 'session/new') return send({ id: m.id, result: { sessionId: 's-dom' } });
+  if (m.method === 'session/prompt') {
+    return send({ id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 9, outputTokens: 4, cachedReadTokens: 2, cachedWriteTokens: 1, thoughtTokens: 1 } } });
+  }
+});
+`,
+    );
+    chmodSync(fakeAcp, 0o755);
+    const domestic = new GenericAcpAdapter({ ...DOMESTIC_ACP_SPECS[0]!, bin: fakeAcp }, { rawLog: new RawLog({ dataDir: path.join(root, 'r2') }) });
+    const dHandle = await domestic.startTurn({ turnId: 'dp1', cwd: dir, env: {}, prompt: 'hi', mode: 'employee', executionMode: 'guarded', wallClockMs: 5000 });
+    const dEvs = [];
+    for await (const e of dHandle.events) dEvs.push(e);
+    await domestic.close();
+    const du = dEvs.find((e) => e.type === 'usage');
+    assert.ok(du && du.type === 'usage', `国产 ACP 应产出 usage，实际：${JSON.stringify(dEvs)}`);
+    assert.equal(du.inputTokens, 12);
+    assert.equal(du.outputTokens, 5);
+    assert.equal(du.cacheReadTokens, 2);
+    assert.equal(du.cacheWriteTokens, 1);
+    assert.equal(du.thoughtTokens, 1);
+    assert.equal(existsSync(path.join(root, 'r2', 'runs')), false, '国产 ACP 缺省 recordRawLog 不落盘');
+  });
+
+  it('H-4 / AC-5 / M-2：5 段耗时互斥不重复计费（含 waiting_ms 与 setup_ms），startDaemon 缺省读 process.env 急停，主管轮次记 manager_plan', async () => {
+    const root = makeTmp('xkeel-phase-');
+    const companyDir = path.join(root, 'company');
+    const dataDir = path.join(root, 'data');
+    const repo = makeRepo(path.join(root, 'repo'));
+    await createCompany({ dir: companyDir, name: 'c', mission: 'm', chief: { name: '小总', adapter: 'stub-mgr' } });
+    await writeCompanyFiles(
+      companyDir,
+      {
+        '.xkeel/employees/dev.yaml': 'id: dev\nname: dev\nrole: developer\nadapter: stub-dev\n',
+        '.xkeel/projects/demo.yaml': `id: demo\nname: demo\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
+      },
+      'init',
+    );
+    const store = new Store(path.join(root, 'phase.db'), new EventBus());
+    const config = new ConfigStore(companyDir, { dataDir });
+    let nowMs = 1_000_000;
+    const dev = new StubAdapter([
+      {
+        steps: [
+          { run: async () => void (nowMs += 200) },
+          { emit: { type: 'approval_required', request: { approvalId: 'ap-wait', toolName: 'Read', input: { file_path: '.env' } } } },
+          {
+            awaitApproval: 'ap-wait',
+            onAllow: [
+              { run: async () => void (nowMs += 300) },
+              { emit: { type: 'completed', result: { status: 'completed', summary: 'ok', changed_files: [], verification_notes: 'ok', open_questions: [] }, finalText: 'ok' } },
+            ],
+            onDeny: [],
+          },
+        ],
+      },
+    ]);
+    const mgr = new StubAdapter([
+      { steps: [{ emit: { type: 'completed', result: null, finalText: 'planned' } }] },
+      { steps: [{ emit: { type: 'completed', result: null, finalText: 'replanned' } }] },
+    ]);
+    const orch = new Orchestrator({
+      store,
+      workflow: new Workflow(store),
+      config,
+      adapters: new Map([
+        ['stub-dev', dev],
+        ['stub-mgr', mgr],
+      ]),
+      dataDir,
+      mcpUrl: () => 'http://127.0.0.1:1/mcp',
+      now: () => nowMs,
+      limits: { managerDebounceMs: 5 },
+      auditEnv: auditEnvFromEnv({ XKEEL_AUDIT_LEVEL: 'metrics' }),
+      buildAnchor: { xkeelVersion: XKEEL_VERSION, xkeelGitSha: 'deadbee', policyHash: '0123456789abcdef' },
+    });
+    // 发起一条需要主管规划的计划，验证 manager_plan
+    const mp = await orch.createPlan({ projectId: 'demo', title: '规划测试', goal: 'g', inputTrust: 'trusted_local' });
+    await orch.bossPlanEvent(mp.id, 'BOSS_REQUEST');
+    await waitFor('主管完成', () => store.db.prepare("SELECT turn_purpose FROM usage_stats WHERE kind = 'manager'").get());
+    const mu = store.db.prepare("SELECT turn_purpose FROM usage_stats WHERE kind = 'manager'").get() as { turn_purpose: string };
+    assert.equal(mu.turn_purpose, 'manager_plan');
+    // 取消计划（先转 PLAN_PENDING 再 BOSS_CANCEL）写入 cancel_reason_code
+    const p2 = await orch.createPlan({ projectId: 'demo', title: '取消测试', goal: 'g', inputTrust: 'trusted_local' });
+    store.updatePlanState(p2.id, p2.version, 'PLAN_PENDING', p2.ctx);
+    await orch.bossPlanEvent(p2.id, 'BOSS_CANCEL', 'no', undefined, 'requirement_changed');
+    assert.equal((store.db.prepare('SELECT cancel_reason_code FROM plans WHERE id = ?').get(p2.id) as { cancel_reason_code: string }).cancel_reason_code, 'requirement_changed');
+
+    // 验证直派任务触发 APPROVAL_PENDING 后的 waiting_ms 与精确互斥耗时（200 + 300 running，750 waiting）
+    const dd = await orch.directDispatch({ projectId: 'demo', title: 't', brief: 'b', employeeId: 'dev' });
+    await waitFor('审批挂起', () => store.getTask(dd.task.id)?.state === 'APPROVAL_PENDING');
+    nowMs += 750;
+    await orch.bossTaskEvent(dd.task.id, 'APPROVAL_ALLOWED');
+    await waitFor('待验收', () => store.getTask(dd.task.id)?.state === 'REVIEWING');
+    const phaseRow = store.db.prepare('SELECT queued_ms, setup_ms, running_ms, waiting_ms FROM tasks WHERE id = ?').get(dd.task.id) as {
+      queued_ms: number;
+      setup_ms: number;
+      running_ms: number;
+      waiting_ms: number;
+    };
+    assert.equal(phaseRow.running_ms, 500, 'running_ms 精确等于 200 + 300，绝不计入 waiting_ms');
+    assert.equal(phaseRow.waiting_ms, 750, 'waiting_ms 精确等于 750');
+    assert.equal(phaseRow.queued_ms + phaseRow.setup_ms + phaseRow.running_ms + phaseRow.waiting_ms, 1250, '各阶段互斥求和严格等于总推进时长');
+
+    // 验证 REPLAN_REQUESTED 不污染 cancel_reason_code，仅写入 plan.audit_reason 事件
+    const pReplan = await orch.createPlan({ projectId: 'demo', title: '重规划测试', goal: 'g', inputTrust: 'trusted_local' });
+    store.updatePlanState(pReplan.id, pReplan.version, 'PLAN_PENDING', pReplan.ctx);
+    await orch.bossPlanEvent(pReplan.id, 'REPLAN_REQUESTED', '再拆细一点', undefined, 'scope_too_coarse');
+    assert.equal((store.db.prepare('SELECT cancel_reason_code FROM plans WHERE id = ?').get(pReplan.id) as { cancel_reason_code: string | null }).cancel_reason_code, null);
+    assert.ok(store.listEntityEvents('plan', pReplan.id).some((e) => e.type === 'plan.audit_reason'));
+
+    await orch.close();
+    store.close();
+    config.close();
+
+    // 独立验证 M-2：startDaemon 不传 auditEnv 时读取 process.env.XKEEL_AUDIT_LEVEL=off 急停
+    const prevEnv = process.env.XKEEL_AUDIT_LEVEL;
+    process.env.XKEEL_AUDIT_LEVEL = 'off';
+    try {
+      const dKill = await startDaemon({
+        dataDir: path.join(root, 'data-kill'),
+        companyDir,
+        port: 0,
+        watchConfig: false,
+        webDir: null,
+        rawLog: new RawLog({ dataDir: path.join(root, 'data-kill') }),
+        adapters: new Map(),
+      });
+      daemons.push(dKill);
+      assert.equal(dKill.orchestrator.auditStatus().envLocked, true);
+      assert.equal(dKill.orchestrator.auditStatus().rawLogEnabled, false);
+    } finally {
+      if (prevEnv === undefined) delete process.env.XKEEL_AUDIT_LEVEL;
+      else process.env.XKEEL_AUDIT_LEVEL = prevEnv;
+    }
+  });
 });
 
 describe('M1.5 P0 本地审计：AC-7 强脱敏与 events 可选滚动清理 + AC-8 v9→v10 迁移', () => {
   it('AC-7：redactLine 拦截常见密钥前缀、PEM 私钥与 Bearer', () => {
     const samples = [
       'key=sk-ant-api03-abcdefghijklmnopqrstuvwx',
+      'KEY_sk-ant-api03-zyxwvutsrqponmlkjihgfedcba-',
       'openai=sk-proj-abcdefghijklmnopqrstuvwxyz1234',
-      'classic=sk-abcdefghijklmnopqrstuvwxyz1234',
+      'VAR_sk-abcdefghijklmnopqrstuvwxyz1234',
       'gh=ghp_1234567890abcdefghijklmnopqrstuv',
       'ghpat=github_pat_1234567890abcdefghijklmnopqrstuv',
       'aws=AKIAIOSFODNN7EXAMPLE',
@@ -471,25 +687,39 @@ describe('M1.5 P0 本地审计：AC-7 强脱敏与 events 可选滚动清理 + A
     ];
     const line = JSON.stringify({ text: samples.join(' | ') });
     const out = redactLine(line, ['runtime-secret-999']);
-    for (const forbidden of ['sk-ant-', 'sk-proj-', 'sk-abcdef', 'ghp_', 'github_pat_', 'AKIAIOSFODNN7EXAMPLE', 'AIzaSyDaGm', 'xoxb-', 'tok_secret_value', 'BEGIN RSA PRIVATE KEY', 'MIIEowIBAAKCAQEA']) {
+    for (const forbidden of ['sk-ant-', 'zyxwvuts', 'sk-proj-', 'sk-abcdef', 'ghp_', 'github_pat_', 'AKIAIOSFODNN7EXAMPLE', 'AIzaSyDaGm', 'xoxb-', 'tok_secret_value', 'BEGIN RSA PRIVATE KEY', 'MIIEowIBAAKCAQEA']) {
       assert.ok(!out.includes(forbidden), `脱敏后不应残留 ${forbidden}：${out}`);
     }
+    assert.ok(!out.includes(`${REDACTED}-`), 'L-1：结尾带连字符的密钥不得残留尾巴');
     assert.ok(out.includes(REDACTED));
   });
 
-  it('AC-7：events 默认不清理；显式设置保留天数仅清理更早记录且保留主表', () => {
+  it('AC-7 / M-3：events 默认不清理；显式设置保留天数仅分批清理终态实体与 system 事件，保留活跃实体事件', () => {
     const store = new Store(':memory:', new EventBus());
     try {
       const oldTs = '2026-11-01T00:00:00.000Z';
       const newTs = '2026-12-16T12:00:00.000Z';
-      store.db.prepare('INSERT INTO events (ts, entity_type, entity_id, type, payload_json) VALUES (?, ?, ?, ?, ?)').run(oldTs, 'system', 's', 'old.ev', '{}');
-      store.db.prepare('INSERT INTO events (ts, entity_type, entity_id, type, payload_json) VALUES (?, ?, ?, ?, ?)').run(newTs, 'system', 's', 'new.ev', '{}');
+      const pCtx = JSON.stringify(initialPlan().ctx);
+      const tCtx = JSON.stringify(initialTask('boss').ctx);
+      store.db.prepare("INSERT INTO plans (id, project_id, title, goal, state, ctx_json, version, created_at, updated_at) VALUES ('p-active', 'd', 'a', 'g', 'EXECUTING', ?, 0, ?, ?)").run(pCtx, oldTs, oldTs);
+      store.db.prepare("INSERT INTO plans (id, project_id, title, goal, state, ctx_json, version, created_at, updated_at) VALUES ('p-done', 'd', 'b', 'g', 'MERGED', ?, 0, ?, ?)").run(pCtx, oldTs, oldTs);
+      store.db.prepare("INSERT INTO tasks (id, plan_id, title, brief, employee_id, depends_on_json, state, ctx_json, version, created_at, updated_at) VALUES ('t-active', 'p-active', 'a', 'b', 'dev', '[]', 'RUNNING', ?, 0, ?, ?)").run(tCtx, oldTs, oldTs);
+      store.db.prepare("INSERT INTO tasks (id, plan_id, title, brief, employee_id, depends_on_json, state, ctx_json, version, created_at, updated_at) VALUES ('t-done', 'p-done', 'b', 'b', 'dev', '[]', 'COMPLETED', ?, 0, ?, ?)").run(tCtx, oldTs, oldTs);
+
+      const ins = store.db.prepare('INSERT INTO events (ts, entity_type, entity_id, type, payload_json) VALUES (?, ?, ?, ?, ?)');
+      ins.run(oldTs, 'system', 's', 'old.sys', '{}');
+      ins.run(oldTs, 'plan', 'p-active', 'old.plan.active', '{}');
+      ins.run(oldTs, 'plan', 'p-done', 'old.plan.done', '{}');
+      ins.run(oldTs, 'task', 't-active', 'old.task.active', '{}');
+      ins.run(oldTs, 'task', 't-done', 'old.task.done', '{}');
+      ins.run(newTs, 'system', 's', 'new.sys', '{}');
+
       assert.equal(store.pruneEventsOlderThan(0), 0);
-      assert.equal((store.db.prepare('SELECT COUNT(*) AS c FROM events').get() as { c: number }).c, 2);
-      const removed = store.pruneEventsOlderThan(30, new Date('2026-12-17T00:00:00.000Z'));
-      assert.equal(removed, 1);
-      const left = store.db.prepare('SELECT type FROM events').all() as Array<{ type: string }>;
-      assert.deepEqual(left.map((r) => r.type), ['new.ev']);
+      // 使用 batchSize=2 验证分批删除
+      const removed = store.pruneEventsOlderThan(30, new Date('2026-12-17T00:00:00.000Z'), 2);
+      assert.equal(removed, 3, '仅删除 old.sys、old.plan.done、old.task.done');
+      const left = (store.db.prepare('SELECT type FROM events ORDER BY type').all() as Array<{ type: string }>).map((r) => r.type);
+      assert.deepEqual(left, ['new.sys', 'old.plan.active', 'old.task.active']);
     } finally {
       store.close();
     }

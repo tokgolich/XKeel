@@ -7,8 +7,9 @@
  * - `metrics` 档仅写紧凑计数与哈希锚点（`tool_summary_json` 绝不落盘文件路径、命令或代码原文）；
  * - `full` 档额外开启强脱敏 raw-log 原始帧日志。
  */
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -149,21 +150,27 @@ export function auditEnvFromEnv(env: NodeJS.ProcessEnv = process.env): AuditEnvC
 
 /**
  * 解析单次运行（可带单项目覆盖）的实际审计档位与是否写 raw-log。
- * - 全局显式 `XKEEL_AUDIT_LEVEL=off` 为急停锁，项目覆盖不得提升；
+ * - 全局显式 `XKEEL_AUDIT_LEVEL=off` 或单项目显式 `auditLevel: off` 均严格返回 `{ level: 'off', recordRawLog: false }`（即使设置了 `XKEEL_RAW_LOG=on`）；
  * - 否则 `projectLevel > env.level > company.level > 'off'`；
- * - `XKEEL_RAW_LOG=off` 强制关闭，`XKEEL_RAW_LOG=on` 显式开启，否则仅 `full` 档开启。
+ * - 若显式 `XKEEL_RAW_LOG=off` → 强制不写 raw-log；若显式 `XKEEL_RAW_LOG=on` → 开启 raw-log（若档位仍为默认 `'off'` 则提升为 `'full'`，保证 `level === 'off'` 恒不写 `.jsonl`）；否则仅 `full` 档写 raw-log。
  */
 export function resolveEffectiveAudit(
   envCfg: AuditEnvConfig,
   companyCfg: CompanyAuditConfig = DEFAULT_COMPANY_AUDIT,
   projectLevel?: AuditLevel | null,
 ): EffectiveAudit {
-  if (envCfg.level === 'off') {
-    return { level: 'off', recordRawLog: envCfg.rawLog === 'on' };
+  if (envCfg.level === 'off' || projectLevel === 'off') {
+    return { level: 'off', recordRawLog: false };
   }
-  const level: AuditLevel = projectLevel ?? envCfg.level ?? companyCfg.level ?? 'off';
-  const recordRawLog = envCfg.rawLog === 'off' ? false : envCfg.rawLog === 'on' ? true : level === 'full';
-  return { level, recordRawLog };
+  let level: AuditLevel = projectLevel ?? envCfg.level ?? companyCfg.level ?? 'off';
+  if (envCfg.rawLog === 'off') {
+    return { level, recordRawLog: false };
+  }
+  if (envCfg.rawLog === 'on') {
+    if (level === 'off') level = 'full';
+    return { level, recordRawLog: true };
+  }
+  return { level, recordRawLog: level === 'full' };
 }
 
 /** 计算全局审计状态快照（供启动日志与 GET /api/audit/status 使用） */
@@ -187,23 +194,36 @@ export function resolveAuditStatus(
  * 注意：构造实例本身不会创建目录或文件；适配器仅在 `spec.recordRawLog !== false` 时调用 `open()`。
  */
 export function shouldAttachRawLog(envCfg: AuditEnvConfig): boolean {
-  if (envCfg.rawLog === 'off') return false;
-  if (envCfg.rawLog === 'on') return true;
-  if (envCfg.level === 'off') return false;
+  if (envCfg.level === 'off' || envCfg.rawLog === 'off') return false;
   return true;
 }
 
 const DEFAULT_REPO_HINT = path.resolve(fileURLToPath(new URL('../../../..', import.meta.url)));
 let cachedDefaultGitSha: string | null | undefined;
+let warmupStarted = false;
 
-/** 读取 XKeel 仓库当前 short HEAD；非 Git 目录（如打包后的 .app）返回 null */
-export function readRepoGitSha(dir: string = DEFAULT_REPO_HINT): string | null {
+function isXkeelRepoRoot(dir: string): boolean {
   try {
-    const out = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
+    const pkgPath = path.join(dir, 'package.json');
+    if (!existsSync(pkgPath)) return false;
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { name?: unknown };
+    return pkg.name === 'xkeel';
+  } catch {
+    return false;
+  }
+}
+
+/** 读取指定 Git 仓库当前 short HEAD；严格校验 `.git` 存在且禁止向上越出父目录误读无关仓库 */
+export function readRepoGitSha(dir: string = DEFAULT_REPO_HINT, opts?: { readonly requireXkeelPkg?: boolean }): string | null {
+  try {
+    if (!existsSync(path.join(dir, '.git'))) return null;
+    if (opts?.requireXkeelPkg && !isXkeelRepoRoot(dir)) return null;
+    const out = execFileSync('git', ['--no-optional-locks', 'rev-parse', '--short', 'HEAD'], {
       cwd: dir,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 1500,
+      env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(dir)) },
     }).trim();
     return /^[0-9a-f]{4,40}$/i.test(out) ? out : null;
   } catch {
@@ -211,13 +231,38 @@ export function readRepoGitSha(dir: string = DEFAULT_REPO_HINT): string | null {
   }
 }
 
+/** 在 Daemon 启动期异步预热默认仓库 Git SHA，避免首次审计落库在控制锁内同步阻塞 */
+export function warmupBuildAnchor(): void {
+  if (warmupStarted || cachedDefaultGitSha !== undefined) return;
+  warmupStarted = true;
+  if (!existsSync(path.join(DEFAULT_REPO_HINT, '.git')) || !isXkeelRepoRoot(DEFAULT_REPO_HINT)) {
+    cachedDefaultGitSha = null;
+    return;
+  }
+  execFile(
+    'git',
+    ['--no-optional-locks', 'rev-parse', '--short', 'HEAD'],
+    {
+      cwd: DEFAULT_REPO_HINT,
+      encoding: 'utf8',
+      timeout: 1500,
+      env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(DEFAULT_REPO_HINT)) },
+    },
+    (err, stdout) => {
+      if (cachedDefaultGitSha !== undefined) return;
+      const out = typeof stdout === 'string' ? stdout.trim() : '';
+      cachedDefaultGitSha = !err && /^[0-9a-f]{4,40}$/i.test(out) ? out : null;
+    },
+  );
+}
+
 /** 获取进程级缓存的版本与风控指纹锚点（仅在首次调用时计算一次） */
 export function resolveBuildAnchor(opts?: { readonly repoDir?: string; readonly bypassCache?: boolean }): BuildAnchor {
   let sha: string | null;
   if (opts?.repoDir !== undefined || opts?.bypassCache) {
-    sha = readRepoGitSha(opts.repoDir ?? DEFAULT_REPO_HINT);
+    sha = readRepoGitSha(opts.repoDir ?? DEFAULT_REPO_HINT, { requireXkeelPkg: opts.repoDir === undefined });
   } else {
-    if (cachedDefaultGitSha === undefined) cachedDefaultGitSha = readRepoGitSha(DEFAULT_REPO_HINT);
+    if (cachedDefaultGitSha === undefined) cachedDefaultGitSha = readRepoGitSha(DEFAULT_REPO_HINT, { requireXkeelPkg: true });
     sha = cachedDefaultGitSha;
   }
   return {
@@ -232,17 +277,17 @@ export function shortSha256(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 16);
 }
 
-/** 根据任务标题前缀或常见关键词做轻量确定性分类（零 LLM 调用；无匹配返回 null） */
+/** 根据任务标题前缀或常见关键词做轻量确定性分类（零 LLM 调用；无匹配返回 null；优先识别 test 防“回归测试”误归 bugfix） */
 export function inferTaskKind(title: string): TaskKind | null {
   const s = title.trim().toLowerCase();
   if (!s) return null;
-  if (/^(fix|bugfix|hotfix)(\(|:|\s|$)/.test(s) || /(修复|修\s*bug|排错|回归)/.test(title)) return 'bugfix';
-  if (/^(feat|feature)(\(|:|\s|$)/.test(s) || /(新增|实现|支持|开发)/.test(title)) return 'feature';
-  if (/^(refactor)(\(|:|\s|$)/.test(s) || /(重构|整理|拆分)/.test(title)) return 'refactor';
-  if (/^(test|tests)(\(|:|\s|$)/.test(s) || /(单测|测试|e2e|冒烟)/.test(title)) return 'test';
+  if (/^(test|tests)(\(|:|\s|$)/.test(s) || /(单测|测试|e2e|冒烟)/.test(s)) return 'test';
+  if (/^(fix|bugfix|hotfix)(\(|:|\s|$)/.test(s) || /(修复|修\s*bug|排错|回归)/.test(s)) return 'bugfix';
+  if (/^(feat|feature)(\(|:|\s|$)/.test(s) || /(新增|实现|支持|开发)/.test(s)) return 'feature';
+  if (/^(refactor)(\(|:|\s|$)/.test(s) || /(重构|整理|拆分)/.test(s)) return 'refactor';
   if (/^(docs|doc)(\(|:|\s|$)/.test(s) || /(文档|readme|注释|说明)/.test(s)) return 'docs';
-  if (/^(chore|build|ci|style|perf)(\(|:|\s|$)/.test(s) || /(依赖|配置|格式化|清理|升级)/.test(title)) return 'chore';
-  if (/(调研|研究|评估|摸底|分析|拆解|对比)/.test(title)) return 'research';
+  if (/^(chore|build|ci|style|perf)(\(|:|\s|$)/.test(s) || /(依赖|配置|格式化|清理|升级)/.test(s)) return 'chore';
+  if (/(调研|研究|评估|摸底|分析|拆解|对比)/.test(s)) return 'research';
   return null;
 }
 
@@ -279,8 +324,13 @@ function extractPathKey(input: unknown): string | null {
   return createHash('sha256').update(trimmed).digest('hex').slice(0, 16);
 }
 
+const SAFE_TOOL_NAME_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+const MAX_TOOL_KEYS = 64;
+
 /**
  * 单轮轻量工具行为聚合器：全程 O(1) 内存计数，输出绝不包含任何文件路径、命令或代码原文。
+ * - `byTool` 键严格限制为 `^[A-Za-z0-9_.:-]{1,64}$`（且不含 `..`），其余统一归入 `other`，最多保留 64 个键；
+ * - `toolErrors` 当前记录策略拒绝（HARD_DENY）与只读/MCP 拒绝次数（适配层不单独暴露工具执行期退出码错误）。
  * 仅在 `effectiveAudit.level !== 'off'` 时实例化。
  */
 export class ToolCallTracker {
@@ -302,7 +352,12 @@ export class ToolCallTracker {
   }
 
   observeToolCall(toolName: string, input: unknown): void {
-    const clean = typeof toolName === 'string' && toolName.trim() ? toolName.trim().slice(0, 64) : 'unknown';
+    const trimmed = typeof toolName === 'string' ? toolName.trim() : '';
+    const isSafe = SAFE_TOOL_NAME_RE.test(trimmed) && !trimmed.includes('..');
+    let clean = isSafe ? trimmed : 'other';
+    if (clean !== 'other' && !this.byTool.has(clean) && this.byTool.size >= (this.byTool.has('other') ? MAX_TOOL_KEYS : MAX_TOOL_KEYS - 1)) {
+      clean = 'other';
+    }
     this.total += 1;
     this.byTool.set(clean, (this.byTool.get(clean) ?? 0) + 1);
 

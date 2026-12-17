@@ -339,7 +339,7 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
       throw e;
     }
     // Claude 的 prompt 走命令行参数、MCP 凭据在 0600 配置文件里：原始日志只记 stdout / stderr
-    const raw = spec.recordRawLog === false ? null : (this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null);
+    const raw = spec.recordRawLog === true ? (this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null) : null;
     // CLAUDE_CODE_TMPDIR：Claude 的 Bash 工具把 cwd 跟踪文件写到 `$CLAUDE_CODE_TMPDIR/claude-<id>-cwd`（缺省 /tmp），
     // 指向本轮临时目录后沙箱里不再报 operation not permitted（2026-12-03 实测，见 Web 控制台设计 §7）
     // CLAUDE_CODE_DISABLE_AUTO_MEMORY：员工 / 主管的上下文由 XKeel 管，不让 Claude 往 ~/.claude/projects/*/memory 写记忆（2026-12-03）

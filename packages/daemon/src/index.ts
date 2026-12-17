@@ -17,6 +17,7 @@ import {
   resolveBuildAnchor,
   resolveEffectiveAudit,
   shouldAttachRawLog,
+  warmupBuildAnchor,
   type AuditEnvConfig,
   type AuditLevel,
   type AuditStatusSnapshot,
@@ -184,12 +185,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   const bus = new EventBus();
   const store = new Store(path.join(dataDir, 'xkeel.db'), bus);
   // 原始事件日志与可选 events 保留期：启动时和之后每天清理一次过期记录
+  // 缺省 auditEnv 时仍读取 process.env，确保 XKEEL_AUDIT_LEVEL=off / XKEEL_RAW_LOG=off 急停对桌面端等所有嵌入方生效
   const rawLog = options.rawLog ?? null;
+  const envFromProcess = options.auditEnv ?? auditEnvFromEnv(process.env);
   const effectiveAuditEnv: AuditEnvConfig =
-    options.auditEnv ??
-    (rawLog?.enabled
-      ? { level: null, rawLog: 'on', rawLogRetentionDays: rawLog.retentionDays, eventsRetentionDays: null }
-      : { level: null, rawLog: null, rawLogRetentionDays: null, eventsRetentionDays: null });
+    options.auditEnv !== undefined
+      ? envFromProcess
+      : envFromProcess.level === 'off' || envFromProcess.rawLog === 'off'
+        ? envFromProcess
+        : rawLog?.enabled
+          ? { ...envFromProcess, rawLog: 'on', rawLogRetentionDays: envFromProcess.rawLogRetentionDays ?? rawLog.retentionDays }
+          : envFromProcess;
+  if (!options.buildAnchor && effectiveAuditEnv.level !== 'off') {
+    warmupBuildAnchor();
+  }
   let running: Booted | null = null;
   const cleanRawLog = (): void => {
     const companyAudit = (running as Booted | null)?.config.snapshot.company.audit;

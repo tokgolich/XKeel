@@ -373,7 +373,7 @@ export class BotChatDesk {
                 promptChars: prompt.length,
                 xkeelVersion: anchor.xkeelVersion,
                 xkeelGitSha: anchor.xkeelGitSha,
-                promptHash: promptTemplateHash(chatKind),
+                promptHash: promptTemplateHash(chatKind, isChief ? this.chiefPrompt.toString() : this.employeePrompt.toString()),
                 policyHash: anchor.policyHash,
               },
             }

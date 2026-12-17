@@ -80,7 +80,7 @@ export interface TurnSpec {
   readonly sandboxExtraPaths?: { readonly read?: readonly string[]; readonly write?: readonly string[] };
   /** 按项目与信任档位隔离的独立缓存目录（绝对路径），由沙箱放行并经环境变量注入 */
   readonly projectCacheDir?: string;
-  /** 是否允许本轮写入 raw-log 原始事件帧（缺省 true 以兼容既有直连适配器调用；Daemon 按审计档位显式传入） */
+  /** 是否允许本轮写入 raw-log 原始事件帧（fail-closed：缺省 false，仅显式传 true 且挂载 rawLog 时落盘） */
   readonly recordRawLog?: boolean;
 }
 

@@ -196,7 +196,6 @@ const KbOptions = { saveToKb: z.boolean().default(true), kbScope: z.enum(['proje
 const ReasonCodeParam = z.enum(REASON_CODES);
 const FreezeVerdictParam = z.enum(FREEZE_VERDICTS);
 const UnfreezeBody = z.object({ verdict: FreezeVerdictParam.optional() }).strict();
-const PLAN_REASON_EVENTS = new Set(['BOSS_CANCEL', 'BOSS_ABANDON', 'REPLAN_REQUESTED', 'BOSS_SENT_BACK']);
 /** answers：结构化答复（选第几个选项 / 自己写），见 docs/20261203-结构化提问选项设计.md §3 */
 const PlanEventBody = z
   .object({
@@ -1430,11 +1429,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
   app.post('/api/plans/:id/events', need('boss'), async (c) => {
     const body = PlanEventBody.parse(await c.req.json());
     const before = deps.store.getPlan(id(c));
-    const plan = await deps.orchestrator.bossPlanEvent(id(c), body.type, body.note, body.answers);
-    if (body.reasonCode && PLAN_REASON_EVENTS.has(body.type) && deps.orchestrator.auditForProject(plan.projectId).level !== 'off') {
-      deps.store.setPlanReasonCode(plan.id, body.reasonCode);
-      deps.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'plan.audit_reason', payload: { event: body.type, reasonCode: body.reasonCode } });
-    }
+    const plan = await deps.orchestrator.bossPlanEvent(id(c), body.type, body.note, body.answers, body.reasonCode);
     // Q1 铁律 + H2：仅控制台浏览器 HttpOnly Cookie 批准计划且授权当前有效时刷新 last_used_at（过期/失效直接撤销，绝不复活）
     if (c.get('auth') === 'boss' && body.type === 'PLAN_APPROVED') {
       await touchTrustGrantIfValid(plan.projectId);
@@ -1455,19 +1450,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
   app.post('/api/tasks/:id/events', need('boss'), async (c) => {
     const body = TaskEventBody.parse(await c.req.json());
     const before = deps.store.getTask(id(c));
-    const task = await deps.orchestrator.bossTaskEvent(id(c), body.type, body.note, body.answers);
-    if (body.reasonCode) {
-      const taskPlan = deps.store.getPlan(task.planId);
-      if (deps.orchestrator.auditForProject(taskPlan?.projectId ?? null).level !== 'off') {
-        if (body.type === 'BOSS_CANCEL' || body.type === 'SKIP') {
-          deps.store.setTaskReasonCode(task.id, 'cancel', body.reasonCode);
-          deps.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.audit_reason', payload: { event: body.type, reasonCode: body.reasonCode } });
-        } else if (body.type === 'APPROVAL_DENIED') {
-          deps.store.setTaskReasonCode(task.id, 'reject', body.reasonCode);
-          deps.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.audit_reason', payload: { event: body.type, reasonCode: body.reasonCode } });
-        }
-      }
-    }
+    const task = await deps.orchestrator.bossTaskEvent(id(c), body.type, body.note, body.answers, body.reasonCode);
     let knowledge = null;
     if (body.type === 'BOSS_ANSWERED' && body.saveToKb && before?.state === 'NEEDS_INPUT') {
       const questions = questionsOfResult(before.result);
@@ -1485,15 +1468,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
   app.post('/api/tasks/:id/review', need('boss'), async (c) => {
     const body = ReviewBody.parse(await c.req.json());
     const lines = body.comments?.length ? { head: body.head ?? '', comments: body.comments } : undefined;
-    const task = await deps.orchestrator.reviewDecision(id(c), body.decision, body.feedback, { kind: 'boss' }, lines);
-    if (body.reasonCode && (body.decision === 'request_changes' || body.decision === 'escalate_boss')) {
-      const taskPlan = deps.store.getPlan(task.planId);
-      if (deps.orchestrator.auditForProject(taskPlan?.projectId ?? null).level !== 'off') {
-        deps.store.setTaskReasonCode(task.id, 'reject', body.reasonCode);
-        deps.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.audit_reason', payload: { decision: body.decision, reasonCode: body.reasonCode } });
-      }
-    }
-    return c.json({ task: deps.store.getTask(task.id) ?? task });
+    const task = await deps.orchestrator.reviewDecision(id(c), body.decision, body.feedback, { kind: 'boss' }, lines, body.reasonCode);
+    return c.json({ task });
   });
 
   // Diff 审阅（只读）：文件列表；?path= 时另带该文件的 hunk。员工写的代码按不可信数据由前端纯文本渲染

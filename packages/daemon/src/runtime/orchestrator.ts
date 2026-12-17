@@ -98,6 +98,7 @@ import {
   type BuildAnchor,
   type EffectiveAudit,
   type FreezeVerdict,
+  type ReasonCode,
   type TaskPhase,
   type TurnPurpose,
 } from './audit.ts';
@@ -589,11 +590,20 @@ export class Orchestrator {
 
   // ───────────────────────── 基础设施 ─────────────────────────
 
-  /** 轮次开始事件里附上原始日志路径（未开启时不附） */
-  rawLogRef(turnId: string, recordRawLog = true): { rawLog?: string } {
+  /** 轮次开始事件里附上原始日志路径（fail-closed：缺省 false，仅显式为 true 时附） */
+  rawLogRef(turnId: string, recordRawLog = false): { rawLog?: string } {
     if (!recordRawLog) return {};
     const file = this.rawLog?.pathFor(turnId);
     return file ? { rawLog: file } : {};
+  }
+
+  /** 辅助审计写入保护：失败仅记日志，绝不中断主调度或让已成功的状态转移返回 500 */
+  private safeAudit(label: string, fn: () => void): void {
+    try {
+      fn();
+    } catch (e) {
+      console.error(`[xkeel] 本地审计写入失败（${label}）：`, e);
+    }
   }
 
   /** 解析指定项目当前生效的本地审计档位与是否写 raw-log（默认 off） */
@@ -617,31 +627,39 @@ export class Orchestrator {
 
   private recordPlanAuditMeta(planId: string, projectId: string): void {
     if (this.auditForProject(projectId).level === 'off') return;
-    this.store.setPlanAuditMeta(planId, { xkeelGitSha: this.anchor().xkeelGitSha });
+    this.safeAudit('plan.meta', () => {
+      this.store.setPlanAuditMeta(planId, { xkeelGitSha: this.anchor().xkeelGitSha });
+    });
   }
 
   private recordTaskAuditMeta(taskId: string, projectId: string, title: string): void {
     if (this.auditForProject(projectId).level === 'off') return;
-    const a = this.anchor();
-    this.store.setTaskAuditMeta(taskId, { taskKind: inferTaskKind(title), xkeelGitSha: a.xkeelGitSha, policyHash: a.policyHash });
+    this.safeAudit('task.meta', () => {
+      const a = this.anchor();
+      this.store.setTaskAuditMeta(taskId, { taskKind: inferTaskKind(title), xkeelGitSha: a.xkeelGitSha, policyHash: a.policyHash });
+    });
   }
 
-  private onTaskPhaseChanged(planId: string, taskId: string, nextState: TaskState): void {
-    const plan = this.store.getPlan(planId);
-    const projectId = plan?.projectId ?? null;
+  /** 互斥切换任务 5 段耗时桶：先结算旧桶再切入新桶，避免 setup 与 queued/running 重叠重复计费 */
+  private enterTaskPhase(projectId: string | null, taskId: string, nextPhase: TaskPhase | null): void {
     if (this.auditForProject(projectId).level === 'off') {
       this.taskPhaseSince.delete(taskId);
       return;
     }
-    const nowMs = this.now();
     const prev = this.taskPhaseSince.get(taskId);
+    if (prev && prev.phase === nextPhase) return;
+    const nowMs = this.now();
     if (prev) {
       const delta = Math.max(0, nowMs - prev.sinceMs);
-      this.store.addTaskPhaseMs(taskId, prev.phase, delta);
+      this.safeAudit('task.phase', () => this.store.addTaskPhaseMs(taskId, prev.phase, delta));
     }
-    const nextPhase = taskPhaseForState(nextState);
     if (nextPhase) this.taskPhaseSince.set(taskId, { phase: nextPhase, sinceMs: nowMs });
     else this.taskPhaseSince.delete(taskId);
+  }
+
+  private onTaskPhaseChanged(planId: string, taskId: string, nextState: TaskState): void {
+    const plan = this.store.getPlan(planId);
+    this.enterTaskPhase(plan?.projectId ?? null, taskId, taskPhaseForState(nextState));
   }
 
   private inferManagerTurnPurpose(planState: string, reasons: readonly string[], summary: boolean): TurnPurpose {
@@ -963,7 +981,7 @@ export class Orchestrator {
       const verdict = auditOn ? opts?.verdict : undefined;
       const updated = this.store.unfreezePlan(planId);
       if (verdict !== undefined) {
-        this.store.setPlanFreezeVerdict(planId, verdict);
+        this.safeAudit('plan.freeze_verdict', () => this.store.setPlanFreezeVerdict(planId, verdict));
       }
       if (previousReason !== null) {
         this.store.appendEvent({
@@ -1666,7 +1684,7 @@ export class Orchestrator {
   }
 
   /** answers：结构化答复主管 ask_boss 的问题（只有一个问题，index 为 0），注入文字由服务端生成 */
-  bossPlanEvent(planId: string, type: PlanEvent['type'], note?: string, answers?: Answers): Promise<PlanRow> {
+  bossPlanEvent(planId: string, type: PlanEvent['type'], note?: string, answers?: Answers, reasonCode?: ReasonCode): Promise<PlanRow> {
     return this.lock(async () => {
       const plan = this.plan(planId);
       // 冻结检查点（mergePlan / PLAN_APPROVED）：严禁对已冻结计划执行最终合并或批准开工
@@ -1694,12 +1712,23 @@ export class Orchestrator {
         // 被打回的提案任务全部作废，主管重新提交
         for (const t of this.store.listTasks(planId)) if (!isTerminal(t.state)) await this.taskEventLocked(t.id, { type: 'BOSS_CANCEL' });
       }
-      return this.planEventLocked(planId, { type } as PlanEvent, note);
+      const updated = await this.planEventLocked(planId, { type } as PlanEvent, note);
+      if (reasonCode && this.auditForProject(updated.projectId).level !== 'off') {
+        this.safeAudit('plan.reason_code', () => {
+          if (type === 'BOSS_CANCEL' || type === 'BOSS_ABANDON') {
+            this.store.setPlanReasonCode(planId, reasonCode);
+          }
+          if (type === 'BOSS_CANCEL' || type === 'BOSS_ABANDON' || type === 'REPLAN_REQUESTED' || type === 'BOSS_SENT_BACK') {
+            this.store.appendEvent({ entityType: 'plan', entityId: planId, type: 'plan.audit_reason', payload: { event: type, reasonCode } });
+          }
+        });
+      }
+      return this.plan(planId);
     });
   }
 
   /** answers：结构化答复员工的 open_questions，注入文字由服务端确定性生成（note 追加为「其他说明」） */
-  bossTaskEvent(taskId: string, type: TaskEvent['type'], note?: string, answers?: Answers): Promise<TaskRow> {
+  bossTaskEvent(taskId: string, type: TaskEvent['type'], note?: string, answers?: Answers, reasonCode?: ReasonCode): Promise<TaskRow> {
     return this.lock(async () => {
       const task = this.task(taskId);
       if (answers) {
@@ -1721,7 +1750,22 @@ export class Orchestrator {
       if (note && ['BOSS_ANSWERED', 'RETRY', 'BOSS_INTERRUPT', 'STALE_REDO', 'CONFLICT_REWORK'].includes(type)) {
         this.appendNote(taskId, `老板：${note}`);
       }
-      return this.taskEventLocked(taskId, { type } as TaskEvent, note);
+      const updated = await this.taskEventLocked(taskId, { type } as TaskEvent, note);
+      if (reasonCode) {
+        const taskPlan = this.store.getPlan(updated.planId);
+        if (this.auditForProject(taskPlan?.projectId ?? null).level !== 'off') {
+          this.safeAudit('task.reason_code', () => {
+            if (type === 'BOSS_CANCEL' || type === 'SKIP') {
+              this.store.setTaskReasonCode(taskId, 'cancel', reasonCode);
+              this.store.appendEvent({ entityType: 'task', entityId: taskId, type: 'task.audit_reason', payload: { event: type, reasonCode } });
+            } else if (type === 'APPROVAL_DENIED') {
+              this.store.setTaskReasonCode(taskId, 'reject', reasonCode);
+              this.store.appendEvent({ entityType: 'task', entityId: taskId, type: 'task.audit_reason', payload: { event: type, reasonCode } });
+            }
+          });
+        }
+      }
+      return this.task(taskId);
     });
   }
 
@@ -1732,6 +1776,7 @@ export class Orchestrator {
     feedback: string,
     by: { kind: 'boss' } | { kind: 'manager'; planId: string },
     lines?: { head: string; comments: readonly ReviewCommentInput[] },
+    reasonCode?: ReasonCode,
   ): Promise<TaskRow> {
     return this.lock(async () => {
       const task = this.task(taskId);
@@ -1775,10 +1820,30 @@ export class Orchestrator {
         }
         if (task.ctx.reworkCount < MAX_REWORK) this.appendNote(task.id, note);
         const override = feedback.trim() || `逐行批注 ${comments.length} 条`;
-        return this.taskEventLocked(task.id, { type: 'REVIEW_CHANGES_REQUESTED' }, by.kind === 'boss' ? override : undefined);
+        const updated = await this.taskEventLocked(task.id, { type: 'REVIEW_CHANGES_REQUESTED' }, by.kind === 'boss' ? override : undefined);
+        if (reasonCode) {
+          const taskPlan = this.store.getPlan(updated.planId);
+          if (this.auditForProject(taskPlan?.projectId ?? null).level !== 'off') {
+            this.safeAudit('task.review_reason', () => {
+              this.store.setTaskReasonCode(task.id, 'reject', reasonCode);
+              this.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.audit_reason', payload: { decision, reasonCode } });
+            });
+          }
+        }
+        return this.task(task.id);
       }
       this.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.escalated', payload: { by: by.kind, feedback } });
-      return this.taskEventLocked(task.id, { type: 'REVIEW_ESCALATED' });
+      const updated = await this.taskEventLocked(task.id, { type: 'REVIEW_ESCALATED' });
+      if (reasonCode) {
+        const taskPlan = this.store.getPlan(updated.planId);
+        if (this.auditForProject(taskPlan?.projectId ?? null).level !== 'off') {
+          this.safeAudit('task.review_reason', () => {
+            this.store.setTaskReasonCode(task.id, 'reject', reasonCode);
+            this.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.audit_reason', payload: { decision, reasonCode } });
+          });
+        }
+      }
+      return this.task(task.id);
     });
   }
 
@@ -2207,6 +2272,8 @@ export class Orchestrator {
   }
 
   private async onTaskTerminal(task: TaskRow): Promise<void> {
+    this.enterTaskPhase(this.store.getPlan(task.planId)?.projectId ?? null, task.id, null);
+    this.nextTurnPurpose.delete(task.id);
     const plan = this.plan(task.planId);
     if (plan.state !== 'EXECUTING') return;
     await this.enqueueReady(plan.id);
@@ -2394,19 +2461,25 @@ export class Orchestrator {
   private async prepareWorktree(task: TaskRow): Promise<void> {
     const plan = this.plan(task.planId);
     const project = this.project(plan);
-    const auditOn = this.auditForProject(plan.projectId).level !== 'off';
+    const setup = project.worktree.setup;
     if (!task.worktreePath) {
       const wt = path.join(this.worktreeRoot(plan.id), task.id);
-      const wtStart = this.now();
-      const copied = await createTaskWorktree(project.repo, plan.id, task.id, wt, project.worktree.copy, this.gitWriteCtx(plan.projectId));
-      if (auditOn) this.store.addTaskPhaseMs(task.id, 'setup', Math.max(0, this.now() - wtStart));
-      this.store.patchTask(task.id, { worktreePath: wt });
-      this.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.worktree_created', payload: { path: wt, ...copied } });
+      this.enterTaskPhase(plan.projectId, task.id, 'setup');
+      try {
+        const copied = await createTaskWorktree(project.repo, plan.id, task.id, wt, project.worktree.copy, this.gitWriteCtx(plan.projectId));
+        this.store.patchTask(task.id, { worktreePath: wt });
+        this.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.worktree_created', payload: { path: wt, ...copied } });
+      } catch (e) {
+        this.enterTaskPhase(plan.projectId, task.id, taskPhaseForState(this.task(task.id).state));
+        throw e;
+      }
+      if (!setup) {
+        this.enterTaskPhase(plan.projectId, task.id, taskPhaseForState(this.task(task.id).state));
+      }
     }
-    const setup = project.worktree.setup;
     if (!setup) return;
     this.preparing.add(task.id);
-    const setupStart = this.now();
+    this.enterTaskPhase(plan.projectId, task.id, 'setup');
     this.spawn(`worktree.setup ${task.id}`, async () => {
       let summary: Record<string, unknown>;
       try {
@@ -2423,9 +2496,7 @@ export class Orchestrator {
       }
       await this.lock(() => {
         this.preparing.delete(task.id);
-        if (this.auditForProject(plan.projectId).level !== 'off') {
-          this.store.addTaskPhaseMs(task.id, 'setup', Math.max(0, this.now() - setupStart));
-        }
+        this.enterTaskPhase(plan.projectId, task.id, taskPhaseForState(this.task(task.id).state));
         this.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.setup', payload: summary });
         if (!summary.ok) {
           this.captureSandboxDenials(task.id, String(summary.output ?? summary.error ?? ''));
@@ -2906,12 +2977,14 @@ export class Orchestrator {
 
       const audit = this.auditForProject(plan.projectId);
       if (audit.level !== 'off') {
-        this.store.patchUsageAudit(turn.turnId, {
-          resumed,
-          executionMode: effectiveMode,
-          promptChars: prompt.length,
-          ...(coldStartContext && !resumed ? { turnPurpose: 'crash_resume' } : {}),
-        });
+        this.safeAudit('usage.patch', () =>
+          this.store.patchUsageAudit(turn.turnId, {
+            resumed,
+            executionMode: effectiveMode,
+            promptChars: prompt.length,
+            ...(coldStartContext && !resumed ? { turnPurpose: 'crash_resume' } : {}),
+          }),
+        );
       }
 
       const cacheDir = projectCacheDirFor(this.dataDir, project.id, projectCacheTierFor(effectiveMode));

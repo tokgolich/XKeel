@@ -1543,11 +1543,39 @@ export class Store {
 
   // ───────── M1.5 P0 本地审计辅助写入与清理 ─────────
 
-  /** 删除早于 retentionDays 天的 events 行（仅在显式配置正整数保留期后调用） */
-  pruneEventsOlderThan(retentionDays: number, now: Date = new Date()): number {
+  /**
+   * 删除早于 retentionDays 天的过期 events 行（仅在显式配置正整数保留期后调用）。
+   * 仅清理 system 事件及已进入终态（或已不存在）的 plan / task 事件，避免误删仍在运行实体的历史事件；按批次删除避免长时间占用 WAL。
+   */
+  pruneEventsOlderThan(retentionDays: number, now: Date = new Date(), batchSize = 1000): number {
     if (!Number.isInteger(retentionDays) || retentionDays <= 0) return 0;
+    const limit = Math.max(1, Math.min(10_000, Math.round(batchSize)));
     const cutoff = new Date(now.getTime() - retentionDays * 24 * 3600_000).toISOString();
-    return Number(this.db.prepare('DELETE FROM events WHERE ts < ?').run(cutoff).changes);
+    const stmt = this.db.prepare(
+      `DELETE FROM events
+       WHERE seq IN (
+         SELECT e.seq FROM events e
+         WHERE e.ts < ?
+           AND (
+             e.entity_type = 'system'
+             OR (e.entity_type = 'plan' AND NOT EXISTS (
+               SELECT 1 FROM plans p WHERE p.id = e.entity_id AND p.state NOT IN ('MERGED', 'CANCELLED', 'FAILED')
+             ))
+             OR (e.entity_type = 'task' AND NOT EXISTS (
+               SELECT 1 FROM tasks t WHERE t.id = e.entity_id AND t.state NOT IN ('COMPLETED', 'SKIPPED', 'CANCELLED', 'FAILED')
+             ))
+           )
+         ORDER BY e.seq
+         LIMIT ?
+       )`,
+    );
+    let total = 0;
+    while (true) {
+      const deleted = Number(stmt.run(cutoff, limit).changes);
+      total += deleted;
+      if (deleted < limit) break;
+    }
+    return total;
   }
 
   /** 累加任务 5 段耗时（毫秒）；deltaMs 非正则忽略 */
