@@ -647,9 +647,13 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     store.close();
     config.close();
 
-    // 独立验证 M-2：startDaemon 不传 auditEnv 时读取 process.env.XKEEL_AUDIT_LEVEL=off 急停
+    // 独立验证 M-2 与 N-1：
+    // 1) startDaemon 不传 auditEnv 时读取 process.env.XKEEL_AUDIT_LEVEL=off 急停；
+    // 2) 环境变量干净、不传 auditEnv、即使传入已启用的 RawLog 实例，档位仍保持 off 且绝不创建 runs/ 或写入扩展列（N-1）。
     const prevEnv = process.env.XKEEL_AUDIT_LEVEL;
+    const prevRaw = process.env.XKEEL_RAW_LOG;
     process.env.XKEEL_AUDIT_LEVEL = 'off';
+    delete process.env.XKEEL_RAW_LOG;
     try {
       const dKill = await startDaemon({
         dataDir: path.join(root, 'data-kill'),
@@ -663,10 +667,42 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       daemons.push(dKill);
       assert.equal(dKill.orchestrator.auditStatus().envLocked, true);
       assert.equal(dKill.orchestrator.auditStatus().rawLogEnabled, false);
+
+      delete process.env.XKEEL_AUDIT_LEVEL;
+      const cleanData = path.join(root, 'data-clean-raw');
+      const cleanDev = new StubAdapter([
+        doneScript('ok', [{ emit: { type: 'usage', inputTokens: 15, outputTokens: 5, cacheReadTokens: 9 } }]),
+      ]);
+      const dClean = await startDaemon({
+        dataDir: cleanData,
+        companyDir,
+        port: 0,
+        watchConfig: false,
+        webDir: null,
+        rawLog: new RawLog({ dataDir: cleanData }),
+        adapters: new Map([['stub-dev', cleanDev]]),
+      });
+      daemons.push(dClean);
+      assert.equal(dClean.orchestrator.auditStatus().level, 'off', 'N-1：传入 RawLog 实例不得悄悄抬档到 full');
+      assert.equal(dClean.orchestrator.auditStatus().rawLogEnabled, false);
+      const cleanCookie = await loginBoss(dClean);
+      const ddClean = await api(dClean, cleanCookie, 'POST', '/api/direct-dispatch', { projectId: 'demo', title: 'fix: x', brief: 'b', employeeId: 'dev' });
+      const tid = ddClean.json.task.id as string;
+      await waitFor('clean REVIEWING', () => dClean.store.getTask(tid)?.state === 'REVIEWING');
+      assert.equal(cleanDev.startedTurns[0]?.recordRawLog, false);
+      assert.equal(existsSync(path.join(cleanData, 'runs')), false, 'N-1：不得创建 runs/ 目录');
+      const uClean = dClean.store.db.prepare('SELECT cache_read_tokens, turn_purpose FROM usage_stats WHERE task_id = ?').get(tid) as Record<string, unknown>;
+      assert.equal(uClean.cache_read_tokens, null);
+      assert.equal(uClean.turn_purpose, null);
     } finally {
       if (prevEnv === undefined) delete process.env.XKEEL_AUDIT_LEVEL;
       else process.env.XKEEL_AUDIT_LEVEL = prevEnv;
+      if (prevRaw === undefined) delete process.env.XKEEL_RAW_LOG;
+      else process.env.XKEEL_RAW_LOG = prevRaw;
     }
+
+    // N-2：promptTemplateHash 不同模板源码不撞缓存键
+    assert.notEqual(promptTemplateHash('chief', 'template-A'), promptTemplateHash('chief', 'template-B'));
   });
 });
 

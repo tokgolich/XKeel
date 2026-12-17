@@ -233,10 +233,10 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 
 - **三档纯本地开关（`src/runtime/audit.ts`）**：零远程上报、零额外 LLM Token 消耗，默认 `off`：
   - `off`（默认）：仅保留既有 `usage_stats` 基础总用量与 `events`，不写 P0 扩展列，**且默认关闭 `<dataDir>/runs/*.jsonl` 原始帧日志**；
-  - `metrics`：开启轻量结构化埋点（`usage_stats` 追加 `cache_read_tokens` / `cache_write_tokens` / `thought_tokens`、`turn_purpose`、`resumed`、`effort`、`execution_mode`、`prompt_chars`、`tool_calls_count`、不含路径/命令原文的 `tool_summary_json` 与版本/模板/风控指纹锚点；`tasks` 追加 5 段耗时与 `task_kind`），仍不写原始帧；
+  - `metrics`：开启轻量结构化埋点（`usage_stats` 追加 `cache_read_tokens` / `cache_write_tokens` / `thought_tokens`、`turn_purpose`、`resumed`、`effort`、`execution_mode`、`prompt_chars`、`tool_calls_count`、不含路径/命令原文的 `tool_summary_json` 与版本/模板/风控指纹锚点；`tasks` 追加 5 段耗时与 `task_kind`），默认不写原始帧（若显式叠加 `XKEEL_RAW_LOG=on` 则仍写原始帧）；
   - `full`：在 `metrics` 基础上开启强脱敏 `raw-log`（默认保留 14 天；`redactLine` 新增常见密钥前缀 `sk-`/`sk-ant-`/`ghp_`/`github_pat_`/`AKIA`/`AIza`/`xox*-` 与 PEM 私钥头脱敏）。
 - **配置与优先级**：`project.yaml` `auditLevel` > `XKEEL_AUDIT_LEVEL` > `company.yaml` `audit.level` > `'off'`；显式设置 `XKEEL_AUDIT_LEVEL=off` 或单项目 `auditLevel: off` 均严格返回 `off` 且绝不写 `.jsonl`（优先于 `XKEEL_RAW_LOG=on`）。未被显式 `off` 锁定时，`XKEEL_RAW_LOG=on` 开启原始帧（默认 `off` 将同步提升为 `full` 保持“off 档绝不写 `.jsonl`”不变量）；`TurnSpec.recordRawLog` 采用 fail-closed 缺省 `false`。`XKEEL_EVENTS_RETENTION_DAYS` / `company.yaml` `audit.eventsRetentionDays` 为正整数时按批仅清理已终态实体与 `system` 的超期 `events`（未设置默认不自动删除）。
-- **统计口径说明**：`tool_summary_json.byTool` 键严格限制为 `^[A-Za-z0-9_.:-]{1,64}$`（不含 `..`，最多 64 键，其余归 `other`）；`toolErrors` 记录策略拒绝（`HARD_DENY`）与只读/MCP 拒绝次数（适配层不单独暴露工具进程退出码错误）；任务 5 段耗时（`queued`/`setup`/`running`/`verifying`/`waiting`）互斥切换，不重叠重复计费。
+- **统计口径与已知限制**：`tool_summary_json.byTool` 键严格限制为 `^[A-Za-z0-9_.:-]{1,64}$`（不含 `..`，最多 64 键，其余归 `other`）；`toolErrors` 记录策略拒绝（`HARD_DENY`）与只读/MCP 拒绝次数（适配层不单独暴露工具进程退出码错误）；任务 5 段耗时（`queued`/`setup`/`running`/`verifying`/`waiting`）互斥切换且起点驻留内存，Daemon 重启或被 `SIGKILL` 强杀时当前未结算半段会丢失。
 - **只读查询与可选归因**：`GET /api/audit/status` 返回当前档位与保留期；`POST /api/plans/:id/events`、`POST /api/tasks/:id/events`、`POST /api/tasks/:id/review` 支持可选白名单 `reasonCode`，`POST /api/plans/:id/unfreeze` 支持可选 `verdict`（`true_positive` / `false_positive` / `unknown`；非法枚举返回 400，`off` 档不落库）。
 
 ## 设计取舍

@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import type { ExecutionMode, InputTrust, PlanCtx, PlanState, TaskCtx, TaskState } from '@xkeel/core';
+import { PLAN_TERMINAL_STATES, TASK_TERMINAL_STATES, type ExecutionMode, type InputTrust, type PlanCtx, type PlanState, type TaskCtx, type TaskState } from '@xkeel/core';
 
 import type { EventBus, StoredEvent } from '../events/bus.ts';
 import type { FreezeVerdict, ReasonCode, TaskKind, TaskPhase, ToolCallSummary, TurnPurpose } from '../runtime/audit.ts';
@@ -1551,6 +1551,8 @@ export class Store {
     if (!Number.isInteger(retentionDays) || retentionDays <= 0) return 0;
     const limit = Math.max(1, Math.min(10_000, Math.round(batchSize)));
     const cutoff = new Date(now.getTime() - retentionDays * 24 * 3600_000).toISOString();
+    const planTerminalSql = PLAN_TERMINAL_STATES.map((s) => `'${s}'`).join(', ');
+    const taskTerminalSql = TASK_TERMINAL_STATES.map((s) => `'${s}'`).join(', ');
     const stmt = this.db.prepare(
       `DELETE FROM events
        WHERE seq IN (
@@ -1559,10 +1561,10 @@ export class Store {
            AND (
              e.entity_type = 'system'
              OR (e.entity_type = 'plan' AND NOT EXISTS (
-               SELECT 1 FROM plans p WHERE p.id = e.entity_id AND p.state NOT IN ('MERGED', 'CANCELLED', 'FAILED')
+               SELECT 1 FROM plans p WHERE p.id = e.entity_id AND p.state NOT IN (${planTerminalSql})
              ))
              OR (e.entity_type = 'task' AND NOT EXISTS (
-               SELECT 1 FROM tasks t WHERE t.id = e.entity_id AND t.state NOT IN ('COMPLETED', 'SKIPPED', 'CANCELLED', 'FAILED')
+               SELECT 1 FROM tasks t WHERE t.id = e.entity_id AND t.state NOT IN (${taskTerminalSql})
              ))
            )
          ORDER BY e.seq

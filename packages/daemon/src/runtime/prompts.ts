@@ -166,7 +166,7 @@ const promptHashCache = new Map<string, string>();
  * 归一化空白以减少纯缩进/换行格式化带来的噪声；`chief` / `employee_chat` 可传入真实模板源码纳入哈希。
  */
 export function promptTemplateHash(kind: 'employee' | 'manager' | 'chief' | 'employee_chat', extraTemplateSource?: string): string {
-  const cacheKey = extraTemplateSource ? `${kind}:ext` : kind;
+  const cacheKey = extraTemplateSource === undefined ? kind : `${kind}\0${extraTemplateSource}`;
   const hit = promptHashCache.get(cacheKey);
   if (hit) return hit;
   const raw =
@@ -176,6 +176,7 @@ export function promptTemplateHash(kind: 'employee' | 'manager' | 'chief' | 'emp
         ? `manager:v1\n${RULES_BLOCK}\n${buildManagerPrompt.toString()}`
         : `${kind}:v1\n${RULES_BLOCK}\n${extraTemplateSource ?? ''}`;
   const hash = shortSha256(raw.replace(/\s+/g, ' ').trim());
+  if (promptHashCache.size >= 16) promptHashCache.clear();
   promptHashCache.set(cacheKey, hash);
   return hash;
 }

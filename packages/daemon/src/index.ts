@@ -185,20 +185,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   const bus = new EventBus();
   const store = new Store(path.join(dataDir, 'xkeel.db'), bus);
   // 原始事件日志与可选 events 保留期：启动时和之后每天清理一次过期记录
-  // 缺省 auditEnv 时仍读取 process.env，确保 XKEEL_AUDIT_LEVEL=off / XKEEL_RAW_LOG=off 急停对桌面端等所有嵌入方生效
+  // 缺省 auditEnv 时读取 process.env（RawLog 实例仅表示具备写盘能力，绝不自动抬升审计档位；N-1 / M-2）
   const rawLog = options.rawLog ?? null;
-  const envFromProcess = options.auditEnv ?? auditEnvFromEnv(process.env);
-  const effectiveAuditEnv: AuditEnvConfig =
-    options.auditEnv !== undefined
-      ? envFromProcess
-      : envFromProcess.level === 'off' || envFromProcess.rawLog === 'off'
-        ? envFromProcess
-        : rawLog?.enabled
-          ? { ...envFromProcess, rawLog: 'on', rawLogRetentionDays: envFromProcess.rawLogRetentionDays ?? rawLog.retentionDays }
-          : envFromProcess;
-  if (!options.buildAnchor && effectiveAuditEnv.level !== 'off') {
-    warmupBuildAnchor();
-  }
+  const effectiveAuditEnv: AuditEnvConfig = options.auditEnv ?? auditEnvFromEnv(process.env);
   let running: Booted | null = null;
   const cleanRawLog = (): void => {
     const companyAudit = (running as Booted | null)?.config.snapshot.company.audit;
@@ -256,6 +245,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     const chief = new BotChatDesk({ store, bus, config, orchestrator, proposals, mcpUrl: () => `http://127.0.0.1:${port}/mcp` });
     const automations = new AutomationScheduler({ store, bus, config, orchestrator, ...(options.automationClock ? { now: options.automationClock, autoTick: false } : {}) });
     running = { config, orchestrator, chief, automations };
+    if (!options.buildAnchor && resolveEffectiveAudit(effectiveAuditEnv, config.snapshot.company.audit).level !== 'off') {
+      warmupBuildAnchor();
+    }
     if (options.watchConfig ?? true) config.watch();
     return running;
   };
