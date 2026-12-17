@@ -229,6 +229,15 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 - **最终合并**：Daemon 永不改动老板的工作区。目标分支正被检出或已分叉时返回 409 并给出 `git merge` 指令；目标分支未被检出且可快进时用带旧值校验的 `update-ref` 快进。托管工作区（`kind: managed`）例外：目标分支检出在工作区本身、工作区完全干净且可快进时，Daemon 在工作区里执行 `merge --ff-only`；有任何改动或已分叉仍返回 409（RFC §3.4 判定 23）。
 - **代提交**：员工交卷时若有未提交改动，由 Daemon 以 `XKeel Daemon` 身份提交（`.gitignore` 内的复制文件不会被纳入）。
 
+## 本地审计埋点与隐私开关（M1.5 P0，默认关闭）
+
+- **三档纯本地开关（`src/runtime/audit.ts`）**：零远程上报、零额外 LLM Token 消耗，默认 `off`：
+  - `off`（默认）：仅保留既有 `usage_stats` 基础总用量与 `events`，不写 P0 扩展列，**且默认关闭 `<dataDir>/runs/*.jsonl` 原始帧日志**；
+  - `metrics`：开启轻量结构化埋点（`usage_stats` 追加 `cache_read_tokens` / `cache_write_tokens` / `thought_tokens`、`turn_purpose`、`resumed`、`effort`、`execution_mode`、`prompt_chars`、`tool_calls_count`、不含路径/命令原文的 `tool_summary_json` 与版本/模板/风控指纹锚点；`tasks` 追加 5 段耗时与 `task_kind`），仍不写原始帧；
+  - `full`：在 `metrics` 基础上开启强脱敏 `raw-log`（默认保留 14 天；`redactLine` 新增常见密钥前缀 `sk-`/`sk-ant-`/`ghp_`/`github_pat_`/`AKIA`/`AIza`/`xox*-` 与 PEM 私钥头脱敏）。
+- **配置与优先级**：`project.yaml` `auditLevel` > `XKEEL_AUDIT_LEVEL` > `company.yaml` `audit.level` > `'off'`；显式设置 `XKEEL_AUDIT_LEVEL=off` 为全局急停锁，单项目覆盖不得提升。`XKEEL_RAW_LOG=on|off` 可显式覆盖原始帧开关；`XKEEL_EVENTS_RETENTION_DAYS` / `company.yaml` `audit.eventsRetentionDays` 为正整数时按天滚动清理旧 `events`（未设置默认不自动删除）。
+- **只读查询与可选归因**：`GET /api/audit/status` 返回当前档位与保留期；`POST /api/plans/:id/events`、`POST /api/tasks/:id/events`、`POST /api/tasks/:id/review` 支持可选白名单 `reasonCode`，`POST /api/plans/:id/unfreeze` 支持可选 `verdict`（`true_positive` / `false_positive` / `unknown`；非法枚举返回 400，`off` 档不落库）。
+
 ## 设计取舍
 
 - **不依赖 `@hono/node-server`**：它只有约 0.7k Star，也不在 RFC 已批准的依赖清单里。`src/http/node-server.ts` 用约 80 行代码完成 Node `http` 与 Web Fetch 的适配。（`@modelcontextprotocol/sdk` 自身声明了对它的依赖，会随 SDK 安装，但本包不引用。）

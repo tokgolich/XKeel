@@ -80,6 +80,8 @@ export interface TurnSpec {
   readonly sandboxExtraPaths?: { readonly read?: readonly string[]; readonly write?: readonly string[] };
   /** 按项目与信任档位隔离的独立缓存目录（绝对路径），由沙箱放行并经环境变量注入 */
   readonly projectCacheDir?: string;
+  /** 是否允许本轮写入 raw-log 原始事件帧（缺省 true 以兼容既有直连适配器调用；Daemon 按审计档位显式传入） */
+  readonly recordRawLog?: boolean;
 }
 
 /**
@@ -120,7 +122,18 @@ export type AgentEvent =
   | { readonly type: 'tool_call'; readonly toolName: string; readonly input: unknown }
   | { readonly type: 'approval_required'; readonly request: ApprovalRequest }
   | { readonly type: 'rate_limited'; readonly retryAfterMs: number | null }
-  | { readonly type: 'usage'; readonly inputTokens: number; readonly outputTokens: number; readonly costUsd?: number }
+  | {
+      readonly type: 'usage';
+      readonly inputTokens: number;
+      readonly outputTokens: number;
+      readonly costUsd?: number;
+      /** 缓存命中读取 Token（属于 inputTokens 子集；适配器未上报时省略） */
+      readonly cacheReadTokens?: number;
+      /** 缓存写入创建 Token（属于 inputTokens 子集；适配器未上报时省略） */
+      readonly cacheWriteTokens?: number;
+      /** 推理/思考链 Token（属于 outputTokens 子集；适配器未上报时省略） */
+      readonly thoughtTokens?: number;
+    }
   | { readonly type: 'completed'; readonly result: TaskResult | null; readonly finalText: string }
   | { readonly type: 'failed'; readonly error: string };
 

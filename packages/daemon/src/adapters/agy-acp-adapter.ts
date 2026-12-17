@@ -469,7 +469,7 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
             ...(sbxPlan.extraWritePaths ? { extraWritePaths: sbxPlan.extraWritePaths } : {}),
           })
         : null;
-    const raw = this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null;
+    const raw = spec.recordRawLog === false ? null : (this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null);
     const env = agentEnv({ ...spec.env, ...sbxPlan.cacheEnv, ...(sbx ? { TMPDIR: sbx.tmpDir } : {}) });
     const proc = sbx ? spawnAgent(sbx.bin, sbx.args, { cwd: spec.cwd, env, raw }) : spawnAgent(this.bin, args, { cwd: spec.cwd, env, raw });
     const pending = new Map<number, { resolve: (r: Record<string, unknown>) => void; reject: (e: Error) => void }>();
@@ -674,10 +674,17 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
         lastPromptResult = r;
         const u = (r.usage ?? {}) as Record<string, unknown>;
         const num = (v: unknown): number => (typeof v === 'number' ? v : 0);
+        const optNum = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined);
+        const cacheReadTokens = optNum(u.cachedReadTokens);
+        const cacheWriteTokens = optNum(u.cachedWriteTokens);
+        const thoughtTokens = optNum(u.thoughtTokens);
         const usage = {
           type: 'usage' as const,
-          inputTokens: num(u.inputTokens) + num(u.cachedReadTokens) + num(u.cachedWriteTokens),
-          outputTokens: num(u.outputTokens) + num(u.thoughtTokens),
+          inputTokens: num(u.inputTokens) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0),
+          outputTokens: num(u.outputTokens) + (thoughtTokens ?? 0),
+          ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+          ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+          ...(thoughtTokens !== undefined ? { thoughtTokens } : {}),
         };
         lastTokens = usage.inputTokens + usage.outputTokens;
         queue.push(usage);

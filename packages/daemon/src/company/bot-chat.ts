@@ -22,6 +22,7 @@ import { COMPANY_RULES } from '../config/templates.ts';
 import type { BotThreadRow, ChatImageAttachment, ChatMessage, ChatMessageMeta, ChatStepSummary, Store } from '../db/store.ts';
 import type { EventBus, StoredEvent } from '../events/bus.ts';
 import { CommandRejectedError, deniedCommand, managerToolVerdict, type Orchestrator } from '../runtime/orchestrator.ts';
+import { promptTemplateHash } from '../runtime/prompts.ts';
 import { UsageMeter } from '../runtime/usage-meter.ts';
 import type { ProposalDesk } from './proposals.ts';
 
@@ -335,11 +336,14 @@ export class BotChatDesk {
     const prompt = isChief ? this.chiefPrompt(emp, thread, messages, sessionId !== null) : this.employeePrompt(emp, thread, projectId, messages, sessionId !== null);
     const evType = isChief ? 'chief' : 'employee_chat';
     const entityId = isChief ? 'chief' : emp.id;
+    const audit = this.orchestrator.auditForProject(projectId);
+    const anchor = audit.level !== 'off' ? this.orchestrator.anchor() : null;
+    const chatKind = isChief ? 'chief' : 'employee_chat';
     this.store.appendEvent({
       entityType: 'system',
       entityId,
       type: `${evType}.turn_started`,
-      payload: { turnId, threadId, employeeId: emp.id, messages: messages.length, resumed: sessionId !== null, ...this.orchestrator.rawLogRef(turnId) },
+      payload: { turnId, threadId, employeeId: emp.id, messages: messages.length, resumed: sessionId !== null, ...this.orchestrator.rawLogRef(turnId, audit.recordRawLog) },
     });
 
     let outcome: { ok: true; text: string } | { ok: false; error: string } = { ok: false, error: '事件流在轮次结束前中断' };
@@ -348,16 +352,35 @@ export class BotChatDesk {
     const steps: ChatStepSummary[] = [];
     const files = new Set<string>();
     const tokens = { input: 0, output: 0, cost: null as number | null };
-    const meter = new UsageMeter(this.store, {
-      turnId,
-      kind: isChief ? 'chief' : 'employee_chat',
-      adapter: emp.adapter,
-      model: emp.model ?? null,
-      employeeId: emp.id,
-      projectId,
-      planId: null,
-      taskId: null,
-    });
+    const meter = new UsageMeter(
+      this.store,
+      {
+        turnId,
+        kind: chatKind,
+        adapter: emp.adapter,
+        model: emp.model ?? null,
+        employeeId: emp.id,
+        projectId,
+        planId: null,
+        taskId: null,
+        ...(anchor
+          ? {
+              audit: {
+                turnPurpose: isChief ? 'chief_chat' : 'employee_chat',
+                resumed: sessionId !== null,
+                effort: emp.effort ?? null,
+                executionMode: 'guarded',
+                promptChars: prompt.length,
+                xkeelVersion: anchor.xkeelVersion,
+                xkeelGitSha: anchor.xkeelGitSha,
+                promptHash: promptTemplateHash(chatKind),
+                policyHash: anchor.policyHash,
+              },
+            }
+          : {}),
+      },
+      { trackAudit: audit.level !== 'off' },
+    );
     const timer = setTimeout(() => {
       timedOut = true;
       meter.mark('timeout');
@@ -376,6 +399,7 @@ export class BotChatDesk {
         mcpServers: [{ name: 'xkeel', url: this.mcpUrl(), bearer: token }],
         // 总控与员工自由咨询都是物理只读：复用主管轮次已实测的只读工具集与 OS 沙箱只读
         mode: 'manager',
+        recordRawLog: audit.recordRawLog,
         wallClockMs: this.orchestrator.turnTimeoutMs,
       });
       for await (const ev of handle.events) {
@@ -401,6 +425,7 @@ export class BotChatDesk {
             ['xkeel'],
           );
           if (!v.allow) {
+            meter.observeToolError();
             this.store.appendEvent({
               entityType: 'system',
               entityId,

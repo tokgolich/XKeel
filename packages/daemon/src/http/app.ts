@@ -29,6 +29,7 @@ import { canonicalizeSecurityPath, permissionsOf } from '../config/company-confi
 import { mountStatic } from './static.ts';
 import { evidenceSuspicions } from '../company/evidence.ts';
 import { CommandInvalidError, CommandRejectedError, type Orchestrator } from '../runtime/orchestrator.ts';
+import { FREEZE_VERDICTS, REASON_CODES, type FreezeVerdict } from '../runtime/audit.ts';
 import { createUnsandboxedGrant, evaluateUnsandboxedGrant, type TrustGrantEvaluation } from '../runtime/trust-grants.ts';
 import type { AutomationScheduler } from '../runtime/automations.ts';
 import { appendMemory, PROFILE_LIMITS, ProfileError, profileAt, profileView, restoreProfile, saveProfile, type ProfileKind } from '../company/profile.ts';
@@ -65,7 +66,7 @@ interface OvernightOrchestratorExt {
     planId: string,
     opts: { enabled: boolean; deadlineAt?: string | null; maxOvernightMs?: number; maxCrashResumes?: number; maxAutoResumes?: number },
   ): Promise<PlanRow>;
-  unfreezePlan?(planId: string): Promise<PlanRow>;
+  unfreezePlan?(planId: string, opts?: { readonly verdict?: FreezeVerdict }): Promise<PlanRow>;
   runPlanReadiness?(
     planId: string,
     opts: { stage: 'pre_dispatch' | 'pre_execute'; skipVerifyProbe?: boolean },
@@ -192,9 +193,29 @@ export function usageRangeStart(range: z.infer<typeof UsageRange>, now = new Dat
 }
 
 const KbOptions = { saveToKb: z.boolean().default(true), kbScope: z.enum(['project', 'company']).default('project') };
+const ReasonCodeParam = z.enum(REASON_CODES);
+const FreezeVerdictParam = z.enum(FREEZE_VERDICTS);
+const UnfreezeBody = z.object({ verdict: FreezeVerdictParam.optional() }).strict();
+const PLAN_REASON_EVENTS = new Set(['BOSS_CANCEL', 'BOSS_ABANDON', 'REPLAN_REQUESTED', 'BOSS_SENT_BACK']);
 /** answers：结构化答复（选第几个选项 / 自己写），见 docs/20261203-结构化提问选项设计.md §3 */
-const PlanEventBody = z.object({ type: z.enum(BOSS_PLAN_EVENTS).exclude(['BOSS_DIRECT_DISPATCH']), note: Note, answers: AnswersSchema.optional(), ...KbOptions }).strict();
-const TaskEventBody = z.object({ type: z.enum(BOSS_TASK_EVENTS), note: Note, answers: AnswersSchema.optional(), ...KbOptions }).strict();
+const PlanEventBody = z
+  .object({
+    type: z.enum(BOSS_PLAN_EVENTS).exclude(['BOSS_DIRECT_DISPATCH']),
+    note: Note,
+    answers: AnswersSchema.optional(),
+    reasonCode: ReasonCodeParam.optional(),
+    ...KbOptions,
+  })
+  .strict();
+const TaskEventBody = z
+  .object({
+    type: z.enum(BOSS_TASK_EVENTS),
+    note: Note,
+    answers: AnswersSchema.optional(),
+    reasonCode: ReasonCodeParam.optional(),
+    ...KbOptions,
+  })
+  .strict();
 /** 逐行批注（docs/20261203-Diff行级批注设计.md §3.2）：head 为批注针对的任务分支 HEAD，过期返回 409 */
 const ReviewComment = z
   .object({
@@ -211,6 +232,7 @@ const ReviewBody = z
     feedback: z.string().trim().max(20_000).default(''),
     head: z.string().regex(/^[0-9a-f]{40,64}$/).optional(),
     comments: z.array(ReviewComment).max(50).optional(),
+    reasonCode: ReasonCodeParam.optional(),
   })
   .strict();
 const IdParam = z.uuid();
@@ -504,6 +526,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const filter = from ? { from } : {};
     return c.json({ range, groupBy, from: from ?? null, totals: deps.store.usageTotals(filter), groups: deps.store.usageGroups(filter, groupBy) });
   });
+  // M1.5 P0 本地审计档位与保留期状态（只读，默认 off）
+  app.get('/api/audit/status', need('read'), (c) => c.json(deps.orchestrator.auditStatus()));
   app.get('/api/inbox', need('read'), (c) => c.json({ ...deps.workflow.inbox(), proposals: deps.store.listProposals('pending'), automationsTripped: deps.automations.tripped() }));
   // 和总控对话（公司模型修订 §4）
   app.get('/api/chat', need('read'), (c) => {
@@ -1104,23 +1128,37 @@ export function createApp(deps: AppDeps): Hono<Env> {
     return c.json(await trustResponse(projectId, revoked));
   });
 
-  // 仅老板浏览器 HttpOnly Cookie 允许解冻因安全核对冻结的计划（AC-4.4 / AC-12）
+  // 仅老板浏览器 HttpOnly Cookie 允许解冻因安全核对冻结的计划（AC-4.4 / AC-12；M1.5 P0 支持可选 verdict 误报裁决）
   app.post('/api/plans/:id/unfreeze', need('boss'), async (c) => {
     const planId = id(c);
+    const rawText = await c.req.text();
+    let parsedBody: unknown = {};
+    if (rawText.trim()) {
+      try {
+        parsedBody = JSON.parse(rawText);
+      } catch {
+        throw new CommandInvalidError('请求体不是合法 JSON');
+      }
+    }
+    const body = UnfreezeBody.parse(parsedBody);
     const before = deps.store.getPlan(planId);
     if (!before) throw new NotFoundError('Plan', planId);
     if (ext.unfreezePlan) {
-      const plan = await ext.unfreezePlan(planId);
+      const plan = await ext.unfreezePlan(planId, body.verdict !== undefined ? { verdict: body.verdict } : undefined);
       return c.json({ plan });
     }
     const previousReason = before.frozenReason;
-    const plan = deps.store.unfreezePlan(planId);
+    const auditOn = deps.orchestrator.auditForProject(before.projectId).level !== 'off';
+    const verdict = auditOn ? body.verdict : undefined;
+    deps.store.unfreezePlan(planId);
+    if (verdict !== undefined) deps.store.setPlanFreezeVerdict(planId, verdict);
+    const plan = deps.store.getPlan(planId)!;
     if (previousReason !== null) {
       deps.store.appendEvent({
         entityType: 'plan',
         entityId: planId,
         type: 'plan.security_unfrozen',
-        payload: { projectId: plan.projectId, previousReason },
+        payload: { projectId: plan.projectId, previousReason, ...(verdict !== undefined ? { verdict } : {}) },
       });
     }
     return c.json({ plan });
@@ -1393,6 +1431,10 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const body = PlanEventBody.parse(await c.req.json());
     const before = deps.store.getPlan(id(c));
     const plan = await deps.orchestrator.bossPlanEvent(id(c), body.type, body.note, body.answers);
+    if (body.reasonCode && PLAN_REASON_EVENTS.has(body.type) && deps.orchestrator.auditForProject(plan.projectId).level !== 'off') {
+      deps.store.setPlanReasonCode(plan.id, body.reasonCode);
+      deps.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'plan.audit_reason', payload: { event: body.type, reasonCode: body.reasonCode } });
+    }
     // Q1 铁律 + H2：仅控制台浏览器 HttpOnly Cookie 批准计划且授权当前有效时刷新 last_used_at（过期/失效直接撤销，绝不复活）
     if (c.get('auth') === 'boss' && body.type === 'PLAN_APPROVED') {
       await touchTrustGrantIfValid(plan.projectId);
@@ -1407,13 +1449,25 @@ export function createApp(deps: AppDeps): Hono<Env> {
             source,
           })
         : null;
-    return c.json({ plan, knowledge });
+    return c.json({ plan: deps.store.getPlan(plan.id) ?? plan, knowledge });
   });
 
   app.post('/api/tasks/:id/events', need('boss'), async (c) => {
     const body = TaskEventBody.parse(await c.req.json());
     const before = deps.store.getTask(id(c));
     const task = await deps.orchestrator.bossTaskEvent(id(c), body.type, body.note, body.answers);
+    if (body.reasonCode) {
+      const taskPlan = deps.store.getPlan(task.planId);
+      if (deps.orchestrator.auditForProject(taskPlan?.projectId ?? null).level !== 'off') {
+        if (body.type === 'BOSS_CANCEL' || body.type === 'SKIP') {
+          deps.store.setTaskReasonCode(task.id, 'cancel', body.reasonCode);
+          deps.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.audit_reason', payload: { event: body.type, reasonCode: body.reasonCode } });
+        } else if (body.type === 'APPROVAL_DENIED') {
+          deps.store.setTaskReasonCode(task.id, 'reject', body.reasonCode);
+          deps.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.audit_reason', payload: { event: body.type, reasonCode: body.reasonCode } });
+        }
+      }
+    }
     let knowledge = null;
     if (body.type === 'BOSS_ANSWERED' && body.saveToKb && before?.state === 'NEEDS_INPUT') {
       const questions = questionsOfResult(before.result);
@@ -1424,14 +1478,22 @@ export function createApp(deps: AppDeps): Hono<Env> {
       const plan = deps.store.getPlan(task.planId);
       if (plan) knowledge = await saveAnswer({ items, projectId: plan.projectId, scope: body.kbScope, source });
     }
-    return c.json({ task, knowledge });
+    return c.json({ task: deps.store.getTask(task.id) ?? task, knowledge });
   });
 
   // 直派任务（reviewer=boss）的验收出口
   app.post('/api/tasks/:id/review', need('boss'), async (c) => {
     const body = ReviewBody.parse(await c.req.json());
     const lines = body.comments?.length ? { head: body.head ?? '', comments: body.comments } : undefined;
-    return c.json({ task: await deps.orchestrator.reviewDecision(id(c), body.decision, body.feedback, { kind: 'boss' }, lines) });
+    const task = await deps.orchestrator.reviewDecision(id(c), body.decision, body.feedback, { kind: 'boss' }, lines);
+    if (body.reasonCode && (body.decision === 'request_changes' || body.decision === 'escalate_boss')) {
+      const taskPlan = deps.store.getPlan(task.planId);
+      if (deps.orchestrator.auditForProject(taskPlan?.projectId ?? null).level !== 'off') {
+        deps.store.setTaskReasonCode(task.id, 'reject', body.reasonCode);
+        deps.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.audit_reason', payload: { decision: body.decision, reasonCode: body.reasonCode } });
+      }
+    }
+    return c.json({ task: deps.store.getTask(task.id) ?? task });
   });
 
   // Diff 审阅（只读）：文件列表；?path= 时另带该文件的 hunk。员工写的代码按不可信数据由前端纯文本渲染
