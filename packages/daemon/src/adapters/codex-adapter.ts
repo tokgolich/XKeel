@@ -365,7 +365,7 @@ export class CodexAdapter implements AgentRuntimeAdapter {
             ...(sbxPlan.extraWritePaths ? { extraWritePaths: sbxPlan.extraWritePaths } : {}),
           })
         : null;
-    const raw = this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null;
+    const raw = spec.recordRawLog === true ? (this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null) : null;
     const env = this.env({ ...spec.env, ...sbxPlan.cacheEnv, ...(sbx ? { TMPDIR: sbx.tmpDir } : {}) });
     const proc = sbx ? spawnAgent(sbx.bin, sbx.args, { cwd: spec.cwd, env, raw }) : spawnAgent(this.bin, args, { cwd: spec.cwd, env, raw });
     const rpc = rpcClient(proc, this.debugRaw);
@@ -393,7 +393,12 @@ export class CodexAdapter implements AgentRuntimeAdapter {
     const completedTurns = new Map<string, Record<string, any>>();
     let turnWaiter: { id: string; resolve: (t: Record<string, any>) => void; reject: (e: Error) => void } | null = null;
     let messages: string[] = [];
-    let usage = { input: 0, output: 0 };
+    let usage: { input: number; output: number; cacheRead: number | undefined; thought: number | undefined } = {
+      input: 0,
+      output: 0,
+      cacheRead: undefined,
+      thought: undefined,
+    };
     let lastError: string | null = null;
     /** itemId → 文件修改路径（fileChange 审批请求里只有 itemId） */
     const fileChanges = new Map<string, string[]>();
@@ -425,6 +430,8 @@ export class CodexAdapter implements AgentRuntimeAdapter {
           const last = p.tokenUsage?.last ?? {};
           usage.input += typeof last.inputTokens === 'number' ? last.inputTokens : 0;
           usage.output += typeof last.outputTokens === 'number' ? last.outputTokens : 0;
+          if (typeof last.cachedInputTokens === 'number') usage.cacheRead = (usage.cacheRead ?? 0) + last.cachedInputTokens;
+          if (typeof last.reasoningOutputTokens === 'number') usage.thought = (usage.thought ?? 0) + last.reasoningOutputTokens;
           return;
         }
         case 'error': {
@@ -538,7 +545,7 @@ export class CodexAdapter implements AgentRuntimeAdapter {
 
       const prompt = async (text: string): Promise<string> => {
         messages = [];
-        usage = { input: 0, output: 0 };
+        usage = { input: 0, output: 0, cacheRead: undefined, thought: undefined };
         lastError = null;
         const r = await rpc.call('turn/start', { threadId, input: [{ type: 'text', text }] }, t);
         if (typeof r.turn?.id !== 'string') throw new Error('turn/start 未返回 turn.id');
@@ -549,7 +556,13 @@ export class CodexAdapter implements AgentRuntimeAdapter {
         completedTurns.delete(id);
         const ended = early ?? (await new Promise<Record<string, any>>((resolve, reject) => (turnWaiter = { id, resolve, reject })));
         turn.activeTurnId = null;
-        queue.push({ type: 'usage', inputTokens: usage.input, outputTokens: usage.output });
+        queue.push({
+          type: 'usage',
+          inputTokens: usage.input,
+          outputTokens: usage.output,
+          ...(usage.cacheRead !== undefined ? { cacheReadTokens: usage.cacheRead } : {}),
+          ...(usage.thought !== undefined ? { thoughtTokens: usage.thought } : {}),
+        });
         const currentError = lastError as string | null;
         if (ended.status === 'failed' && !currentError?.startsWith('[billing_fatal]')) {
           lastError = String(ended.error?.message ?? currentError ?? '未知错误');

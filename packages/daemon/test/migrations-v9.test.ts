@@ -75,7 +75,7 @@ describe('数据库迁移 v9（overnight_trust_and_resume）', () => {
     const store = new Store(':memory:', new EventBus());
     try {
       const version = (store.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-      assert.equal(version, 9);
+      assert.equal(version, MIGRATIONS.at(-1)!.version);
 
       const tables = (store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((r) => r.name);
       assert.ok(tables.includes('project_trust_grants'));
@@ -114,7 +114,7 @@ describe('数据库迁移 v9（overnight_trust_and_resume）', () => {
     const { dir, file } = createV8Database();
     const store = new Store(file, new EventBus());
     try {
-      assert.equal(userVersion(file), 9);
+      assert.equal(userVersion(file), MIGRATIONS.at(-1)!.version);
 
       // 校验备份已落盘、版本为 8、权限 0600 且保留原始数据
       const backupsDir = path.join(dir, 'backups');

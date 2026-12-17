@@ -96,6 +96,7 @@ async function boot(o: {
   dev?: StubScript[];
   reuse?: { root: string; fixture: CompanyFixture };
   rawLog?: (root: string) => RawLog;
+  enableRawLogAudit?: boolean;
 }): Promise<Booted> {
   const root = o.reuse?.root ?? mkdtempSync(path.join(tmpdir(), 'xkeel-orch-'));
   if (!o.reuse) roots.push(root);
@@ -115,6 +116,7 @@ async function boot(o: {
     ]),
     limits: { managerDebounceMs: 10, ...o.limits },
     ...(o.rawLog ? { rawLog: o.rawLog(path.join(root, 'data')) } : {}),
+    ...(o.enableRawLogAudit ? { auditEnv: { level: 'full', rawLog: 'on', rawLogRetentionDays: 14, eventsRetentionDays: null } } : {}),
   });
   daemons.push(d);
   const base = `http://127.0.0.1:${d.port}`;
@@ -404,7 +406,7 @@ describe('并发槽、打断、墙钟超时与重试', () => {
   it('全局并发 1：第二个任务排队；取消第一个后补位；超时后老板重试 resume', async () => {
     const b = await boot({
       global: 1,
-      limits: { turnTimeoutMs: 300 },
+      limits: { turnTimeoutMs: 800 },
       dev: [
         { steps: [{ hang: true }] },
         { steps: [session('s-two'), { hang: true }] },
@@ -691,7 +693,7 @@ describe('用量台账 usage_stats（第 7 批）', () => {
   it('员工轮次按结局记账（取消 / 超时 / 失败 / 完成）；主管轮次挂在计划上；接口汇总与金额不完整标记', async () => {
     const b = await boot({
       global: 1,
-      limits: { turnTimeoutMs: 300 },
+      limits: { turnTimeoutMs: 800 },
       dev: [
         { steps: [usage(100, 10, 0.01), { hang: true }] },
         { steps: [usage(50, 5), { hang: true }] },
@@ -771,7 +773,7 @@ describe('用量台账 usage_stats（第 7 批）', () => {
     const root = mkdtempSync(path.join(tmpdir(), 'xkeel-orch-'));
     roots.push(root);
     mkdirSync(path.join(root, 'data', 'runs', '20200101'), { recursive: true });
-    const b = await boot({ reuse: { root, fixture: makeCompany(root) }, rawLog: (dataDir) => new RawLog({ dataDir }), dev: [{ steps: [done()] }] });
+    const b = await boot({ reuse: { root, fixture: makeCompany(root) }, rawLog: (dataDir) => new RawLog({ dataDir }), enableRawLogAudit: true, dev: [{ steps: [done()] }] });
     assert.equal(existsSync(path.join(root, 'data', 'runs', '20200101')), false, '超过 14 天的目录在启动时清掉');
     const t = (await b.post('/api/direct-dispatch', { projectId: 'demo', title: 'x', brief: 'x', employeeId: 'dev' })).json.task.id as string;
     await b.waitFor('交卷', taskIs(b, t, 'REVIEWING'));

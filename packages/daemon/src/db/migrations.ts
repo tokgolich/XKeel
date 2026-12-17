@@ -287,6 +287,42 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE tasks ADD COLUMN sandbox_denials_json TEXT NOT NULL DEFAULT '[]';
     `,
   },
+  {
+    version: 10,
+    name: 'local_audit_p0',
+    // M1.5 P0：本地审计埋点、Token 缓存/思考链细分、轮次用途与轻量工具汇总、版本锚点、5 段耗时与可选归因码（全可空列，off 档保持 NULL）
+    sql: `
+      ALTER TABLE usage_stats ADD COLUMN cache_read_tokens INTEGER;
+      ALTER TABLE usage_stats ADD COLUMN cache_write_tokens INTEGER;
+      ALTER TABLE usage_stats ADD COLUMN thought_tokens INTEGER;
+      ALTER TABLE usage_stats ADD COLUMN turn_purpose TEXT;
+      ALTER TABLE usage_stats ADD COLUMN resumed INTEGER;
+      ALTER TABLE usage_stats ADD COLUMN effort TEXT;
+      ALTER TABLE usage_stats ADD COLUMN execution_mode TEXT;
+      ALTER TABLE usage_stats ADD COLUMN prompt_chars INTEGER;
+      ALTER TABLE usage_stats ADD COLUMN tool_calls_count INTEGER;
+      ALTER TABLE usage_stats ADD COLUMN tool_summary_json TEXT;
+      ALTER TABLE usage_stats ADD COLUMN xkeel_version TEXT;
+      ALTER TABLE usage_stats ADD COLUMN xkeel_git_sha TEXT;
+      ALTER TABLE usage_stats ADD COLUMN prompt_hash TEXT;
+      ALTER TABLE usage_stats ADD COLUMN policy_hash TEXT;
+      CREATE INDEX idx_usage_purpose ON usage_stats(turn_purpose, started_at);
+      CREATE INDEX idx_usage_sha ON usage_stats(xkeel_git_sha);
+      ALTER TABLE tasks ADD COLUMN queued_ms INTEGER;
+      ALTER TABLE tasks ADD COLUMN setup_ms INTEGER;
+      ALTER TABLE tasks ADD COLUMN running_ms INTEGER;
+      ALTER TABLE tasks ADD COLUMN verifying_ms INTEGER;
+      ALTER TABLE tasks ADD COLUMN waiting_ms INTEGER;
+      ALTER TABLE tasks ADD COLUMN task_kind TEXT;
+      ALTER TABLE tasks ADD COLUMN reject_reason_code TEXT;
+      ALTER TABLE tasks ADD COLUMN cancel_reason_code TEXT;
+      ALTER TABLE tasks ADD COLUMN xkeel_git_sha TEXT;
+      ALTER TABLE tasks ADD COLUMN policy_hash TEXT;
+      ALTER TABLE plans ADD COLUMN cancel_reason_code TEXT;
+      ALTER TABLE plans ADD COLUMN freeze_verdict TEXT;
+      ALTER TABLE plans ADD COLUMN xkeel_git_sha TEXT;
+    `,
+  },
 ];
 
 /** 迁移前备份（Phase 3c E7）：换新版安装包就等于在真实数据上跑迁移，降级又会被拒绝，备份是唯一的回退途径 */

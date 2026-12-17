@@ -11,6 +11,8 @@
 import { closeSync, mkdirSync, openSync, readdirSync, rmSync, writeSync } from 'node:fs';
 import path from 'node:path';
 
+import { auditEnvFromEnv, resolveEffectiveAudit } from './audit.ts';
+
 export type RawDirection = 'in' | 'out' | 'stderr';
 
 export interface RawLogWriter {
@@ -33,6 +35,18 @@ export interface RawLogOptions {
 export const REDACTED = '[已脱敏]';
 const SECRET_KEY = /^(authorization|proxy-authorization|bearer|token|access_token|refresh_token|id_token|api_key|apikey|x-api-key|password|secret|cookie|set-cookie|http_headers|headers|env)$/i;
 const BEARER_RE = /(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi;
+/** 常见密钥值级兜底正则（捕获夹在普通文本/命令/JSON 字符串中的凭据；用非字母数字左边界避免漏拦 KEY_sk-...） */
+const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:\\n|[\s\S])*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g,
+  /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g,
+  /(?<![A-Za-z0-9])sk-(?:proj-)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
+  /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])/g,
+  /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9])/g,
+  /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![0-9A-Z])/g,
+  /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])/g,
+  /(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g,
+];
 const DAY_DIR = /^\d{8}$/;
 
 function redactValue(v: unknown): unknown {
@@ -57,7 +71,9 @@ export function redactLine(line: string, secrets: readonly string[]): string {
     }
   }
   for (const s of secrets) if (s.length >= 8) out = out.split(s).join(REDACTED);
-  return out.replace(BEARER_RE, `$1${REDACTED}`);
+  out = out.replace(BEARER_RE, `$1${REDACTED}`);
+  for (const re of SECRET_VALUE_PATTERNS) out = out.replace(re, REDACTED);
+  return out;
 }
 
 const dayOf = (d: Date): string => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
@@ -77,12 +93,13 @@ export class RawLog {
     this.maxFileBytes = opts.maxFileBytes ?? 20 * 1024 * 1024;
   }
 
-  /** 从环境变量构造：XKEEL_RAW_LOG=off 关闭；XKEEL_RAW_LOG_DAYS 保留天数（正整数） */
+  /**
+   * 从环境变量构造（复用 audit.ts 单一解析逻辑，避免双套判定规则）。
+   */
   static fromEnv(dataDir: string, env: NodeJS.ProcessEnv = process.env): RawLog {
-    const days = env.XKEEL_RAW_LOG_DAYS;
-    const n = days === undefined || days === '' ? 14 : Number(days);
-    if (!Number.isInteger(n) || n <= 0) throw new Error('环境变量 XKEEL_RAW_LOG_DAYS 必须是正整数');
-    return new RawLog({ dataDir, enabled: env.XKEEL_RAW_LOG !== 'off', retentionDays: n });
+    const cfg = auditEnvFromEnv(env);
+    const effective = resolveEffectiveAudit(cfg);
+    return new RawLog({ dataDir, enabled: effective.recordRawLog, retentionDays: cfg.rawLogRetentionDays ?? 14 });
   }
 
   /** 某个轮次日志文件的路径（未开启或 turnId 不合法时为 null）；文件按开始日期归档 */
@@ -132,14 +149,14 @@ export class RawLog {
   }
 
   /** 删除超过保留天数的日期目录；返回删除的目录数 */
-  cleanup(now = new Date()): number {
+  cleanup(now = new Date(), retentionDays = this.retentionDays): number {
     let entries: string[];
     try {
       entries = readdirSync(this.root);
     } catch {
       return 0;
     }
-    const cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (this.retentionDays - 1));
+    const cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (retentionDays - 1));
     const keepFrom = dayOf(cutoff);
     let removed = 0;
     for (const name of entries) {

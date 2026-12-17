@@ -81,7 +81,7 @@ describe('ClaudeAdapter（假 claude 进程 + 真实 Hook 脚本）', () => {
     );
     assert.equal(events.some((e) => e.type === 'rate_limited'), false, '额度正常的 rate_limit_event 不算限流');
     const usage = events.find((e) => e.type === 'usage');
-    assert.deepEqual(usage, { type: 'usage', inputTokens: 15, outputTokens: 3, costUsd: 0.01 });
+    assert.deepEqual(usage, { type: 'usage', inputTokens: 15, outputTokens: 3, cacheReadTokens: 5, costUsd: 0.01 });
     const done = events.at(-1);
     assert.equal(done?.type, 'completed');
     assert.deepEqual(done?.type === 'completed' ? done.result?.changed_files : null, ['a.txt']);
@@ -233,7 +233,7 @@ describe('AgyAcpAdapter（假 ACP Server）', () => {
       events.filter((e) => e.type === 'usage'),
       [
         { type: 'usage', inputTokens: 7, outputTokens: 2 },
-        { type: 'usage', inputTokens: 7, outputTokens: 2 },
+        { type: 'usage', inputTokens: 7, outputTokens: 2, cacheReadTokens: 2, thoughtTokens: 1 },
       ],
     );
 
@@ -747,7 +747,7 @@ describe('原始事件日志（第 7 批）', () => {
     const dir = sandboxDir();
     const adapter = new CodexAdapter({ bin: fakeBin('fake-codex.ts'), codexHome: sandboxDir(), rawLog: new RawLog({ dataDir: root }) });
     closers.push(() => adapter.close());
-    const s = spec({ cwd: dir, mcpServers: mcp });
+    const s = spec({ cwd: dir, mcpServers: mcp, recordRawLog: true });
     await drive(adapter, s, () => true);
     const [file] = rawFiles(root);
     assert.ok(file && file.endsWith(`${s.turnId}.jsonl`));
@@ -762,7 +762,7 @@ describe('原始事件日志（第 7 批）', () => {
     const dir = sandboxDir();
     const adapter = new AgyAcpAdapter({ bin: fakeBin('fake-agy.ts'), rawLog: new RawLog({ dataDir: root }) });
     closers.push(() => adapter.close());
-    await drive(adapter, spec({ cwd: dir, mcpServers: mcp }), () => true);
+    await drive(adapter, spec({ cwd: dir, mcpServers: mcp, recordRawLog: true }), () => true);
     const [file] = rawFiles(root);
     assert.ok(file);
     const lines = await rawLines(file, ['in', 'out']);
@@ -775,12 +775,49 @@ describe('原始事件日志（第 7 批）', () => {
     const dir = sandboxDir();
     const adapter = new ClaudeAdapter({ bin: fakeBin('fake-claude.ts'), hookTimeoutSec: 30, rawLog: new RawLog({ dataDir: root }) });
     closers.push(() => adapter.close());
-    await drive(adapter, spec({ cwd: dir, env: { FAKE_MODE: 'crash' }, mcpServers: mcp, mode: 'manager' }), () => true);
+    await drive(adapter, spec({ cwd: dir, env: { FAKE_MODE: 'crash' }, mcpServers: mcp, mode: 'manager', recordRawLog: true }), () => true);
     const [file] = rawFiles(root);
     assert.ok(file);
     const lines = await rawLines(file, ['in', 'stderr']);
     assert.ok(lines.some((l) => l.dir === 'stderr' && l.line === 'boom'));
     assert.ok(lines.some((l) => l.dir === 'in'));
     assertSafe(file);
+  });
+
+  it('M1.5 P0：Claude / agy 透传缓存与思考链 Token 细分且缺省 recordRawLog 为 fail-closed 不创建日志；Codex 缺失子字段保持 undefined', async () => {
+    const root = sandboxDir();
+    const dir = sandboxDir();
+    const rawLog = new RawLog({ dataDir: root });
+
+    // 故意省略 recordRawLog，验证 fail-closed（缺省 false）绝不创建 runs/
+    const claude = new ClaudeAdapter({ bin: fakeBin('fake-claude.ts'), hookTimeoutSec: 30, rawLog });
+    closers.push(() => claude.close());
+    const cEvents = await drive(claude, spec({ cwd: dir }), () => true);
+    const cUsage = cEvents.find((e) => e.type === 'usage');
+    assert.ok(cUsage && cUsage.type === 'usage');
+    assert.equal(cUsage.inputTokens, 15, '总 inputTokens 保持 10 + 5');
+    assert.equal(cUsage.cacheReadTokens, 5);
+    assert.equal(cUsage.cacheWriteTokens, undefined);
+
+    const agy = new AgyAcpAdapter({ bin: fakeBin('fake-agy.ts'), rawLog });
+    closers.push(() => agy.close());
+    const aEvents = await drive(agy, spec({ cwd: dir }), () => true);
+    const aUsage = aEvents.find((e) => e.type === 'usage');
+    assert.ok(aUsage && aUsage.type === 'usage');
+    assert.equal(aUsage.inputTokens, 7, '总 inputTokens 保持 5 + 2');
+    assert.equal(aUsage.outputTokens, 2, '总 outputTokens 保持 1 + 1');
+    assert.equal(aUsage.cacheReadTokens, 2);
+    assert.equal(aUsage.thoughtTokens, 1);
+
+    const codex = new CodexAdapter({ bin: fakeBin('fake-codex.ts'), codexHome: sandboxDir(), rawLog });
+    closers.push(() => codex.close());
+    const xEvents = await drive(codex, spec({ cwd: dir }), () => true);
+    const xUsage = xEvents.find((e) => e.type === 'usage');
+    assert.ok(xUsage && xUsage.type === 'usage');
+    assert.equal(xUsage.inputTokens, 10);
+    assert.equal(xUsage.cacheReadTokens, undefined);
+    assert.equal(xUsage.thoughtTokens, undefined);
+
+    assert.equal(existsSync(path.join(root, 'runs')), false, '缺省 recordRawLog 时三家适配器均不得创建 runs/ 目录（fail-closed）');
   });
 });

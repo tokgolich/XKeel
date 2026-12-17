@@ -9,7 +9,18 @@ import { parseArgs } from 'node:util';
 
 import { detectAdapters } from './adapters/registry.ts';
 import { attachHostControl, hostLine, hostModeOf } from './host.ts';
-import { ConfigError, DEFAULT_LIMITS, limitsFromEnv, resolveDataDir, startDaemon, webDirFromEnv, type RunningDaemon } from './index.ts';
+import {
+  auditEnvFromEnv,
+  ConfigError,
+  DEFAULT_LIMITS,
+  limitsFromEnv,
+  resolveAuditStatus,
+  resolveDataDir,
+  shouldAttachRawLog,
+  startDaemon,
+  webDirFromEnv,
+  type RunningDaemon,
+} from './index.ts';
 import { RawLog } from './runtime/raw-log.ts';
 import { XKEEL_VERSION } from './version.ts';
 
@@ -37,7 +48,17 @@ const webDir = webDirFromEnv();
 const only = process.env.XKEEL_ADAPTERS?.split(',').map((s) => s.trim()).filter(Boolean);
 console.log(`[xkeel] XKeel ${XKEEL_VERSION}：正在检测本机 Agent 工具…`);
 const sandboxOff = process.env.XKEEL_AGENT_SANDBOX === 'off';
-const rawLog = RawLog.fromEnv(dataDir);
+let auditEnv;
+try {
+  auditEnv = auditEnvFromEnv(process.env);
+} catch (e) {
+  if (hostMode) console.log(hostLine('FATAL', { code: 'config_invalid' }));
+  console.error(`[xkeel] ${e instanceof Error ? e.message : String(e)}`);
+  process.exit(1);
+}
+// 仅在未设置全局急停且未显式禁用 XKEEL_RAW_LOG=off 时挂载 RawLog 实例（构造不落盘；由单轮 recordRawLog 门控）
+const rawLog = shouldAttachRawLog(auditEnv) ? new RawLog({ dataDir, retentionDays: auditEnv.rawLogRetentionDays ?? 14 }) : null;
+const initialAudit = resolveAuditStatus(auditEnv);
 const { adapters, tools, sandboxed } = await detectAdapters({
   approvalWaitMs: limitsFromEnv().approvalWaitMs ?? DEFAULT_LIMITS.approvalWaitMs,
   osSandbox: sandboxOff ? null : { protectDirs: [dataDir] },
@@ -54,9 +75,9 @@ console.log(
     : `[xkeel] ⚠️ Agent 进程未启用 OS 沙箱（${sandboxOff ? 'XKEEL_AGENT_SANDBOX=off' : '当前平台不支持 sandbox-exec'}），安全只依赖意图层拦截`,
 );
 console.log(
-  rawLog.enabled
-    ? `[xkeel] 原始事件日志：${rawLog.root}（已脱敏，保留 ${rawLog.retentionDays} 天；XKEEL_RAW_LOG=off 关闭）`
-    : '[xkeel] 原始事件日志已关闭（XKEEL_RAW_LOG=off）',
+  initialAudit.level === 'off' && !initialAudit.rawLogEnabled
+    ? '[xkeel] 本地审计与原始事件日志默认关闭（设置 XKEEL_AUDIT_LEVEL=metrics 仅记录轻量结构化埋点，或 full 同时开启强脱敏原始帧日志）'
+    : `[xkeel] 本地审计：level=${initialAudit.level}，原始事件日志=${initialAudit.rawLogEnabled ? `${path.join(dataDir, 'runs')}（已脱敏，保留 ${initialAudit.rawLogRetentionDays} 天）` : '关闭'}${initialAudit.eventsRetentionDays ? `，events 保留 ${initialAudit.eventsRetentionDays} 天` : '，events 不自动清理'}`,
 );
 let daemon: RunningDaemon;
 try {
@@ -67,6 +88,7 @@ try {
     adapters,
     tools,
     rawLog,
+    auditEnv,
     webDir,
   });
 } catch (e) {
@@ -84,6 +106,17 @@ if (daemon.mode === 'setup') {
   console.log(`[xkeel] 还没有公司：已进入创建向导模式，打开下面的登录链接完成创建（默认公司目录 ${daemon.companyDir}）`);
 } else {
   console.log(`[xkeel] 公司目录：${daemon.companyDir}`);
+  const effectiveAudit = daemon.orchestrator.auditStatus();
+  if (
+    effectiveAudit.level !== initialAudit.level ||
+    effectiveAudit.rawLogEnabled !== initialAudit.rawLogEnabled ||
+    effectiveAudit.eventsRetentionDays !== initialAudit.eventsRetentionDays ||
+    effectiveAudit.rawLogRetentionDays !== initialAudit.rawLogRetentionDays
+  ) {
+    console.log(
+      `[xkeel] 本地审计（含公司配置）：level=${effectiveAudit.level}，原始事件日志=${effectiveAudit.rawLogEnabled ? `开启（保留 ${effectiveAudit.rawLogRetentionDays} 天）` : '关闭'}${effectiveAudit.eventsRetentionDays ? `，events 保留 ${effectiveAudit.eventsRetentionDays} 天` : '，events 不自动清理'}`,
+    );
+  }
 }
 if (!adapters.size) console.log('[xkeel] 提示：没有可用的 Agent 工具，任务会停在 QUEUED。安装并登录 claude、agy 或 codex 后重启 Daemon。');
 

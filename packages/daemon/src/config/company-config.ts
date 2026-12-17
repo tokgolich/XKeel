@@ -73,6 +73,16 @@ export const CompanySchema = z
       .object({ enabled: z.boolean().default(true) })
       .strict()
       .default({ enabled: true }),
+    /** 本地审计埋点与保留期（M1.5 P0，默认关闭，100% 纯本地无远程上报） */
+    audit: z
+      .object({
+        level: z.enum(['off', 'metrics', 'full']).default('off'),
+        rawLogRetentionDays: z.number().int().min(1).max(365).default(14),
+        /** 可选：显式设置正整数时按天滚动清理旧 events；未设置则不自动删除 */
+        eventsRetentionDays: z.number().int().min(1).max(3650).optional(),
+      })
+      .strict()
+      .default({ level: 'off', rawLogRetentionDays: 14 }),
   })
   .strict();
 
@@ -98,6 +108,8 @@ export const ProjectSchema = z
       .default({ copy: [] }),
     /** 项目默认执行模式（unsandboxed 绝不写入项目 YAML，仅保存在 Daemon 本地 SQLite） */
     executionMode: z.enum(['guarded', 'auto_in_sandbox'], { message: '只允许 guarded 或 auto_in_sandbox（unsandboxed 仅支持在控制台授权）' }).default('guarded'),
+    /** 可选：单项目本地审计档位覆盖（全局显式设置 XKEEL_AUDIT_LEVEL=off 急停时不得提升） */
+    auditLevel: z.enum(['off', 'metrics', 'full']).optional(),
     /** 项目手动沙箱路径白名单（仅启用 OS 沙箱时生效，禁止与受保护目录、凭据目录、真实 .xkeel 或 dataDir 重叠） */
     sandbox: z
       .object({

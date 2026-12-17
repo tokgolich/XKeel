@@ -304,7 +304,7 @@ export class GenericAcpAdapter implements AgentRuntimeAdapter {
             ...(sbxPlan.extraWritePaths ? { extraWritePaths: sbxPlan.extraWritePaths } : {}),
           })
         : null;
-    const raw = this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null;
+    const raw = spec.recordRawLog === true ? (this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null) : null;
     const env = agentEnv({ ...spec.env, ...sbxPlan.cacheEnv, ...(sbx ? { TMPDIR: sbx.tmpDir } : {}) });
     const proc = sbx ? spawnAgent(sbx.bin, sbx.args, { cwd: spec.cwd, env, raw }) : spawnAgent(this.bin, args, { cwd: spec.cwd, env, raw });
 
@@ -449,10 +449,23 @@ export class GenericAcpAdapter implements AgentRuntimeAdapter {
         const r = await call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] }, null);
         const u = (r.usage ?? {}) as Record<string, unknown>;
         const num = (v: unknown): number => (typeof v === 'number' ? v : 0);
-        const inputTokens = num(u.inputTokens) + num(u.cachedReadTokens) + num(u.cachedWriteTokens);
-        const outputTokens = num(u.outputTokens) + num(u.thoughtTokens);
+        const optNum = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined);
+        const cacheReadTokens = optNum(u.cachedReadTokens);
+        const cacheWriteTokens = optNum(u.cachedWriteTokens);
+        const thoughtTokens = optNum(u.thoughtTokens);
+        const inputTokens = num(u.inputTokens) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0);
+        const outputTokens = num(u.outputTokens) + (thoughtTokens ?? 0);
         lastTokens = inputTokens + outputTokens;
-        if (lastTokens > 0) queue.push({ type: 'usage', inputTokens, outputTokens });
+        if (lastTokens > 0) {
+          queue.push({
+            type: 'usage',
+            inputTokens,
+            outputTokens,
+            ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+            ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+            ...(thoughtTokens !== undefined ? { thoughtTokens } : {}),
+          });
+        }
         return String(r.stopReason ?? '');
       };
 

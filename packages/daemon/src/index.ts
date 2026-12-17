@@ -11,6 +11,26 @@ import type { DetectedTool } from './adapters/registry.ts';
 import { BotChatDesk } from './company/bot-chat.ts';
 import { discoverCompanyDir, persistCompanyPointer } from './cli/company-discovery.ts';
 import { AutomationScheduler } from './runtime/automations.ts';
+import {
+  auditEnvFromEnv,
+  resolveAuditStatus,
+  resolveBuildAnchor,
+  resolveEffectiveAudit,
+  shouldAttachRawLog,
+  warmupBuildAnchor,
+  type AuditEnvConfig,
+  type AuditLevel,
+  type AuditStatusSnapshot,
+  type BuildAnchor,
+  type CompanyAuditConfig,
+  type EffectiveAudit,
+  type FreezeVerdict,
+  type ReasonCode,
+  type TaskKind,
+  type TaskPhase,
+  type ToolCallSummary,
+  type TurnPurpose,
+} from './runtime/audit.ts';
 import { ProposalDesk } from './company/proposals.ts';
 import { ConfigStore } from './config/company-config.ts';
 import { createCompany } from './config/company-repo.ts';
@@ -36,6 +56,8 @@ export { serve, serveUnix } from './http/node-server.ts';
 export { runCli } from './cli/commands.ts';
 export { SupervisorController, buildSecureNodeArgs, spawnBackgroundSupervisor } from './cli/supervisor.ts';
 export { discoverCompanyDir, ensureCompanyInitialized, assertNoCompanyConflict, CompanyDiscoveryError } from './cli/company-discovery.ts';
+export { auditEnvFromEnv, resolveAuditStatus, resolveBuildAnchor, resolveEffectiveAudit, shouldAttachRawLog };
+export type { AuditEnvConfig, AuditLevel, AuditStatusSnapshot, BuildAnchor, CompanyAuditConfig, EffectiveAudit, FreezeVerdict, ReasonCode, TaskKind, TaskPhase, ToolCallSummary, TurnPurpose };
 export type { ApprovalRow, BossOverride, BotThreadRow, ChatImageAttachment, ChatMessage, ChatMessageMeta, ChatStepSummary, PlanRow, ProposalRow, TaskRow, UsageGroup, UsageGroupBy, UsageTotals } from './db/store.ts';
 export type { StoredEvent } from './events/bus.ts';
 export type { KnowledgeHit } from './company/knowledge.ts';
@@ -60,6 +82,10 @@ export interface DaemonOptions {
   readonly watchConfig?: boolean;
   /** 原始事件日志（适配器写入；这里负责过期清理，并在轮次开始事件里给出文件路径） */
   readonly rawLog?: RawLog | null;
+  /** M1.5 P0 本地审计环境变量配置（未传时默认关闭；若仅显式传入启用的 rawLog 则保留兼容开启） */
+  readonly auditEnv?: AuditEnvConfig;
+  /** 可注入构建锚点（测试非 Git 环境用） */
+  readonly buildAnchor?: BuildAnchor;
   /** 本地 CLI Unix Socket（默认 true 按 resolveCliSocketPath(dataDir) 自动监听；传 false 关闭） */
   readonly cliSocket?: boolean | string;
 }
@@ -158,14 +184,28 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
 
   const bus = new EventBus();
   const store = new Store(path.join(dataDir, 'xkeel.db'), bus);
-  // 原始事件日志：启动时和之后每天清理一次过期目录
+  // 原始事件日志与可选 events 保留期：启动时和之后每天清理一次过期记录
+  // 缺省 auditEnv 时读取 process.env（RawLog 实例仅表示具备写盘能力，绝不自动抬升审计档位；N-1 / M-2）
   const rawLog = options.rawLog ?? null;
+  const effectiveAuditEnv: AuditEnvConfig = options.auditEnv ?? auditEnvFromEnv(process.env);
+  let running: Booted | null = null;
   const cleanRawLog = (): void => {
-    if (!rawLog?.enabled) return;
-    try {
-      rawLog.cleanup();
-    } catch (e) {
-      console.error('[xkeel] 原始事件日志清理失败：', e);
+    const companyAudit = (running as Booted | null)?.config.snapshot.company.audit;
+    const rawDays = effectiveAuditEnv.rawLogRetentionDays ?? companyAudit?.rawLogRetentionDays ?? rawLog?.retentionDays ?? 14;
+    if (rawLog?.enabled) {
+      try {
+        rawLog.cleanup(new Date(), rawDays);
+      } catch (e) {
+        console.error('[xkeel] 原始事件日志清理失败：', e);
+      }
+    }
+    const eventsDays = effectiveAuditEnv.eventsRetentionDays ?? companyAudit?.eventsRetentionDays ?? null;
+    if (eventsDays !== null && eventsDays > 0) {
+      try {
+        store.pruneEventsOlderThan(eventsDays);
+      } catch (e) {
+        console.error('[xkeel] 历史事件清理失败：', e);
+      }
     }
   };
   cleanRawLog();
@@ -178,7 +218,6 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   const workflow = new Workflow(store);
   let port = options.port ?? 3737;
   const webDir = options.webDir === undefined ? DEFAULT_WEB_DIR : options.webDir;
-  let running: Booted | null = null;
 
   /** 加载公司配置并启动编排器（启动时或向导完成后各调用一次） */
   const boot = (): Booted => {
@@ -199,11 +238,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       mcpUrl: () => `http://127.0.0.1:${port}/mcp`,
       limits: { ...limitsFromEnv(), ...options.limits },
       rawLog: rawLog?.enabled ? rawLog : null,
+      auditEnv: effectiveAuditEnv,
+      ...(options.buildAnchor ? { buildAnchor: options.buildAnchor } : {}),
     });
     const proposals = new ProposalDesk({ store, config, orchestrator, dataDir });
     const chief = new BotChatDesk({ store, bus, config, orchestrator, proposals, mcpUrl: () => `http://127.0.0.1:${port}/mcp` });
     const automations = new AutomationScheduler({ store, bus, config, orchestrator, ...(options.automationClock ? { now: options.automationClock, autoTick: false } : {}) });
     running = { config, orchestrator, chief, automations };
+    if (!options.buildAnchor && resolveEffectiveAudit(effectiveAuditEnv, config.snapshot.company.audit).level !== 'off') {
+      warmupBuildAnchor();
+    }
     if (options.watchConfig ?? true) config.watch();
     return running;
   };
@@ -234,7 +278,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   const hasCompany = existsSync(path.join(companyDir, '.xkeel', 'company.yaml'));
   try {
     // 有 company.yaml 但配置无效：仍然抛 ConfigError（不进向导，避免覆盖老板的配置）
-    if (hasCompany) boot();
+    if (hasCompany) {
+      boot();
+      // boot 后再执行一次清理，确保 company.yaml 内的 audit.eventsRetentionDays / rawLogRetentionDays 立即生效
+      cleanRawLog();
+    }
   } catch (e) {
     store.close();
     throw e;

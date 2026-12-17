@@ -6,6 +6,7 @@
  * Unix Socket 与系统服务的硬隔离由 §6.4 OS 级沙箱承担。
  * 项目自定义规则只能收紧、不能放宽；`HARD_DENY` 在任何执行档位（含 `unsandboxed`）下均不可跳过。
  */
+import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
@@ -1723,4 +1724,33 @@ export class RiskPolicyEngine {
       matches,
     };
   }
+}
+
+let cachedPolicyFingerprint: string | null = null;
+
+/**
+ * 计算当前内置风控规则集与判定逻辑的稳定指纹（SHA-256 前 16 位，惰性缓存一次）。
+ * 纯内存序列化，不读源文件，在源码直跑与 rolldown 打包后的桌面端均稳定可用。
+ */
+export function riskPolicyFingerprint(): string {
+  if (cachedPolicyFingerprint) return cachedPolicyFingerprint;
+  const payload = JSON.stringify({
+    v: 1,
+    protectedHomeDirs: PROTECTED_HOME_DIRS,
+    agentCredentialPaths: AGENT_CREDENTIAL_PATHS,
+    sensitiveFileRe: SENSITIVE_FILE_RE.source,
+    unsafeAutoRmRe: UNSAFE_AUTO_RM_RE.source,
+    allowedGit: [...ALLOWED_GIT_SUBCOMMANDS].sort(),
+    checkedGit: [...CHECKED_GIT_SUBCOMMANDS].sort(),
+    knownBuiltinGit: [...KNOWN_BUILTIN_GIT_SUBCOMMANDS].sort(),
+    gitGlobalValueFlags: [...GIT_GLOBAL_VALUE_FLAGS].sort(),
+    systemTopDirs: [...SYSTEM_TOP_DIRS].sort(),
+    safeGitCKeyRe: SAFE_GIT_C_KEY_RE.source,
+    dangerousGitEnvKeyRe: DANGEROUS_GIT_ENV_KEY_RE.source,
+    evaluate: RiskPolicyEngine.prototype.evaluate.toString(),
+    evaluateFile: evaluateFileMatches.toString(),
+    evaluateBash: evaluateBashMatches.toString(),
+  });
+  cachedPolicyFingerprint = createHash('sha256').update(payload).digest('hex').slice(0, 16);
+  return cachedPolicyFingerprint;
 }

@@ -67,6 +67,7 @@ describe('真实适配器全链路（XKEEL_LIVE_ADAPTERS）', () => {
         watchConfig: false,
         adapters: new Map([[key, adapter]]),
         limits: { managerDebounceMs: 10, maxManagerWakes: 6 },
+        auditEnv: { level: 'full', rawLog: 'on', rawLogRetentionDays: 14, eventsRetentionDays: null },
       });
       cleanups.push(() => d.close());
       const base = `http://127.0.0.1:${d.port}`;

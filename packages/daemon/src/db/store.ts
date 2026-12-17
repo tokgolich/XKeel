@@ -8,9 +8,10 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import type { ExecutionMode, InputTrust, PlanCtx, PlanState, TaskCtx, TaskState } from '@xkeel/core';
+import { PLAN_TERMINAL_STATES, TASK_TERMINAL_STATES, type ExecutionMode, type InputTrust, type PlanCtx, type PlanState, type TaskCtx, type TaskState } from '@xkeel/core';
 
 import type { EventBus, StoredEvent } from '../events/bus.ts';
+import type { FreezeVerdict, ReasonCode, TaskKind, TaskPhase, ToolCallSummary, TurnPurpose } from '../runtime/audit.ts';
 import { migrate } from './migrations.ts';
 
 export interface PlanRow {
@@ -36,6 +37,12 @@ export interface PlanRow {
   readonly maxCrashResumes: number;
   /** 安全事后核对异常冻结原因（非 null 时阻断派发、合并与外部认领；迁移 v9） */
   readonly frozenReason: string | null;
+  /** 可选：老板取消计划时的结构化原因码（M1.5 P0，迁移 v10） */
+  readonly cancelReasonCode?: ReasonCode | null;
+  /** 可选：安全冻结解冻时的误报裁决（M1.5 P0，迁移 v10） */
+  readonly freezeVerdict?: FreezeVerdict | null;
+  /** 创建时 XKeel 仓库 Git short SHA（仅审计开启时写入，迁移 v10） */
+  readonly xkeelGitSha?: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -88,6 +95,17 @@ export interface TaskRow {
   readonly pendingNote: string | null;
   /** NEEDS_INPUT 的问题已升级给老板的时间（主管答不了 / 主管不可用）；主管统筹的任务只有升级后才进老板收件箱 */
   readonly escalatedAt: string | null;
+  /** 5 段耗时拆解（毫秒；仅审计开启时写入，迁移 v10） */
+  readonly queuedMs?: number | null;
+  readonly setupMs?: number | null;
+  readonly runningMs?: number | null;
+  readonly verifyingMs?: number | null;
+  readonly waitingMs?: number | null;
+  readonly taskKind?: TaskKind | null;
+  readonly rejectReasonCode?: ReasonCode | null;
+  readonly cancelReasonCode?: ReasonCode | null;
+  readonly xkeelGitSha?: string | null;
+  readonly policyHash?: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -243,6 +261,9 @@ interface RawPlan {
   overnight_deadline_at?: string | null;
   max_crash_resumes?: number;
   frozen_reason?: string | null;
+  cancel_reason_code?: string | null;
+  freeze_verdict?: string | null;
+  xkeel_git_sha?: string | null;
   title: string;
   goal: string;
   state: string;
@@ -275,6 +296,16 @@ interface RawTask {
   wall_clock_ms?: number | null;
   pending_note: string | null;
   escalated_at: string | null;
+  queued_ms?: number | null;
+  setup_ms?: number | null;
+  running_ms?: number | null;
+  verifying_ms?: number | null;
+  waiting_ms?: number | null;
+  task_kind?: string | null;
+  reject_reason_code?: string | null;
+  cancel_reason_code?: string | null;
+  xkeel_git_sha?: string | null;
+  policy_hash?: string | null;
   plan_id: string;
   title: string;
   brief: string;
@@ -334,6 +365,9 @@ const toPlan = (r: RawPlan): PlanRow => ({
   overnightDeadlineAt: r.overnight_deadline_at ?? null,
   maxCrashResumes: r.max_crash_resumes ?? 3,
   frozenReason: r.frozen_reason ?? null,
+  ...(r.cancel_reason_code !== undefined ? { cancelReasonCode: r.cancel_reason_code as ReasonCode | null } : {}),
+  ...(r.freeze_verdict !== undefined ? { freezeVerdict: r.freeze_verdict as FreezeVerdict | null } : {}),
+  ...(r.xkeel_git_sha !== undefined ? { xkeelGitSha: r.xkeel_git_sha } : {}),
   title: r.title,
   goal: r.goal,
   state: r.state as PlanState,
@@ -395,6 +429,16 @@ const toTask = (r: RawTask): TaskRow => ({
   wallClockMs: r.wall_clock_ms ?? null,
   pendingNote: r.pending_note,
   escalatedAt: r.escalated_at ?? null,
+  ...(r.queued_ms !== undefined ? { queuedMs: r.queued_ms } : {}),
+  ...(r.setup_ms !== undefined ? { setupMs: r.setup_ms } : {}),
+  ...(r.running_ms !== undefined ? { runningMs: r.running_ms } : {}),
+  ...(r.verifying_ms !== undefined ? { verifyingMs: r.verifying_ms } : {}),
+  ...(r.waiting_ms !== undefined ? { waitingMs: r.waiting_ms } : {}),
+  ...(r.task_kind !== undefined ? { taskKind: r.task_kind as TaskKind | null } : {}),
+  ...(r.reject_reason_code !== undefined ? { rejectReasonCode: r.reject_reason_code as ReasonCode | null } : {}),
+  ...(r.cancel_reason_code !== undefined ? { cancelReasonCode: r.cancel_reason_code as ReasonCode | null } : {}),
+  ...(r.xkeel_git_sha !== undefined ? { xkeelGitSha: r.xkeel_git_sha } : {}),
+  ...(r.policy_hash !== undefined ? { policyHash: r.policy_hash } : {}),
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -524,6 +568,24 @@ export interface UsageStart {
   readonly projectId: string | null;
   readonly planId: string | null;
   readonly taskId: string | null;
+  /** 以下为 M1.5 P0 本地审计扩展字段；off 档不传（落库保持 NULL） */
+  readonly audit?: {
+    readonly turnPurpose?: TurnPurpose | null;
+    readonly resumed?: boolean | null;
+    readonly effort?: string | null;
+    readonly executionMode?: ExecutionMode | null;
+    readonly promptChars?: number | null;
+    readonly xkeelVersion?: string | null;
+    readonly xkeelGitSha?: string | null;
+    readonly promptHash?: string | null;
+    readonly policyHash?: string | null;
+  };
+}
+
+export interface UsageBreakdown {
+  readonly cacheReadTokens?: number | undefined;
+  readonly cacheWriteTokens?: number | undefined;
+  readonly thoughtTokens?: number | undefined;
 }
 
 export interface UsageTotals {
@@ -1337,35 +1399,223 @@ export class Store {
 
   /** 轮次开始时登记一行（outcome=running）；Daemon 中途崩溃也不会漏记已花的额度 */
   startUsage(u: UsageStart): void {
+    const a = u.audit;
+    if (!a) {
+      this.db
+        .prepare(
+          `INSERT INTO usage_stats (turn_id, kind, adapter, model, employee_id, project_id, plan_id, task_id, started_at, outcome)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running')`,
+        )
+        .run(u.turnId, u.kind, u.adapter, u.model, u.employeeId, u.projectId, u.planId, u.taskId, new Date().toISOString());
+      return;
+    }
     this.db
       .prepare(
-        `INSERT INTO usage_stats (turn_id, kind, adapter, model, employee_id, project_id, plan_id, task_id, started_at, outcome)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running')`,
+        `INSERT INTO usage_stats (
+           turn_id, kind, adapter, model, employee_id, project_id, plan_id, task_id, started_at, outcome,
+           turn_purpose, resumed, effort, execution_mode, prompt_chars, xkeel_version, xkeel_git_sha, prompt_hash, policy_hash
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(u.turnId, u.kind, u.adapter, u.model, u.employeeId, u.projectId, u.planId, u.taskId, new Date().toISOString());
+      .run(
+        u.turnId,
+        u.kind,
+        u.adapter,
+        u.model,
+        u.employeeId,
+        u.projectId,
+        u.planId,
+        u.taskId,
+        new Date().toISOString(),
+        a.turnPurpose ?? null,
+        a.resumed === null || a.resumed === undefined ? null : a.resumed ? 1 : 0,
+        a.effort ?? null,
+        a.executionMode ?? null,
+        a.promptChars === null || a.promptChars === undefined ? null : Math.max(0, Math.round(a.promptChars)),
+        a.xkeelVersion ?? null,
+        a.xkeelGitSha ?? null,
+        a.promptHash ?? null,
+        a.policyHash ?? null,
+      );
   }
 
-  /** 累加一次 usage 事件（各适配器的 usage 都是增量） */
-  addUsage(turnId: string, inputTokens: number, outputTokens: number, costUsd: number | undefined): void {
+  /** 补写运行中轮次的审计元数据（例如员工轮次在异步 prepare 后确定 resumed/effectiveMode/promptChars） */
+  patchUsageAudit(
+    turnId: string,
+    patch: {
+      readonly turnPurpose?: TurnPurpose;
+      readonly resumed?: boolean;
+      readonly executionMode?: ExecutionMode;
+      readonly promptChars?: number;
+    },
+  ): void {
+    const sets: string[] = [];
+    const args: Array<string | number> = [];
+    if (patch.turnPurpose !== undefined) {
+      sets.push('turn_purpose = ?');
+      args.push(patch.turnPurpose);
+    }
+    if (patch.resumed !== undefined) {
+      sets.push('resumed = ?');
+      args.push(patch.resumed ? 1 : 0);
+    }
+    if (patch.executionMode !== undefined) {
+      sets.push('execution_mode = ?');
+      args.push(patch.executionMode);
+    }
+    if (patch.promptChars !== undefined) {
+      sets.push('prompt_chars = ?');
+      args.push(Math.max(0, Math.round(patch.promptChars)));
+    }
+    if (!sets.length) return;
+    args.push(turnId);
+    this.db.prepare(`UPDATE usage_stats SET ${sets.join(', ')} WHERE turn_id = ?`).run(...args);
+  }
+
+  /** 累加一次 usage 事件（各适配器的 usage 都是增量）；breakdown 仅在审计开启时传入，未提供子字段保持 NULL */
+  addUsage(turnId: string, inputTokens: number, outputTokens: number, costUsd: number | undefined, breakdown?: UsageBreakdown): void {
+    const cleanOpt = (v: number | undefined): number | null => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.round(v)) : null);
+    const cr = cleanOpt(breakdown?.cacheReadTokens);
+    const cw = cleanOpt(breakdown?.cacheWriteTokens);
+    const th = cleanOpt(breakdown?.thoughtTokens);
+    if (cr === null && cw === null && th === null) {
+      this.db
+        .prepare(
+          `UPDATE usage_stats SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ?,
+             cost_usd = CASE WHEN ? IS NULL THEN cost_usd ELSE COALESCE(cost_usd, 0) + ? END
+           WHERE turn_id = ?`,
+        )
+        .run(Math.max(0, Math.round(inputTokens)), Math.max(0, Math.round(outputTokens)), costUsd ?? null, costUsd ?? null, turnId);
+      return;
+    }
     this.db
       .prepare(
-        `UPDATE usage_stats SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ?,
-           cost_usd = CASE WHEN ? IS NULL THEN cost_usd ELSE COALESCE(cost_usd, 0) + ? END
+        `UPDATE usage_stats SET
+           input_tokens = input_tokens + ?,
+           output_tokens = output_tokens + ?,
+           cost_usd = CASE WHEN ? IS NULL THEN cost_usd ELSE COALESCE(cost_usd, 0) + ? END,
+           cache_read_tokens = CASE WHEN ? IS NULL THEN cache_read_tokens ELSE COALESCE(cache_read_tokens, 0) + ? END,
+           cache_write_tokens = CASE WHEN ? IS NULL THEN cache_write_tokens ELSE COALESCE(cache_write_tokens, 0) + ? END,
+           thought_tokens = CASE WHEN ? IS NULL THEN thought_tokens ELSE COALESCE(thought_tokens, 0) + ? END
          WHERE turn_id = ?`,
       )
-      .run(Math.max(0, Math.round(inputTokens)), Math.max(0, Math.round(outputTokens)), costUsd ?? null, costUsd ?? null, turnId);
+      .run(
+        Math.max(0, Math.round(inputTokens)),
+        Math.max(0, Math.round(outputTokens)),
+        costUsd ?? null,
+        costUsd ?? null,
+        cr,
+        cr,
+        cw,
+        cw,
+        th,
+        th,
+        turnId,
+      );
   }
 
-  /** 轮次收尾；只更新仍是 running 的行（重复调用无副作用） */
-  endUsage(turnId: string, outcome: Exclude<UsageOutcome, 'running' | 'backfilled' | 'interrupted'>): void {
+  /** 轮次收尾；只更新仍是 running 的行（重复调用无副作用）；toolStats 仅在审计开启时传入 */
+  endUsage(
+    turnId: string,
+    outcome: Exclude<UsageOutcome, 'running' | 'backfilled' | 'interrupted'>,
+    toolStats?: { readonly count: number; readonly summary: ToolCallSummary },
+  ): void {
     const now = new Date();
+    if (!toolStats) {
+      this.db
+        .prepare(
+          `UPDATE usage_stats SET ended_at = ?, outcome = ?,
+             duration_ms = MAX(0, CAST(ROUND((julianday(?) - julianday(started_at)) * 86400000) AS INTEGER))
+           WHERE turn_id = ? AND outcome = 'running'`,
+        )
+        .run(now.toISOString(), outcome, now.toISOString(), turnId);
+      return;
+    }
     this.db
       .prepare(
         `UPDATE usage_stats SET ended_at = ?, outcome = ?,
-           duration_ms = MAX(0, CAST(ROUND((julianday(?) - julianday(started_at)) * 86400000) AS INTEGER))
+           duration_ms = MAX(0, CAST(ROUND((julianday(?) - julianday(started_at)) * 86400000) AS INTEGER)),
+           tool_calls_count = ?, tool_summary_json = ?
          WHERE turn_id = ? AND outcome = 'running'`,
       )
-      .run(now.toISOString(), outcome, now.toISOString(), turnId);
+      .run(now.toISOString(), outcome, now.toISOString(), Math.max(0, Math.round(toolStats.count)), JSON.stringify(toolStats.summary), turnId);
+  }
+
+  // ───────── M1.5 P0 本地审计辅助写入与清理 ─────────
+
+  /**
+   * 删除早于 retentionDays 天的过期 events 行（仅在显式配置正整数保留期后调用）。
+   * 仅清理 system 事件及已进入终态（或已不存在）的 plan / task 事件，避免误删仍在运行实体的历史事件；按批次删除避免长时间占用 WAL。
+   */
+  pruneEventsOlderThan(retentionDays: number, now: Date = new Date(), batchSize = 1000): number {
+    if (!Number.isInteger(retentionDays) || retentionDays <= 0) return 0;
+    const limit = Math.max(1, Math.min(10_000, Math.round(batchSize)));
+    const cutoff = new Date(now.getTime() - retentionDays * 24 * 3600_000).toISOString();
+    const planTerminalSql = PLAN_TERMINAL_STATES.map((s) => `'${s}'`).join(', ');
+    const taskTerminalSql = TASK_TERMINAL_STATES.map((s) => `'${s}'`).join(', ');
+    const stmt = this.db.prepare(
+      `DELETE FROM events
+       WHERE seq IN (
+         SELECT e.seq FROM events e
+         WHERE e.ts < ?
+           AND (
+             e.entity_type = 'system'
+             OR (e.entity_type = 'plan' AND NOT EXISTS (
+               SELECT 1 FROM plans p WHERE p.id = e.entity_id AND p.state NOT IN (${planTerminalSql})
+             ))
+             OR (e.entity_type = 'task' AND NOT EXISTS (
+               SELECT 1 FROM tasks t WHERE t.id = e.entity_id AND t.state NOT IN (${taskTerminalSql})
+             ))
+           )
+         ORDER BY e.seq
+         LIMIT ?
+       )`,
+    );
+    let total = 0;
+    while (true) {
+      const deleted = Number(stmt.run(cutoff, limit).changes);
+      total += deleted;
+      if (deleted < limit) break;
+    }
+    return total;
+  }
+
+  /** 累加任务 5 段耗时（毫秒）；deltaMs 非正则忽略 */
+  addTaskPhaseMs(taskId: string, phase: TaskPhase, deltaMs: number): void {
+    const ms = Math.round(deltaMs);
+    if (!Number.isFinite(ms) || ms < 0) return;
+    const col: Record<TaskPhase, string> = {
+      queued: 'queued_ms',
+      setup: 'setup_ms',
+      running: 'running_ms',
+      verifying: 'verifying_ms',
+      waiting: 'waiting_ms',
+    };
+    const column = col[phase];
+    this.db.prepare(`UPDATE tasks SET ${column} = COALESCE(${column}, 0) + ? WHERE id = ?`).run(ms, taskId);
+  }
+
+  setTaskAuditMeta(taskId: string, meta: { readonly taskKind?: TaskKind | null; readonly xkeelGitSha?: string | null; readonly policyHash?: string | null }): void {
+    this.db
+      .prepare('UPDATE tasks SET task_kind = COALESCE(task_kind, ?), xkeel_git_sha = COALESCE(xkeel_git_sha, ?), policy_hash = COALESCE(policy_hash, ?) WHERE id = ?')
+      .run(meta.taskKind ?? null, meta.xkeelGitSha ?? null, meta.policyHash ?? null, taskId);
+  }
+
+  setTaskReasonCode(taskId: string, kind: 'reject' | 'cancel', reasonCode: ReasonCode): void {
+    const col = kind === 'reject' ? 'reject_reason_code' : 'cancel_reason_code';
+    this.db.prepare(`UPDATE tasks SET ${col} = ? WHERE id = ?`).run(reasonCode, taskId);
+  }
+
+  setPlanAuditMeta(planId: string, meta: { readonly xkeelGitSha?: string | null }): void {
+    this.db.prepare('UPDATE plans SET xkeel_git_sha = COALESCE(xkeel_git_sha, ?) WHERE id = ?').run(meta.xkeelGitSha ?? null, planId);
+  }
+
+  setPlanReasonCode(planId: string, reasonCode: ReasonCode): void {
+    this.db.prepare('UPDATE plans SET cancel_reason_code = ? WHERE id = ?').run(reasonCode, planId);
+  }
+
+  setPlanFreezeVerdict(planId: string, verdict: FreezeVerdict): void {
+    this.db.prepare('UPDATE plans SET freeze_verdict = ? WHERE id = ?').run(verdict, planId);
   }
 
   /** Daemon 启动时调用：上次异常退出遗留的 running 行标为 interrupted（耗时未知，留空） */
