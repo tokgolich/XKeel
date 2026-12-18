@@ -1,5 +1,7 @@
 # @xkeel/web
 
+控制台前端开发与界面验收以 [2026-12-18 定稿原型](design/harbor/README.md) 为准。可直接打开 [离线交互版](design/harbor/index.html)。
+
 XKeel Web 控制台（React + Vite）。构建产物 `dist/` 由 Daemon 在 `http://127.0.0.1:3737/` 同源托管。设计见 [`docs/20261202-Web控制台设计.md`](../../docs/20261202-Web控制台设计.md)。
 
 ## 使用
