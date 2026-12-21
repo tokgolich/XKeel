@@ -351,7 +351,7 @@ function KnowledgeCreateModal(props: { readonly open: boolean; readonly overview
       </div>
       <form
         className="hb-stack"
-        style={{ gap: 0, flex: 1, minHeight: 0 }}
+        style={{ gap: 0, flex: 1, minHeight: 0, overflow: 'hidden' }}
         onSubmit={(e) => {
           e.preventDefault();
           submit();

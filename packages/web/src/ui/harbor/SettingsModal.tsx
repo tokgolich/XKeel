@@ -13,6 +13,7 @@ import { adapterLabel } from '../../lib/adapters.ts';
 import { apiGet, apiPatch } from '../../lib/api.ts';
 import type { SendKeyMode, StartViewMode } from '../../lib/harbor-prefs.ts';
 import { THEME_LABEL, type ThemeMode } from '../../lib/theme.ts';
+import { EXECUTION_MODE_LABEL } from '../../lib/trust.ts';
 import type {
   AuditLevel,
   AuditStatusResponse,
@@ -23,6 +24,7 @@ import type {
 } from '../../lib/types.ts';
 import { CanWrite, ErrorBox, fmtTime, Loadable } from '../common.tsx';
 import { go, useAction, useCache, useQuery, useTheme } from '../hooks.tsx';
+import { useCachedProjectTrusts } from '../ProjectTrust.tsx';
 import {
   IconActivity,
   IconAlertTriangle,
@@ -144,12 +146,14 @@ export function SettingsModal(props: SettingsModalProps) {
     if (!dlg) return;
     if (shell.settingsOpen && !dlg.open) {
       dlg.showModal();
-    } else if (!shell.settingsOpen && dlg.open) {
-      dlg.close();
+    } else if (!shell.settingsOpen) {
+      setMcpOpen(false);
+      if (dlg.open) dlg.close();
     }
   }, [shell.settingsOpen]);
 
   const handleClose = () => {
+    setMcpOpen(false);
     if (dialogRef.current?.open) dialogRef.current.close();
     shell.closeSettings();
   };
@@ -210,6 +214,14 @@ function SettingsModalBody(props: {
   const companyQuery = useQuery<CompanyApiResponse>('company-config', () => apiGet<CompanyApiResponse>('/api/company'));
   const auditQuery = useQuery<AuditStatusResponse>('audit-status', () => apiGet<AuditStatusResponse>('/api/audit/status'));
   const diagQuery = useQuery<DiagnosticsResponse>('diagnostics', () => apiGet<DiagnosticsResponse>('/api/diagnostics'));
+
+  // 私有缓存键 'company-config' 不在 SSE 映射内：每次打开弹窗或 overview 公司/项目配置变化时主动刷新已缓存快照（冷加载不重复双发）
+  const overviewConfigSig = `${o.company.name}|${o.company.mission ?? ''}|${o.company.autonomy.approvePlans}|${o.concurrency.limit}|${o.automations.enabled}|${o.projects.map((p) => `${p.id}:${p.name}:${p.executionMode ?? ''}`).join(',')}`;
+  useEffect(() => {
+    if (cache.get('company-config')?.status === 'ok') {
+      cache.invalidate('company-config');
+    }
+  }, [cache, overviewConfigSig]);
 
   const currentMeta = SETTINGS_NAV.find((item) => item.key === activeKey) ?? SETTINGS_NAV[0]!;
 
@@ -292,13 +304,7 @@ function SettingsModalBody(props: {
           <h2 className="hb-prefbody-title">{currentMeta.label}</h2>
 
           {activeKey === 'appearance' ? <AppearanceSection /> : null}
-          {activeKey === 'company' ? (
-            <CompanySection
-              overview={o}
-              canWrite={canWrite}
-              company={companyQuery.status === 'ok' ? companyQuery.data.company : null}
-            />
-          ) : null}
+          {activeKey === 'company' ? <CompanySection overview={o} canWrite={canWrite} /> : null}
           {activeKey === 'tools' ? (
             <ToolsSection overview={o} onOpenTools={() => onNavigate({ view: 'tools' })} onOpenMcp={onOpenMcp} />
           ) : null}
@@ -309,14 +315,14 @@ function SettingsModalBody(props: {
             <ConcurrencySection
               overview={o}
               canWrite={canWrite}
-              company={companyQuery.status === 'ok' ? companyQuery.data.company : null}
+              companyEntry={companyQuery}
+              onRetry={() => cache.invalidate('company-config')}
               onOpenUsage={() => onNavigate({ view: 'usage' })}
               onOpenSchedule={() => onNavigate({ view: 'schedule' })}
             />
           ) : null}
           {activeKey === 'audit' ? (
             <AuditSection
-              overview={o}
               canWrite={canWrite}
               companyEntry={companyQuery}
               auditEntry={auditQuery}
@@ -484,11 +490,7 @@ function AppearanceSection() {
 
 /* ── 2. 公司与工作区 ── */
 
-function CompanySection(props: {
-  readonly overview: Overview;
-  readonly canWrite: boolean;
-  readonly company: CompanyApiResponse['company'] | null;
-}) {
+function CompanySection(props: { readonly overview: Overview; readonly canWrite: boolean }) {
   const { overview: o, canWrite } = props;
   const [name, setName] = useState(o.company.name);
   const [mission, setMission] = useState(o.company.mission ?? '');
@@ -673,6 +675,7 @@ function ToolsSection(props: {
 
 function TrustSection(props: { readonly overview: Overview; readonly onOpenTrust: () => void }) {
   const { overview: o } = props;
+  const trustSummary = useCachedProjectTrusts(o, true);
   return (
     <div className="hb-stack">
       <div className="hb-card">
@@ -723,19 +726,40 @@ function TrustSection(props: { readonly overview: Overview; readonly onOpenTrust
 
       {o.projects.length > 0 ? (
         <section className="hb-pref-section">
-          <h3>项目配置模式概览</h3>
-          <div className="hb-card">
-            {o.projects.map((p) => (
-              <div key={p.id} className="hb-rule">
-                <div className="hb-fill">
-                  <strong>{p.name}</strong>
-                  <small><code>{p.id}</code></small>
+          <h3>项目实时生效执行模式（实测 /api/projects/:id/trust）</h3>
+          <div className="hb-card" data-testid="settings-trust-projects">
+            {o.projects.map((p) => {
+              const trust = trustSummary.views.get(p.id);
+              const trustErr = trustSummary.errors.get(p.id);
+              return (
+                <div key={p.id} className="hb-rule" data-testid={`settings-trust-project-${p.id}`}>
+                  <div className="hb-fill">
+                    <strong>{p.name}</strong>
+                    <small>
+                      <code>{p.id}</code>
+                      {trustErr
+                        ? ` · 权限接口异常：${trustErr}`
+                        : trust?.isUnsandboxed && trust.remainingLabel
+                          ? ` · 无沙箱租期剩余 ${trust.remainingLabel}`
+                          : trust && !trust.supported
+                            ? ' · 仅 YAML 基线（后端未启用实时租期接口）'
+                            : ''}
+                    </small>
+                  </div>
+                  {trustErr ? (
+                    <span className="hb-badge tone-gold">状态未知</span>
+                  ) : !trust ? (
+                    <span className="hb-badge tone-dim">核验中…</span>
+                  ) : trust.isUnsandboxed ? (
+                    <span className="hb-badge tone-hot">无沙箱生效中</span>
+                  ) : !trust.supported ? (
+                    <span className="hb-badge tone-dim">YAML 基线 · {EXECUTION_MODE_LABEL[trust.yamlMode]}</span>
+                  ) : (
+                    <span className="hb-badge tone-green">{EXECUTION_MODE_LABEL[trust.effectiveMode]}</span>
+                  )}
                 </div>
-                <span className={`hb-badge ${p.executionMode === 'unsandboxed' ? 'tone-hot' : 'tone-dim'}`}>
-                  {p.executionMode ?? 'guarded'}
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       ) : null}
@@ -748,45 +772,12 @@ function TrustSection(props: { readonly overview: Overview; readonly onOpenTrust
 function ConcurrencySection(props: {
   readonly overview: Overview;
   readonly canWrite: boolean;
-  readonly company: CompanyApiResponse['company'] | null;
+  readonly companyEntry: ReturnType<typeof useQuery<CompanyApiResponse>>;
+  readonly onRetry: () => void;
   readonly onOpenUsage: () => void;
   readonly onOpenSchedule: () => void;
 }) {
-  const { overview: o, canWrite, company } = props;
-  const { run, pending, error } = useAction();
-
-  const initialGlobal = company?.concurrency.global ?? o.concurrency.limit;
-  const initialPerAdapter = company?.concurrency.perAdapterDefault ?? 2;
-  const initialAutoEnabled = company?.automations.enabled ?? o.automations.enabled;
-
-  const [globalLimit, setGlobalLimit] = useState(initialGlobal);
-  const [perAdapterDefault, setPerAdapterDefault] = useState(initialPerAdapter);
-  const [autoEnabled, setAutoEnabled] = useState(initialAutoEnabled);
-  const [savedMsg, setSavedMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    setGlobalLimit(initialGlobal);
-    setPerAdapterDefault(initialPerAdapter);
-    setAutoEnabled(initialAutoEnabled);
-  }, [initialGlobal, initialPerAdapter, initialAutoEnabled]);
-
-  const saveConcurrency = () => {
-    if (!canWrite) return;
-    setSavedMsg(null);
-    const g = Math.min(32, Math.max(1, Math.round(globalLimit)));
-    const p = Math.min(16, Math.max(1, Math.round(perAdapterDefault)));
-    void run(
-      () =>
-        apiPatch('/api/company', {
-          concurrency: { global: g, perAdapterDefault: p },
-          automations: { enabled: autoEnabled },
-        }),
-      ['overview', 'company-config', 'automations'],
-    ).then((res) => {
-      if (res) setSavedMsg('并发上限与自动化调度配置已保存并生效。');
-    });
-  };
-
+  const { overview: o, canWrite, companyEntry, onRetry } = props;
   const perAdapterEntries = Object.entries(o.concurrency.perAdapter ?? {});
 
   return (
@@ -810,79 +801,9 @@ function ConcurrencySection(props: {
 
       <section className="hb-pref-section">
         <h3>并发上限与调度开关</h3>
-        <div className="hb-card">
-          <div className="hb-rule">
-            <div className="hb-fill">
-              <strong>全局并发上限（1–32）</strong>
-              <small>
-                当前占用 {o.concurrency.used} / {o.concurrency.limit} 个槽位；包含主管、员工任务与对话轮次。
-              </small>
-            </div>
-            <input
-              type="number"
-              aria-label="全局并发上限"
-              data-testid="settings-concurrency-global"
-              min={1}
-              max={32}
-              style={{ width: 92 }}
-              disabled={!canWrite || pending}
-              value={globalLimit}
-              onChange={(e) => setGlobalLimit(Number(e.target.value))}
-            />
-          </div>
-          <div className="hb-rule">
-            <div className="hb-fill">
-              <strong>单引擎默认并发上限（1–16）</strong>
-              <small>同一本机工具（如 Claude Code / Codex）同时运行的槽位上限，同时受全局上限约束。</small>
-            </div>
-            <input
-              type="number"
-              aria-label="单引擎默认并发上限"
-              data-testid="settings-concurrency-per-adapter"
-              min={1}
-              max={16}
-              style={{ width: 92 }}
-              disabled={!canWrite || pending}
-              value={perAdapterDefault}
-              onChange={(e) => setPerAdapterDefault(Number(e.target.value))}
-            />
-          </div>
-          <div className="hb-rule">
-            <div className="hb-fill">
-              <strong>定时自动化全局总开关</strong>
-              <small>关闭后所有定时规则暂停触发与试跑（当前共 {o.automations.count} 条规则）。</small>
-            </div>
-            <SwitchControl
-              checked={autoEnabled}
-              disabled={!canWrite || pending}
-              label="定时自动化全局总开关"
-              testId="settings-automations-enabled"
-              onToggle={() => setAutoEnabled((v) => !v)}
-            />
-          </div>
-          <div className="hb-rule">
-            <div className="hb-fill">
-              {error ? <ErrorBox message={error} /> : null}
-              {savedMsg ? (
-                <div className="hb-inline-ok" role="status" data-testid="settings-concurrency-saved">
-                  <IconCheck size={14} />
-                  <span>{savedMsg}</span>
-                </div>
-              ) : (
-                <small>{canWrite ? '保存后写入 .xkeel/company.yaml 并立即热重载。' : '当前为只读或离线状态，禁止修改并发上限。'}</small>
-              )}
-            </div>
-            <button
-              type="button"
-              className="hb-btn hb-btn-primary"
-              data-testid="settings-concurrency-save"
-              disabled={!canWrite || pending}
-              onClick={saveConcurrency}
-            >
-              {pending ? '保存中…' : '保存并发配置'}
-            </button>
-          </div>
-        </div>
+        <Loadable entry={companyEntry} label="公司并发配置" retry={onRetry}>
+          {(cfg) => <ConcurrencyForm overview={o} canWrite={canWrite} company={cfg.company} />}
+        </Loadable>
       </section>
 
       {perAdapterEntries.length > 0 ? (
@@ -907,89 +828,128 @@ function ConcurrencySection(props: {
   );
 }
 
+function ConcurrencyForm(props: {
+  readonly overview: Overview;
+  readonly canWrite: boolean;
+  readonly company: CompanyApiResponse['company'];
+}) {
+  const { overview: o, canWrite, company } = props;
+  const { run, pending, error } = useAction();
+
+  const [globalLimit, setGlobalLimit] = useState(company.concurrency.global);
+  const [perAdapterDefault, setPerAdapterDefault] = useState(company.concurrency.perAdapterDefault);
+  const [autoEnabled, setAutoEnabled] = useState(company.automations.enabled);
+  const [savedMsg, setSavedMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setGlobalLimit(company.concurrency.global);
+    setPerAdapterDefault(company.concurrency.perAdapterDefault);
+    setAutoEnabled(company.automations.enabled);
+  }, [company.concurrency.global, company.concurrency.perAdapterDefault, company.automations.enabled]);
+
+  const saveConcurrency = () => {
+    if (!canWrite) return;
+    setSavedMsg(null);
+    const g = Math.min(32, Math.max(1, Math.round(globalLimit)));
+    const p = Math.min(16, Math.max(1, Math.round(perAdapterDefault)));
+    void run(
+      () =>
+        apiPatch('/api/company', {
+          concurrency: { global: g, perAdapterDefault: p },
+          automations: { enabled: autoEnabled },
+        }),
+      ['overview', 'company-config', 'automations'],
+    ).then((res) => {
+      if (res) setSavedMsg('并发上限与自动化调度配置已保存并生效。');
+    });
+  };
+
+  return (
+    <div className="hb-card">
+      <div className="hb-rule">
+        <div className="hb-fill">
+          <strong>全局并发上限（1–32）</strong>
+          <small>
+            当前占用 {o.concurrency.used} / {o.concurrency.limit} 个槽位；包含主管、员工任务与对话轮次。
+          </small>
+        </div>
+        <input
+          type="number"
+          aria-label="全局并发上限"
+          data-testid="settings-concurrency-global"
+          min={1}
+          max={32}
+          style={{ width: 92 }}
+          disabled={!canWrite || pending}
+          value={globalLimit}
+          onChange={(e) => setGlobalLimit(Number(e.target.value))}
+        />
+      </div>
+      <div className="hb-rule">
+        <div className="hb-fill">
+          <strong>单引擎默认并发上限（1–16）</strong>
+          <small>同一本机工具（如 Claude Code / Codex）同时运行的槽位上限，同时受全局上限约束。</small>
+        </div>
+        <input
+          type="number"
+          aria-label="单引擎默认并发上限"
+          data-testid="settings-concurrency-per-adapter"
+          min={1}
+          max={16}
+          style={{ width: 92 }}
+          disabled={!canWrite || pending}
+          value={perAdapterDefault}
+          onChange={(e) => setPerAdapterDefault(Number(e.target.value))}
+        />
+      </div>
+      <div className="hb-rule">
+        <div className="hb-fill">
+          <strong>定时自动化全局总开关</strong>
+          <small>关闭后所有定时规则暂停触发与试跑（当前共 {o.automations.count} 条规则）。</small>
+        </div>
+        <SwitchControl
+          checked={autoEnabled}
+          disabled={!canWrite || pending}
+          label="定时自动化全局总开关"
+          testId="settings-automations-enabled"
+          onToggle={() => setAutoEnabled((v) => !v)}
+        />
+      </div>
+      <div className="hb-rule">
+        <div className="hb-fill">
+          {error ? <ErrorBox message={error} /> : null}
+          {savedMsg ? (
+            <div className="hb-inline-ok" role="status" data-testid="settings-concurrency-saved">
+              <IconCheck size={14} />
+              <span>{savedMsg}</span>
+            </div>
+          ) : (
+            <small>{canWrite ? '保存后写入 .xkeel/company.yaml 并立即热重载。' : '当前为只读或离线状态，禁止修改并发上限。'}</small>
+          )}
+        </div>
+        <button
+          type="button"
+          className="hb-btn hb-btn-primary"
+          data-testid="settings-concurrency-save"
+          disabled={!canWrite || pending}
+          onClick={saveConcurrency}
+        >
+          {pending ? '保存中…' : '保存并发配置'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /* ── 6. 审计与留存 ── */
 
 function AuditSection(props: {
-  readonly overview: Overview;
   readonly canWrite: boolean;
   readonly companyEntry: ReturnType<typeof useQuery<CompanyApiResponse>>;
   readonly auditEntry: ReturnType<typeof useQuery<AuditStatusResponse>>;
   readonly onRetry: () => void;
 }) {
-  const { overview: o, canWrite, companyEntry, auditEntry, onRetry } = props;
-  const companyAction = useAction();
-  const projectAction = useAction();
-
-  const companyAudit = companyEntry.status === 'ok' ? companyEntry.data.company.audit : null;
-  const projects = companyEntry.status === 'ok' ? companyEntry.data.projects : null;
-
-  const [level, setLevel] = useState<AuditLevel>(companyAudit?.level ?? 'off');
-  const [rawDays, setRawDays] = useState<number>(companyAudit?.rawLogRetentionDays ?? 14);
-  const [eventsDays, setEventsDays] = useState<string>(
-    companyAudit?.eventsRetentionDays != null ? String(companyAudit.eventsRetentionDays) : '',
-  );
-  const [savedMsg, setSavedMsg] = useState<string | null>(null);
-  const [validationErr, setValidationErr] = useState<string | null>(null);
-  const [projSavingId, setProjSavingId] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!companyAudit) return;
-    setLevel(companyAudit.level);
-    setRawDays(companyAudit.rawLogRetentionDays);
-    setEventsDays(companyAudit.eventsRetentionDays != null ? String(companyAudit.eventsRetentionDays) : '');
-  }, [companyAudit?.level, companyAudit?.rawLogRetentionDays, companyAudit?.eventsRetentionDays]);
-
-  const saveCompanyAudit = () => {
-    if (!canWrite) return;
-    setSavedMsg(null);
-    setValidationErr(null);
-    if (!Number.isFinite(rawDays) || rawDays < 1 || rawDays > 365) {
-      setValidationErr('原始帧保留天数必须为 1–365 之间的整数。');
-      return;
-    }
-    const parsedRaw = Math.round(rawDays);
-    const trimmedEvents = eventsDays.trim();
-    let parsedEvents: number | null = null;
-    if (trimmedEvents !== '') {
-      const n = Number(trimmedEvents);
-      if (!Number.isInteger(n) || n < 1 || n > 3650) {
-        setValidationErr('事件保留天数必须为 1–3650 之间的整数，或留空表示不自动清理。');
-        return;
-      }
-      parsedEvents = n;
-    }
-    void companyAction
-      .run(
-        () =>
-          apiPatch('/api/company', {
-            audit: {
-              level,
-              rawLogRetentionDays: parsedRaw,
-              eventsRetentionDays: parsedEvents,
-            },
-          }),
-        ['overview', 'company-config', 'audit-status', 'diagnostics'],
-      )
-      .then((res) => {
-        if (res) setSavedMsg('公司默认审计档位与留存期限已保存。');
-      });
-  };
-
-  const updateProjectAudit = (projectId: string, nextValue: string) => {
-    if (!canWrite) return;
-    setProjSavingId(projectId);
-    setSavedMsg(null);
-    const auditLevel = nextValue === '' ? null : (nextValue as AuditLevel);
-    void projectAction
-      .run(
-        () => apiPatch(`/api/projects/${encodeURIComponent(projectId)}`, { auditLevel }),
-        ['overview', 'company-config', 'audit-status', 'diagnostics'],
-      )
-      .then((res) => {
-        if (res) setSavedMsg(`已更新项目「${projectId}」审计覆盖配置。`);
-      })
-      .finally(() => setProjSavingId(null));
-  };
+  const { canWrite, companyEntry, auditEntry, onRetry } = props;
 
   return (
     <div className="hb-stack">
@@ -1044,6 +1004,92 @@ function AuditSection(props: {
         )}
       </Loadable>
 
+      <Loadable entry={companyEntry} label="公司与项目审计配置" retry={onRetry}>
+        {(cfg) => <AuditConfigPanels canWrite={canWrite} companyAudit={cfg.company.audit} projects={cfg.projects} />}
+      </Loadable>
+    </div>
+  );
+}
+
+function AuditConfigPanels(props: {
+  readonly canWrite: boolean;
+  readonly companyAudit: CompanyApiResponse['company']['audit'];
+  readonly projects: readonly ProjectConfigSummary[];
+}) {
+  const { canWrite, companyAudit, projects } = props;
+  const companyAction = useAction();
+  const projectAction = useAction();
+
+  const [level, setLevel] = useState<AuditLevel>(companyAudit.level);
+  const [rawDays, setRawDays] = useState<number>(companyAudit.rawLogRetentionDays);
+  const [eventsDays, setEventsDays] = useState<string>(
+    companyAudit.eventsRetentionDays != null ? String(companyAudit.eventsRetentionDays) : '',
+  );
+  const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [validationErr, setValidationErr] = useState<string | null>(null);
+  const [projSavingId, setProjSavingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLevel(companyAudit.level);
+    setRawDays(companyAudit.rawLogRetentionDays);
+    setEventsDays(companyAudit.eventsRetentionDays != null ? String(companyAudit.eventsRetentionDays) : '');
+  }, [companyAudit.level, companyAudit.rawLogRetentionDays, companyAudit.eventsRetentionDays]);
+
+  const saveCompanyAudit = () => {
+    if (!canWrite) return;
+    setSavedMsg(null);
+    setValidationErr(null);
+    if (!Number.isFinite(rawDays) || rawDays < 1 || rawDays > 365) {
+      setValidationErr('原始帧保留天数必须为 1–365 之间的整数。');
+      return;
+    }
+    const parsedRaw = Math.round(rawDays);
+    const trimmedEvents = eventsDays.trim();
+    let parsedEvents: number | null = null;
+    if (trimmedEvents !== '') {
+      const n = Number(trimmedEvents);
+      if (!Number.isInteger(n) || n < 1 || n > 3650) {
+        setValidationErr('事件保留天数必须为 1–3650 之间的整数，或留空表示不自动清理。');
+        return;
+      }
+      parsedEvents = n;
+    }
+    void companyAction
+      .run(
+        () =>
+          apiPatch('/api/company', {
+            audit: {
+              level,
+              rawLogRetentionDays: parsedRaw,
+              eventsRetentionDays: parsedEvents,
+            },
+          }),
+        ['overview', 'company-config', 'audit-status', 'diagnostics'],
+      )
+      .then((res) => {
+        if (res) setSavedMsg('公司默认审计档位与留存期限已保存。');
+      });
+  };
+
+  const updateProjectAudit = (projectId: string, nextValue: string) => {
+    if (!canWrite) return;
+    setProjSavingId(projectId);
+    setSavedMsg(null);
+    setValidationErr(null);
+    const auditLevel = nextValue === '' ? null : (nextValue as AuditLevel);
+    void projectAction
+      .run(
+        () => apiPatch(`/api/projects/${encodeURIComponent(projectId)}`, { auditLevel }),
+        ['overview', 'company-config', 'audit-status', 'diagnostics'],
+      )
+      .then((res) => {
+        if (res) setSavedMsg(`已更新项目「${projectId}」审计覆盖配置。`);
+      })
+      .finally(() => setProjSavingId(null));
+  };
+
+  return (
+    <>
       <section className="hb-pref-section">
         <h3>公司默认审计配置</h3>
         <div className="hb-card">
@@ -1128,11 +1174,11 @@ function AuditSection(props: {
 
       <section className="hb-pref-section">
         <h3>单项目审计覆盖</h3>
-        {(projects ?? o.projects).length === 0 ? (
+        {projects.length === 0 ? (
           <div className="hb-info">当前还没有项目。</div>
         ) : (
           <div className="hb-card">
-            {(projects ?? o.projects).map((p) => {
+            {projects.map((p) => {
               const curLevel = p.auditLevel ?? '';
               const saving = projSavingId === p.id && projectAction.pending;
               return (
@@ -1159,7 +1205,7 @@ function AuditSection(props: {
           </div>
         )}
       </section>
-    </div>
+    </>
   );
 }
 
