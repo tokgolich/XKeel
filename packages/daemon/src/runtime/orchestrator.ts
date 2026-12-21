@@ -9,7 +9,7 @@
  */
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -55,7 +55,7 @@ import { loadKnowledge, searchKnowledge, type KnowledgeHit } from '../company/kn
 import { profileBlock } from '../company/profile.ts';
 import { AnswerInvalidError, formatAnswers, questionOfBossAsk, questionsOfResult, type Answers } from '../company/questions.ts';
 import { permissionsOf, type ConfigStore, type EmployeeConfig, type Permission, type ProjectConfig } from '../config/company-config.ts';
-import type { DaemonGitWrite, PlanRow, Store, TaskRow } from '../db/store.ts';
+import type { DaemonGitWrite, DiffFile, PlanRow, Store, TaskRow } from '../db/store.ts';
 import { NotFoundError, type Workflow } from '../domain/workflow.ts';
 import {
   fileHunks,
@@ -73,6 +73,7 @@ import {
   createIntegrationWorktree,
   createTaskWorktree,
   DAEMON_IDENTITY,
+  DIFF_FILES_MAX,
   diffFiles,
   diffStat,
   finalizeIntoTarget,
@@ -80,11 +81,13 @@ import {
   hasUncommittedChanges,
   integrationContainsTask,
   mergeTaskIntoIntegration,
+  parseNumstatZ,
   planBranch,
   removeWorktreeIfClean,
   runSafeGit,
   syncTaskWithIntegration,
   taskBranch,
+  withTempVerifyWorktree,
   type GitWriteContext,
 } from './git-ops.ts';
 import {
@@ -106,8 +109,10 @@ import { detectParallelPathConflicts, normalizeOwnedPath, type PathConflictWarni
 import { buildEmployeePrompt, buildManagerPrompt, promptTemplateHash, type ColdStartRecoveryContext } from './prompts.ts';
 import type { RawLog } from './raw-log.ts';
 import {
+  readMacPowerStatus,
   runReadinessCheck,
   type ReadinessAdapterCheck,
+  type ReadinessItem,
   type ReadinessPowerStatus,
   type ReadinessReport,
   type ReadinessVerifyProbeResult,
@@ -465,6 +470,102 @@ interface ManagerState {
 export interface McpGrant {
   readonly planId: string;
   readonly turnId: string;
+}
+
+export interface ConcurrencySnapshot {
+  readonly used: number;
+  readonly limit: number;
+  readonly perAdapter: Record<string, { readonly used: number; readonly limit: number }>;
+}
+
+export interface MergePreviewIncludedTask {
+  readonly id: string;
+  readonly title: string;
+  readonly state: string;
+  readonly employeeName: string | null;
+  readonly diffFiles: readonly DiffFile[] | null;
+  readonly verifyOk: boolean | null;
+  readonly suspicionsCount: number;
+}
+
+export interface MergePreviewExcludedTask {
+  readonly id: string;
+  readonly title: string;
+  readonly employeeName: string | null;
+  readonly diffFiles: readonly DiffFile[] | null;
+}
+
+export interface PlanMergePreview {
+  readonly planId: string;
+  readonly projectId: string;
+  readonly targetBranch: string;
+  readonly integrationBranch: string | null;
+  readonly canFastForward: boolean;
+  readonly fastForwardReason: string | null;
+  readonly includedTasks: readonly MergePreviewIncludedTask[];
+  readonly excludedCancelledTasks: readonly MergePreviewExcludedTask[];
+  readonly totalFiles: readonly DiffFile[];
+  readonly totalAdded: number;
+  readonly totalDeleted: number;
+  readonly hasUnverifiedOrSuspicions: boolean;
+  readonly unverifiedReasons: readonly string[];
+}
+
+export interface ProjectReadinessReport {
+  readonly ok: boolean;
+  readonly projectId: string;
+  readonly blockers: readonly ReadinessItem[];
+  readonly warnings: readonly ReadinessItem[];
+  readonly checks: Record<string, unknown>;
+}
+
+/** 从落库的 task.verify 解析客观验证状态：skipped 或空时返回 null，绝不伪装通过 */
+export function extractVerifyOk(verify: unknown): boolean | null {
+  if (!verify || typeof verify !== 'object') return null;
+  const v = verify as { passed?: unknown; skipped?: unknown };
+  if (v.skipped === true) return null;
+  return typeof v.passed === 'boolean' ? v.passed : null;
+}
+
+function sameRealPath(a: string, b: string): boolean {
+  const real = (p: string): string => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  return real(a) === real(b);
+}
+
+async function revParseCommitOrNull(repo: string, ref: string): Promise<string | null> {
+  try {
+    const out = (await runSafeGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { cwd: repo })).stdout.trim();
+    return out || null;
+  } catch {
+    return null;
+  }
+}
+
+async function isGitAncestor(repo: string, ancestor: string, descendant: string): Promise<boolean> {
+  return runSafeGit(['merge-base', '--is-ancestor', ancestor, descendant], { cwd: repo }).then(
+    () => true,
+    () => false,
+  );
+}
+
+async function checkedOutBranchPath(repo: string, branch: string): Promise<string | null> {
+  try {
+    const out = (await runSafeGit(['worktree', 'list', '--porcelain'], { cwd: repo })).stdout;
+    let current: string | null = null;
+    for (const line of out.split('\n')) {
+      if (line.startsWith('worktree ')) current = line.slice(9);
+      if (line === `branch refs/heads/${branch}`) return current;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 const isTerminal = (s: TaskState): boolean => TASK_TERMINAL_STATES.includes(s);
@@ -1089,6 +1190,495 @@ export class Orchestrator {
       ...(this.runVerifyProbeFn ? { runVerifyProbe: this.runVerifyProbeFn } : {}),
       ...(this.osSandboxAvailableFn ? { osSandboxAvailable: this.osSandboxAvailableFn() } : {}),
     });
+  }
+
+  /** 不建计划的项目级就绪预检（POST /api/projects/:id/readiness）：只读/临时隔离探活，绝不触碰用户主工作区 */
+  async runProjectReadiness(
+    projectId: string,
+    opts: { readonly adapter?: string; readonly overnight?: boolean; readonly skipVerifyProbe?: boolean } = {},
+  ): Promise<ProjectReadinessReport> {
+    const snapshot = await this.lock(() => {
+      const snap = this.config.snapshot;
+      const project = snap.projects.get(projectId);
+      if (!project) throw new NotFoundError('Project', projectId);
+      const adapterKeys = new Set<string>();
+      if (opts.adapter) {
+        adapterKeys.add(opts.adapter);
+      } else {
+        const mgr = snap.employees.get(project.manager);
+        if (mgr && !mgr.archived && !isExternalMcpAdapter(mgr.adapter)) adapterKeys.add(mgr.adapter);
+        for (const emp of snap.employees.values()) {
+          if (!emp.archived && !isExternalMcpAdapter(emp.adapter)) adapterKeys.add(emp.adapter);
+        }
+        if (adapterKeys.size === 0) {
+          for (const key of this.adapters.keys()) adapterKeys.add(key);
+        }
+      }
+      const frozenPlanIds = this.store
+        .listPlans()
+        .filter((p) => p.projectId === projectId && !PLAN_TERMINAL_STATES.includes(p.state) && p.frozenReason !== null)
+        .map((p) => p.id);
+      return {
+        project,
+        adapterKeys: [...adapterKeys].sort(),
+        explicitAdapter: Boolean(opts.adapter),
+        trustGrant: this.store.getProjectTrustGrant(projectId),
+        sleepGuardStatus: this.sleepGuard.status(),
+        frozenPlanIds,
+      };
+    });
+
+    const blockers: ReadinessItem[] = [];
+    const warnings: ReadinessItem[] = [];
+    const checks: Record<string, unknown> = {
+      projectId,
+      overnight: Boolean(opts.overnight),
+    };
+    const nowMs = this.now();
+    const now = new Date(nowMs);
+    const { project } = snapshot;
+
+    // 1. 仓库存在性、Git 有效性、目标分支与工作区干净度（只读）
+    let repoValid = false;
+    let targetBranchExists = false;
+    let repoDirty: boolean | null = null;
+    if (!existsSync(project.repo)) {
+      blockers.push({
+        code: 'repo_missing',
+        message: `项目仓库路径不存在：${project.repo}`,
+        hint: '请确认项目仓库路径是否被移动或删除。',
+      });
+    } else {
+      try {
+        await runSafeGit(['rev-parse', '--is-inside-work-tree'], { cwd: project.repo });
+        repoValid = true;
+      } catch {
+        blockers.push({
+          code: 'repo_invalid',
+          message: `项目路径不是有效的 Git 仓库：${project.repo}`,
+          hint: '请确保目标目录已完成 git init 并存在至少一次提交。',
+        });
+      }
+    }
+    if (repoValid) {
+      const targetOid = await revParseCommitOrNull(project.repo, `refs/heads/${project.targetBranch}`);
+      targetBranchExists = targetOid !== null;
+      if (!targetBranchExists) {
+        blockers.push({
+          code: 'target_branch_missing',
+          message: `目标分支 ${project.targetBranch} 不存在或尚无提交`,
+          hint: `请先在仓库中创建分支 ${project.targetBranch} 并至少提交一次。`,
+        });
+      }
+      try {
+        repoDirty = await hasUncommittedChanges(project.repo);
+        if (repoDirty && project.kind === 'managed') {
+          warnings.push({
+            code: 'managed_workspace_dirty',
+            message: '托管工作区当前存在未提交改动，后续自动快进合并会被安全拦截',
+            hint: '建议先提交或清理托管工作区改动。',
+          });
+        }
+      } catch {
+        repoDirty = null;
+      }
+    }
+    checks.repo = {
+      kind: project.kind,
+      targetBranch: project.targetBranch,
+      valid: repoValid,
+      targetBranchExists,
+      dirty: repoDirty,
+    };
+
+    if (snapshot.frozenPlanIds.length > 0) {
+      warnings.push({
+        code: 'project_has_frozen_plan',
+        message: `该项目当前有 ${snapshot.frozenPlanIds.length} 个处于安全冻结状态的计划`,
+        hint: '请先在收件箱或执行权限页核查并处理冻结计划。',
+      });
+    }
+    checks.frozenPlansCount = snapshot.frozenPlanIds.length;
+
+    // 2. 电源与防休眠守护（caffeinate）
+    const power = await (this.readPowerStatusFn ? this.readPowerStatusFn() : readMacPowerStatus());
+    checks.power = power;
+    if (opts.overnight && power.source === 'battery') {
+      const pct = power.batteryPercent !== null && power.batteryPercent !== undefined ? `（当前电量 ${power.batteryPercent}%）` : '';
+      warnings.push({
+        code: 'power_on_battery',
+        message: `当前设备正在使用电池供电${pct}，过夜运行可能因电量耗尽或合盖休眠中断`,
+        hint: '建议接通外接电源后再开启过夜续航。',
+      });
+    }
+    const sleepGuard = snapshot.sleepGuardStatus;
+    checks.sleepGuard = {
+      active: sleepGuard.active,
+      supported: sleepGuard.supported,
+      reason: sleepGuard.warning ?? null,
+    };
+    if (!sleepGuard.supported) {
+      warnings.push({
+        code: 'sleep_guard_unsupported',
+        message: sleepGuard.warning ?? `当前平台 ${process.platform} 不支持 macOS caffeinate 防休眠守护`,
+        hint: '请手动关闭系统自动休眠设置，避免过夜任务中途挂起。',
+      });
+    }
+
+    // 3. 引擎在线、登录与限流冷却状态
+    const adapterChecks: Array<{
+      adapter: string;
+      online: boolean;
+      loggedIn?: boolean;
+      cooldownUntil: string | null;
+      detail?: string;
+    }> = [];
+    for (const key of snapshot.adapterKeys) {
+      if (isExternalMcpAdapter(key)) {
+        adapterChecks.push({ adapter: key, online: true, loggedIn: true, cooldownUntil: null });
+        continue;
+      }
+      const adapter = this.adapters.get(key);
+      const online = Boolean(adapter) && !this.offlineAdapters.has(key);
+      const cooldownMs = this.adapterCooldownUntilMs(key);
+      const cooldownUntil = cooldownMs && cooldownMs > nowMs ? new Date(cooldownMs).toISOString() : null;
+      let loggedIn: boolean | undefined;
+      let detail: string | undefined;
+      if (!adapter) {
+        detail = '未接入';
+      } else if (this.offlineAdapters.has(key)) {
+        detail = '已连续失败熔断';
+      } else {
+        try {
+          const p = await adapter.probe();
+          loggedIn = p.installed && p.loggedIn;
+          if (!p.installed) detail = '未安装';
+          else if (!p.loggedIn) detail = '未登录';
+        } catch (e) {
+          loggedIn = false;
+          detail = e instanceof Error ? e.message : String(e);
+        }
+      }
+      adapterChecks.push({
+        adapter: key,
+        online,
+        ...(loggedIn !== undefined ? { loggedIn } : {}),
+        cooldownUntil,
+        ...(detail ? { detail } : {}),
+      });
+    }
+    checks.adapters = adapterChecks;
+
+    if (snapshot.explicitAdapter) {
+      for (const a of adapterChecks) {
+        if (!a.online) {
+          blockers.push({
+            code: 'adapter_offline',
+            message: `目标引擎 ${a.adapter} 当前离线或已熔断${a.detail ? `（${a.detail}）` : ''}`,
+            hint: `请检查 ${a.adapter} 安装与登录状态，或在控制台重置已熔断引擎。`,
+          });
+        } else if (a.loggedIn === false) {
+          blockers.push({
+            code: 'adapter_not_logged_in',
+            message: `目标引擎 ${a.adapter} 尚未完成登录鉴权`,
+            hint: `请先在终端完成 ${a.adapter} 登录验证。`,
+          });
+        } else if (a.cooldownUntil) {
+          warnings.push({
+            code: 'adapter_cooling_down',
+            message: `目标引擎 ${a.adapter} 正处于限流冷却中（预计至 ${a.cooldownUntil}）`,
+            hint: '启用过夜续航后，冷却结束将自动恢复派发。',
+          });
+        }
+      }
+    } else {
+      const readyAdapters = adapterChecks.filter((a) => a.online && a.loggedIn !== false);
+      if (readyAdapters.length === 0) {
+        blockers.push({
+          code: 'no_online_adapter',
+          message: '当前没有在线且已登录的可用 Agent 引擎',
+          hint: '请先安装并登录至少一款受支持的 CLI/ACP 引擎。',
+        });
+      } else {
+        const offlineList = adapterChecks.filter((a) => !a.online || a.loggedIn === false).map((a) => a.adapter);
+        if (offlineList.length > 0) {
+          warnings.push({
+            code: 'adapter_partial_offline',
+            message: `部分引擎当前离线或未登录：${offlineList.join('、')}`,
+            hint: '派发任务时请选择在线引擎对应的员工。',
+          });
+        }
+        for (const a of readyAdapters) {
+          if (a.cooldownUntil) {
+            warnings.push({
+              code: 'adapter_cooling_down',
+              message: `引擎 ${a.adapter} 正处于限流冷却中（预计至 ${a.cooldownUntil}）`,
+            });
+          }
+        }
+      }
+    }
+
+    // 4. OS 沙箱可用性
+    const hasSandbox = this.hasOsSandbox();
+    checks.osSandboxAvailable = hasSandbox;
+    if (project.executionMode === 'auto_in_sandbox' && !hasSandbox) {
+      blockers.push({
+        code: 'os_sandbox_unavailable',
+        message: '项目配置为 auto_in_sandbox，但当前环境无可用 OS 沙箱（或 XKEEL_AGENT_SANDBOX=off）',
+        hint: '请切换为 guarded 模式或恢复 OS 沙箱。',
+      });
+    }
+
+    // 5. 无沙箱租期评估
+    if (snapshot.trustGrant && snapshot.trustGrant.revokedAt === null) {
+      const deadlineAt = opts.overnight ? new Date(nowMs + this.limits.defaultOvernightMs) : undefined;
+      const evalRes = await evaluateUnsandboxedGrant(snapshot.trustGrant, project.repo, {
+        now,
+        ...(deadlineAt ? { deadlineAt } : {}),
+        ...(this.machineIdHash ? { machineIdHash: this.machineIdHash } : {}),
+        runGit: runSafeGit,
+      });
+      checks.trustGrant = evalRes;
+      if (!evalRes.valid) {
+        if (evalRes.reason === 'lease_insufficient_for_overnight') {
+          blockers.push({
+            code: 'unsandboxed_lease_insufficient',
+            message: evalRes.detail ?? '无沙箱剩余租期不足以覆盖过夜续航窗口',
+            hint: '请先在执行权限页续期项目无沙箱授权，或改用沙箱模式运行。',
+          });
+        } else {
+          warnings.push({
+            code: 'unsandboxed_grant_invalid',
+            message: evalRes.detail ?? `项目无沙箱授权已失效（${evalRes.reason ?? 'unknown'}），派发时将自动回落 guarded 沙箱`,
+            hint: '如需继续使用无沙箱模式，请先在执行权限页复核并重新授权。',
+          });
+        }
+      }
+    } else {
+      checks.trustGrant = { enabled: false };
+    }
+
+    // 6. 可选基线 verify_cmd 探活（固定 guarded 沙箱 + 临时分离头 Worktree，永不碰主工作区）
+    if (!project.verify_cmd) {
+      checks.verifyProbe = { skipped: true, reason: 'no_verify_cmd' };
+    } else if (opts.skipVerifyProbe) {
+      checks.verifyProbe = { skipped: true, reason: 'skip_requested' };
+      warnings.push({
+        code: 'verify_probe_skipped',
+        message: '已按请求跳过基线 verify_cmd 探活检查',
+        hint: '若基线分支本身测试失败，任务可能反复触发重做。',
+      });
+    } else if (repoValid && targetBranchExists) {
+      try {
+        const probeRes = await withTempVerifyWorktree(
+          project.repo,
+          project.targetBranch,
+          async (wtPath) => {
+            if (this.runVerifyProbeFn) {
+              return this.runVerifyProbeFn(wtPath, project.verify_cmd as string);
+            }
+            const r = await runVerifyCmd({
+              command: project.verify_cmd as string,
+              worktree: wtPath,
+              homeDir: this.homeDir,
+              timeoutMs: this.limits.verifyTimeoutMs,
+              extraDeniedReadDirs: [path.join(this.config.companyDir, '.xkeel')],
+            });
+            return {
+              ok: r.exitCode === 0 && !r.timedOut,
+              exitCode: r.exitCode,
+              timedOut: r.timedOut,
+              durationMs: r.durationMs,
+              output: tail(r.stdout + r.stderr),
+            };
+          },
+          { copyFiles: project.worktree.copy },
+        );
+        checks.verifyProbe = {
+          skipped: false,
+          sandboxMode: 'guarded',
+          ref: project.targetBranch,
+          command: project.verify_cmd,
+          ...probeRes,
+        };
+        if (!probeRes.ok) {
+          blockers.push({
+            code: 'baseline_verify_failed',
+            message: `基线 verify_cmd 在临时 Worktree（guarded 沙箱）中失败（exit=${probeRes.exitCode ?? 'null'}${probeRes.timedOut ? '，超时' : ''}）`,
+            hint: '请先确保目标分支通过 verify_cmd，或传入 skipVerifyProbe 显式跳过探活。',
+          });
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        checks.verifyProbe = { skipped: false, sandboxMode: 'guarded', ref: project.targetBranch, ok: false, error: msg };
+        blockers.push({
+          code: 'baseline_verify_error',
+          message: `基线 verify_cmd 探活执行异常：${msg}`,
+          hint: '请检查仓库状态、目标分支与 verify_cmd 配置。',
+        });
+      }
+    } else {
+      checks.verifyProbe = { skipped: true, reason: 'repo_or_branch_invalid' };
+    }
+
+    return { ok: blockers.length === 0, projectId, blockers, warnings, checks };
+  }
+
+  /**
+   * 计划合并前只读预览（GET /api/plans/:id/merge-preview）：
+   * - 严格区分已完成（合入集成分支）与已取消（排除在合并范围之外）的任务；
+   * - 基于项目仓库执行纯只读 Git 检查（绝不修改、检出或覆写用户主工作区）；
+   * - 汇总是否可快进、总 diff 统计、未验证或存在疑点的风险原因。
+   */
+  async planMergePreview(planId: string): Promise<PlanMergePreview> {
+    const plan = this.plan(planId);
+    const project = this.project(plan);
+    const snap = this.config.snapshot;
+    const tasks = this.store.listTasks(plan.id);
+
+    const resolveTaskFiles = async (t: TaskRow): Promise<readonly DiffFile[] | null> => {
+      if (t.diffFiles !== null) return t.diffFiles;
+      try {
+        const diff = await taskDiff(project.repo, plan.id, t.id);
+        if (!diff) return null;
+        return diff.files.map((f) => ({ path: f.path, added: f.added, deleted: f.deleted }));
+      } catch {
+        return null;
+      }
+    };
+
+    const includedTasks: MergePreviewIncludedTask[] = [];
+    const excludedCancelledTasks: MergePreviewExcludedTask[] = [];
+    const unverifiedReasons: string[] = [];
+    let pendingCount = 0;
+
+    for (const t of tasks) {
+      const emp = t.employeeId ? snap.employees.get(t.employeeId) : undefined;
+      const employeeName = emp?.name ?? t.employeeId;
+      if (t.state === 'CANCELLED') {
+        excludedCancelledTasks.push({
+          id: t.id,
+          title: t.title,
+          employeeName,
+          diffFiles: await resolveTaskFiles(t),
+        });
+        continue;
+      }
+      if (t.state === 'COMPLETED') {
+        const suspicions = evidenceSuspicions(t);
+        const verifyOk = extractVerifyOk(t.verify);
+        includedTasks.push({
+          id: t.id,
+          title: t.title,
+          state: t.state,
+          employeeName,
+          diffFiles: await resolveTaskFiles(t),
+          verifyOk,
+          suspicionsCount: suspicions.length,
+        });
+        if (verifyOk === false) {
+          unverifiedReasons.push(`任务「${t.title}」的 verify_cmd 验证未通过`);
+        } else if (verifyOk === null && project.verify_cmd) {
+          unverifiedReasons.push(`任务「${t.title}」尚未完成 verify_cmd 基线验证`);
+        }
+        if (suspicions.length > 0) {
+          unverifiedReasons.push(`任务「${t.title}」存在 ${suspicions.length} 条 Daemon 核对疑点：${suspicions[0]}`);
+        }
+        continue;
+      }
+      pendingCount += 1;
+    }
+
+    if (!project.verify_cmd && includedTasks.length > 0) {
+      unverifiedReasons.unshift('项目未配置 verify_cmd，本次交付未经自动化基线验证');
+    }
+    if (pendingCount > 0) {
+      unverifiedReasons.push(`仍有 ${pendingCount} 个子任务尚未完成合入集成分支`);
+    }
+    if (plan.frozenReason !== null) {
+      unverifiedReasons.push(`计划处于安全冻结状态：${plan.frozenReason}`);
+    }
+
+    const intBranchName = planBranch(plan.id);
+    const planOid = await revParseCommitOrNull(project.repo, intBranchName);
+    const targetOid = await revParseCommitOrNull(project.repo, project.targetBranch);
+
+    let integrationBranch: string | null = null;
+    let canFastForward = false;
+    let fastForwardReason: string | null = null;
+    let totalFiles: DiffFile[] = [];
+
+    if (!planOid) {
+      if (plan.state === 'MERGED') {
+        canFastForward = true;
+        fastForwardReason = null;
+      } else {
+        fastForwardReason = '尚未创建集成分支';
+      }
+    } else {
+      integrationBranch = intBranchName;
+      if (!targetOid) {
+        fastForwardReason = `目标分支 ${project.targetBranch} 不存在`;
+      } else {
+        try {
+          const rawDiff = (await runSafeGit(['diff', '--numstat', '-z', '-M', '--no-ext-diff', `${targetOid}...${planOid}`], { cwd: project.repo })).stdout;
+          totalFiles = parseNumstatZ(rawDiff).slice(0, DIFF_FILES_MAX);
+        } catch {
+          totalFiles = [];
+        }
+
+        if (plan.frozenReason !== null) {
+          canFastForward = false;
+          fastForwardReason = `计划已因安全核对异常冻结：${plan.frozenReason}`;
+        } else if (await isGitAncestor(project.repo, planOid, targetOid)) {
+          canFastForward = true;
+          fastForwardReason = null;
+        } else {
+          const checkedOutAt = await checkedOutBranchPath(project.repo, project.targetBranch);
+          if (checkedOutAt && project.kind === 'managed' && sameRealPath(checkedOutAt, project.repo)) {
+            if (!(await isGitAncestor(project.repo, targetOid, planOid))) {
+              canFastForward = false;
+              fastForwardReason = `托管工作区的 ${project.targetBranch} 已有新的提交，无法快进；请在 ${project.repo} 中手动合并 ${intBranchName} 后再确认。`;
+            } else if (await hasUncommittedChanges(project.repo)) {
+              canFastForward = false;
+              fastForwardReason = `托管工作区 ${project.repo} 有未提交的改动，XKeel 不会覆盖。请先提交或清理后再确认。`;
+            } else {
+              canFastForward = true;
+              fastForwardReason = null;
+            }
+          } else if (checkedOutAt) {
+            canFastForward = false;
+            fastForwardReason = `目标分支 ${project.targetBranch} 正在 ${checkedOutAt} 中检出，XKeel 不会改动你的工作区。请在那里执行 \`git merge ${intBranchName}\` 后再确认。`;
+          } else if (!(await isGitAncestor(project.repo, targetOid, planOid))) {
+            canFastForward = false;
+            fastForwardReason = `目标分支 ${project.targetBranch} 已有新的提交，无法快进；请手动合并 ${intBranchName} 后再确认。`;
+          } else {
+            canFastForward = true;
+            fastForwardReason = null;
+          }
+        }
+      }
+    }
+
+    const totalAdded = totalFiles.reduce((sum, f) => sum + (f.added ?? 0), 0);
+    const totalDeleted = totalFiles.reduce((sum, f) => sum + (f.deleted ?? 0), 0);
+
+    return {
+      planId: plan.id,
+      projectId: plan.projectId,
+      targetBranch: project.targetBranch,
+      integrationBranch,
+      canFastForward,
+      fastForwardReason,
+      includedTasks,
+      excludedCancelledTasks,
+      totalFiles,
+      totalAdded,
+      totalDeleted,
+      hasUnverifiedOrSuspicions: unverifiedReasons.length > 0,
+      unverifiedReasons,
+    };
   }
 
   // ───────────────────────── 限流冷却与自动续跑（AC-9） ─────────────────────────
@@ -2432,9 +3022,27 @@ export class Orchestrator {
     return this.offlineAdapters.has(adapterType) ? null : (this.adapters.get(adapterType) ?? null);
   }
 
-  /** 全局并发槽占用（控制台状态条） */
-  concurrency(): { used: number; limit: number } {
-    return { used: this.slots.inUse.global, limit: this.config.snapshot.company.concurrency.global };
+  /** 全局与按适配器并发槽占用（控制台状态条与运行调度页） */
+  concurrency(): ConcurrencySnapshot {
+    const snap = this.config.snapshot;
+    const c = snap.company.concurrency;
+    const inUse = this.slots.inUse;
+    const keys = new Set<string>([
+      ...this.adapters.keys(),
+      ...Object.keys(c.perAdapter),
+      ...Object.keys(inUse.perAdapter),
+    ]);
+    for (const emp of snap.employees.values()) {
+      if (!emp.archived && !isExternalMcpAdapter(emp.adapter)) keys.add(emp.adapter);
+    }
+    const perAdapter: Record<string, { readonly used: number; readonly limit: number }> = {};
+    for (const key of [...keys].sort()) {
+      perAdapter[key] = {
+        used: inUse.perAdapter[key] ?? 0,
+        limit: c.perAdapter[key] ?? c.perAdapterDefault,
+      };
+    }
+    return { used: inUse.global, limit: c.global, perAdapter };
   }
 
   acquireSlot(adapterType: string): Promise<boolean> {

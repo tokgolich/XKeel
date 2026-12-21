@@ -58,7 +58,49 @@ export { SupervisorController, buildSecureNodeArgs, spawnBackgroundSupervisor } 
 export { discoverCompanyDir, ensureCompanyInitialized, assertNoCompanyConflict, CompanyDiscoveryError } from './cli/company-discovery.ts';
 export { auditEnvFromEnv, resolveAuditStatus, resolveBuildAnchor, resolveEffectiveAudit, shouldAttachRawLog };
 export type { AuditEnvConfig, AuditLevel, AuditStatusSnapshot, BuildAnchor, CompanyAuditConfig, EffectiveAudit, FreezeVerdict, ReasonCode, TaskKind, TaskPhase, ToolCallSummary, TurnPurpose };
-export type { ApprovalRow, BossOverride, BotThreadRow, ChatImageAttachment, ChatMessage, ChatMessageMeta, ChatStepSummary, PlanRow, ProposalRow, TaskRow, UsageGroup, UsageGroupBy, UsageTotals } from './db/store.ts';
+export type {
+  ApprovalRow,
+  BossOverride,
+  BotThreadRow,
+  ChatImageAttachment,
+  ChatMessage,
+  ChatMessageMeta,
+  ChatStepSummary,
+  DeliverableStatusFilter,
+  DeliverableTaskRecord,
+  DiffFile,
+  PlanRow,
+  PlanTimelineEvents,
+  ProposalRow,
+  RecentEventsPage,
+  TaskRow,
+  UsageGroup,
+  UsageGroupBy,
+  UsageTotals,
+} from './db/store.ts';
+export type {
+  ConcurrencySnapshot,
+  MergePreviewExcludedTask,
+  MergePreviewIncludedTask,
+  PlanMergePreview,
+  ProjectReadinessReport,
+} from './runtime/orchestrator.ts';
+export type { ReadinessItem, ReadinessReport } from './runtime/readiness.ts';
+export type {
+  CreateProjectResponse,
+  DeliverableItem,
+  DeliverableStatus,
+  DeliverablesResponse,
+  DiagnosticsBackupEntry,
+  DiagnosticsResponse,
+  KnowledgeEntryView,
+  KnowledgeListResponse,
+  OverviewSleepGuard,
+  PatchCompanyResponse,
+  PatchProjectResponse,
+  PlanTimelineResponse,
+  RecentEventsResponse,
+} from './http/harbor-routes.ts';
 export type { StoredEvent } from './events/bus.ts';
 export type { KnowledgeHit } from './company/knowledge.ts';
 

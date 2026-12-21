@@ -39,6 +39,7 @@ import { SESSION_COOKIE, type AuthLevel, type Sessions } from '../auth/sessions.
 import { BOSS_PLAN_EVENTS, BOSS_TASK_EVENTS, IllegalTransitionError, NotFoundError, type Workflow } from '../domain/workflow.ts';
 import { XKEEL_VERSION } from '../version.ts';
 import { isCliSocketRequest } from './cli-socket.ts';
+import { mountHarborRoutes, toOverviewSleepGuard } from './harbor-routes.ts';
 
 export interface AppDeps {
   readonly store: Store;
@@ -455,6 +456,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
           needsBoss: needsBoss.has(t.id),
           stateSince: since.get(t.id) ?? t.updatedAt,
           automationId: auto.get(t.id) ?? null,
+          resumeAfterAt: t.resumeAfterAt,
+          diffFilesCount: t.diffFiles ? t.diffFiles.length : null,
+          suspicionsCount: evidenceSuspicions(t).length,
         };
       });
     };
@@ -495,6 +499,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
         })),
       adapters,
       concurrency: deps.orchestrator.concurrency(),
+      sleepGuard: toOverviewSleepGuard(deps.orchestrator.getSleepGuardStatus()),
       plans,
       projectTasks: projectTasks(),
       usageToday: deps.store.usageTotals({ from: usageRangeStart('today') as string }),
@@ -1570,6 +1575,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
   });
   app.post('/api/automations/:id/run', need('boss'), async (c) => c.json({ run: await deps.automations.runNow(autoId(c)) }, 201));
   app.post('/api/automations/:id/reset', need('boss'), async (c) => c.json({ automation: await deps.automations.reset(autoId(c)) }));
+
+  // —— Harbor 控制台只读观测、时间线回放、合并预览与配置写入（T014） ——
+  mountHarborRoutes(app, deps, need);
 
   mountStatic(app, deps.webDir ?? null);
   return app;
