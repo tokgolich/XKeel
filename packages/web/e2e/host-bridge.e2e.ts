@@ -23,16 +23,6 @@ const root = mkdtempSync(path.join(tmpdir(), 'xkeel-web-host-'));
 let d: RunningDaemon;
 let browser: Browser;
 
-before(async () => {
-  assert.ok(existsSync(path.join(WEB_DIST, 'index.html')), '先运行 npm run build');
-  browser = await chromium.launch();
-});
-after(async () => {
-  await browser?.close();
-  await d?.close().catch(() => undefined);
-  rmSync(root, { recursive: true, force: true });
-});
-
 const devScripts: StubScript[] = [
   { steps: [{ emit: { type: 'completed', result: null, finalText: '参考 [安装文档](https://example.com/install) 和 [坏链接](javascript:alert(1))。' } }] },
   {
@@ -43,33 +33,43 @@ const devScripts: StubScript[] = [
   },
 ];
 
+before(async () => {
+  assert.ok(existsSync(path.join(WEB_DIST, 'index.html')), '先运行 npm run build');
+  const repo = makeRepo(path.join(root, 'repo'));
+  const companyDir = path.join(root, 'company');
+  await createCompany({ dir: companyDir, name: '宿主公司', mission: '验证 HostBridge', chief: { name: '小总', adapter: 'stub-chief' } });
+  await writeCompanyFiles(
+    companyDir,
+    {
+      '.xkeel/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
+      '.xkeel/projects/demo.yaml': `id: demo\nname: 演示项目\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
+    },
+    '准备',
+  );
+  d = await startDaemon({
+    dataDir: path.join(root, 'data'),
+    port: 0,
+    companyDir,
+    webDir: WEB_DIST,
+    watchConfig: false,
+    adapters: new Map([
+      ['stub-chief', new StubAdapter([])],
+      ['stub-dev', new StubAdapter(devScripts)],
+    ]),
+    limits: { managerDebounceMs: 10 },
+  });
+  browser = await chromium.launch();
+});
+after(async () => {
+  await browser?.close();
+  await d?.close().catch(() => undefined);
+  rmSync(root, { recursive: true, force: true });
+});
+
 describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
   it('外链交给壳 · 工作区「在 Finder 显示 / 在 IDE 打开」只传 taskId · 壳报错如实显示 · 标题栏留白', { timeout: 90_000 }, async () => {
-    const repo = makeRepo(path.join(root, 'repo'));
-    const companyDir = path.join(root, 'company');
-    await createCompany({ dir: companyDir, name: '宿主公司', mission: '验证 HostBridge', chief: { name: '小总', adapter: 'stub-chief' } });
-    await writeCompanyFiles(
-      companyDir,
-      {
-        '.xkeel/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
-        '.xkeel/projects/demo.yaml': `id: demo\nname: 演示项目\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
-      },
-      '准备',
-    );
-    d = await startDaemon({
-      dataDir: path.join(root, 'data'),
-      port: 0,
-      companyDir,
-      webDir: WEB_DIST,
-      watchConfig: false,
-      adapters: new Map([
-        ['stub-chief', new StubAdapter([])],
-        ['stub-dev', new StubAdapter(devScripts)],
-      ]),
-      limits: { managerDebounceMs: 10 },
-    });
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    // 假宿主：记录调用；openTaskInIde 模拟壳拒绝
+    // 假宿主：记录调用；openTaskInIde 模拟壳拒绝（刻意不带更新方法，兼测向后兼容）
     await ctx.addInitScript(() => {
       const calls: unknown[] = [];
       Object.assign(window, { __hostCalls: calls });
@@ -93,6 +93,9 @@ describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
     const calls = () => page.evaluate(() => (window as unknown as { __hostCalls: unknown[] }).__hostCalls);
     await page.goto(d.loginUrl);
     await page.getByTestId('sse-status').filter({ hasText: '实时' }).waitFor();
+
+    // 旧假宿主无更新方法时不渲染更新控件
+    assert.equal(await page.getByTestId('desktop-update-btn').count(), 0);
 
     // 标题栏留白：data-host 下 --titlebar-inset = 28px
     assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--titlebar-inset').trim()), '28px');
@@ -134,5 +137,134 @@ describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
 
     assert.deepEqual(errors, []);
     await ctx.close();
+  });
+
+  it('状态条更新检查 · 监听 xkeel:update-state 高亮胶囊 · 升级指引弹窗与无参 openUpdatePage · 浏览器模式隐藏', { timeout: 60_000 }, async () => {
+    const desktopCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await desktopCtx.addInitScript(() => {
+      const calls: unknown[] = [];
+      let updateState = {
+        status: 'idle',
+        currentVersion: '0.1.0',
+        latestVersion: null as string | null,
+        releaseUrl: null as string | null,
+        publishedDate: null as string | null,
+        checkedAt: null as string | null,
+        error: null as string | null,
+      };
+      Object.assign(window, {
+        __updateCalls: calls,
+        __setUpdateState: (next: typeof updateState) => {
+          updateState = next;
+          window.dispatchEvent(new CustomEvent('xkeel:update-state'));
+        },
+      });
+      Object.defineProperty(window, '__XKEEL_HOST__', {
+        value: Object.freeze({
+          kind: 'desktop',
+          version: '0.1.0',
+          ide: null,
+          revealTask: () => Promise.resolve(),
+          openTaskInIde: () => Promise.resolve(),
+          openExternal: () => Promise.resolve(),
+          getUpdateState: () => {
+            calls.push(['getUpdateState']);
+            return Promise.resolve({ ...updateState });
+          },
+          checkForUpdates: () => {
+            calls.push(['checkForUpdates']);
+            updateState = {
+              ...updateState,
+              status: 'up_to_date',
+              checkedAt: '2026-12-21T14:00:00Z',
+              error: null,
+            };
+            return Promise.resolve({ ...updateState });
+          },
+          openUpdatePage: (...args: unknown[]) => {
+            calls.push(['openUpdatePage', args.length]);
+            return Promise.resolve();
+          },
+        }),
+      });
+      const mark = () => (document.documentElement ? ((document.documentElement.dataset.host = 'desktop'), true) : false);
+      if (!mark()) document.addEventListener('DOMContentLoaded', mark, { once: true });
+    });
+
+    const page = await desktopCtx.newPage();
+    const desktopErrors: string[] = [];
+    page.on('pageerror', (e) => desktopErrors.push(String(e)));
+    await page.goto(d.newLoginUrl());
+    await page.getByTestId('sse-status').filter({ hasText: '实时' }).waitFor();
+
+    // 1. 桌面模式展示当前版本号，点击手动检查并显示「已是最新」
+    const btn = page.getByTestId('desktop-update-btn');
+    await btn.waitFor();
+    assert.equal((await btn.innerText()).trim(), 'v0.1.0');
+    await btn.click();
+    await page.getByTestId('desktop-update-feedback').filter({ hasText: '已是最新' }).waitFor();
+
+    // 2. 壳派发 xkeel:update-state 推送新版本 → 状态条高亮胶囊
+    await page.evaluate(() => {
+      const fn = (window as unknown as { __setUpdateState: (s: Record<string, unknown>) => void }).__setUpdateState;
+      fn({
+        status: 'available',
+        currentVersion: '0.1.0',
+        latestVersion: '0.2.0',
+        releaseUrl: 'https://github.com/tokgolich/XKeel/releases/tag/v0.2.0',
+        publishedDate: '2026-12-21',
+        checkedAt: '2026-12-21T14:05:00Z',
+        error: null,
+      });
+    });
+    await btn.filter({ hasText: '新版本 v0.2.0 · 更新' }).waitFor();
+
+    // 3. 点击高亮胶囊弹出简洁升级指引弹窗
+    await btn.click();
+    const modal = page.getByTestId('desktop-update-modal');
+    await modal.waitFor({ state: 'visible' });
+    const modalText = await modal.innerText();
+    for (const expected of [
+      'v0.1.0',
+      'v0.2.0',
+      '2026-12-21',
+      '下载 DMG',
+      '退出 XKeel',
+      '拖入应用程序覆盖',
+      '自动备份',
+      '隐私与安全性',
+      '仍要打开',
+    ]) {
+      assert.ok(modalText.includes(expected), `升级指引弹窗缺少内容：${expected}`);
+    }
+
+    if (process.env.XKEEL_E2E_UPDATE_MODAL_SCREENSHOT) {
+      await page.screenshot({ path: process.env.XKEEL_E2E_UPDATE_MODAL_SCREENSHOT });
+    }
+
+    // 4. 点击「前往 GitHub 下载」调用无参 openUpdatePage()，再点「稍后」关闭弹窗
+    await modal.getByRole('button', { name: '前往 GitHub 下载' }).click();
+    const updateCalls = await page.evaluate(() => (window as unknown as { __updateCalls: unknown[] }).__updateCalls);
+    assert.ok(
+      updateCalls.some((c) => Array.isArray(c) && c[0] === 'checkForUpdates'),
+      '手动点击应调用 checkForUpdates',
+    );
+    assert.deepEqual(updateCalls.at(-1), ['openUpdatePage', 0], 'openUpdatePage 必须无参调用');
+    await modal.getByRole('button', { name: '稍后' }).click();
+    await modal.waitFor({ state: 'hidden' });
+    assert.deepEqual(desktopErrors, []);
+    await desktopCtx.close();
+
+    // 5. 浏览器直连模式：不注入 __XKEEL_HOST__，状态条完全不渲染更新控件且零报错
+    const browserCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const browserPage = await browserCtx.newPage();
+    const browserErrors: string[] = [];
+    browserPage.on('pageerror', (e) => browserErrors.push(String(e)));
+    await browserPage.goto(d.newLoginUrl());
+    await browserPage.getByTestId('sse-status').filter({ hasText: '实时' }).waitFor();
+    assert.equal(await browserPage.getByTestId('desktop-update-btn').count(), 0);
+    assert.equal(await browserPage.getByTestId('desktop-update').count(), 0);
+    assert.deepEqual(browserErrors, []);
+    await browserCtx.close();
   });
 });
