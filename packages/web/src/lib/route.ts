@@ -1,10 +1,33 @@
 /**
- * URL hash 路由（多 Bot 聊天工作台设计 §4.2，向后兼容旧链接）：
- * #/chat 或空 → 总控主聊天；#/bot/<员工>?thread=<线程> → 员工会话；#/inbox；#/plans；#/plan/<id>；#/project/<id>；#/usage；
- * #/review/<任务> → 审阅改动（Diff 行级批注，docs/20261203-Diff行级批注设计.md）；#/automations → 定时自动化；
- * 任意路由可带 ?task=<id> 在右栏打开任务详情。
+ * URL hash 路由（Harbor 控制台设计 §3.2，100% 向后兼容旧链接）：
+ * - 既有 parseHash(hash)：空路由与未知路由仍返回 'chat'，精确保留 { view, id, thread, task } 形状以防破坏旧测试；
+ * - 新增 parseHarborHash(hash)：空路由与未知路由返回 'home'（工作台），支持全部 Harbor 视图与 ?tab= 参数；
+ * - 兼容所有历史 Hash：#/chat、#/bot/:id、#/inbox、#/plans、#/plan/:id、#/project/:id、#/usage、#/review/:id、#/automations、?task=。
  */
-export type View = 'chat' | 'bot' | 'inbox' | 'plans' | 'plan' | 'project' | 'usage' | 'review' | 'automations';
+export type View =
+  | 'home'
+  | 'inbox'
+  | 'projects'
+  | 'project'
+  | 'board'
+  | 'plans'
+  | 'plan'
+  | 'flow'
+  | 'schedule'
+  | 'night'
+  | 'files'
+  | 'review'
+  | 'chat'
+  | 'bot'
+  | 'team'
+  | 'profile'
+  | 'kb'
+  | 'auto'
+  | 'automations'
+  | 'usage'
+  | 'tools'
+  | 'trust'
+  | 'activity';
 
 export interface Route {
   readonly view: View;
@@ -13,25 +36,133 @@ export interface Route {
   readonly task: string | null;
 }
 
-const VIEWS = new Set<View>(['chat', 'bot', 'inbox', 'plans', 'plan', 'project', 'usage', 'review', 'automations']);
-const WITH_ID = new Set<View>(['bot', 'plan', 'project', 'review']);
+export interface HarborRoute extends Route {
+  readonly tab: string | null;
+}
 
-export function parseHash(hash: string): Route {
-  const [pathPart = '', query = ''] = hash.replace(/^#/, '').split('?');
-  const seg = pathPart.split('/').filter(Boolean).map((s) => decodeURIComponent(s));
+export const ALL_VIEWS: readonly View[] = [
+  'home',
+  'inbox',
+  'projects',
+  'project',
+  'board',
+  'plans',
+  'plan',
+  'flow',
+  'schedule',
+  'night',
+  'files',
+  'review',
+  'chat',
+  'bot',
+  'team',
+  'profile',
+  'kb',
+  'auto',
+  'automations',
+  'usage',
+  'tools',
+  'trust',
+  'activity',
+];
+
+const VIEWS = new Set<View>(ALL_VIEWS);
+const WITH_ID = new Set<View>(['bot', 'plan', 'project', 'review', 'profile', 'trust', 'flow']);
+
+export const VIEW_TITLE: Readonly<Record<View, string>> = {
+  home: '工作台',
+  inbox: '收件箱',
+  projects: '项目与任务',
+  project: '项目详情',
+  board: '任务看板',
+  plans: '计划与任务',
+  plan: '计划详情',
+  flow: '协作编排',
+  schedule: '运行调度',
+  night: '过夜派发',
+  files: '交付中心',
+  review: '交付审阅',
+  chat: '对话',
+  bot: '员工对话',
+  team: '团队',
+  profile: '员工档案',
+  kb: '知识库',
+  auto: '自动化',
+  automations: '自动化',
+  usage: '用量',
+  tools: '工具与模型',
+  trust: '执行权限',
+  activity: '活动记录',
+};
+
+/** 导航高亮归属：把子页映射回侧栏对应主导航项 */
+export function navGroupForView(view: View): View {
+  switch (view) {
+    case 'project':
+    case 'plan':
+    case 'plans':
+    case 'board':
+      return 'projects';
+    case 'review':
+      return 'files';
+    case 'profile':
+      return 'team';
+    case 'night':
+      return 'schedule';
+    case 'automations':
+      return 'auto';
+    default:
+      return view;
+  }
+}
+
+function safeDecode(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function parseCore(hash: string, fallbackView: 'chat' | 'home'): { route: Route; tab: string | null } {
+  const cleaned = hash.replace(/^#/, '');
+  const qIdx = cleaned.indexOf('?');
+  const pathPart = qIdx >= 0 ? cleaned.slice(0, qIdx) : cleaned;
+  const query = qIdx >= 0 ? cleaned.slice(qIdx + 1) : '';
+  const seg = pathPart.split('/').filter(Boolean).map(safeDecode);
   const q = new URLSearchParams(query);
-  let view: View = VIEWS.has(seg[0] as View) ? (seg[0] as View) : 'chat';
+  let view: View = seg[0] && VIEWS.has(seg[0] as View) ? (seg[0] as View) : fallbackView;
   const id = WITH_ID.has(view) ? (seg[1] ?? null) : null;
   // 缺 id 的 bot 路由回到总控主聊天
   if (view === 'bot' && !id) view = 'chat';
-  return { view, id, thread: view === 'bot' || view === 'chat' ? q.get('thread') : null, task: q.get('task') };
+  return {
+    route: {
+      view,
+      id,
+      thread: view === 'bot' || view === 'chat' ? q.get('thread') : null,
+      task: q.get('task'),
+    },
+    tab: q.get('tab'),
+  };
 }
 
-export function routeHash(r: { view: View; id?: string | null; thread?: string | null; task?: string | null }): string {
+/** 既有路由解析（空路由与未知路由返回 'chat'，保持旧测试向后兼容） */
+export function parseHash(hash: string): Route {
+  return parseCore(hash, 'chat').route;
+}
+
+/** Harbor 路由解析（空路由与未知路由返回 'home'，并透出 ?tab=） */
+export function parseHarborHash(hash: string): HarborRoute {
+  const { route, tab } = parseCore(hash, 'home');
+  return { ...route, tab };
+}
+
+export function routeHash(r: { view: View; id?: string | null; thread?: string | null; task?: string | null; tab?: string | null }): string {
   const base = `#/${r.view}${r.id && WITH_ID.has(r.view) ? `/${encodeURIComponent(r.id)}` : ''}`;
   const q = new URLSearchParams();
   if (r.thread && (r.view === 'bot' || r.view === 'chat')) q.set('thread', r.thread);
   if (r.task) q.set('task', r.task);
+  if (r.tab) q.set('tab', r.tab);
   const s = q.toString();
   return s ? `${base}?${s}` : base;
 }
