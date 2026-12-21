@@ -826,11 +826,14 @@ dialog.xkharbor-modal {
   padding: 0;
 }
 
+:where(dialog.xkharbor-modal.hb-modal[open]) {
+  width: min(520px, 94vw);
+  max-height: min(86vh, 760px);
+}
+
 dialog.xkharbor-modal.hb-modal[open] {
   display: flex;
   flex-direction: column;
-  width: min(520px, 94vw);
-  max-height: min(86vh, 760px);
   margin: auto;
   border-radius: 18px;
   overflow: hidden;
@@ -1536,10 +1539,10 @@ dialog.xkharbor-modal::backdrop {
 /* ── Harbor 风格 Setup 向导独立页（兼容原有 .setup 选择器） ── */
 
 .xkharbor-setup {
-  height: auto;
-  min-height: 100vh;
-  min-height: 100dvh;
-  overflow: auto;
+  height: 100vh;
+  height: 100dvh;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: 28px 18px 44px;
   background:
     radial-gradient(ellipse 68% 36% at 50% 0%, color-mix(in srgb, var(--hb-green) 8%, transparent), transparent 72%),
@@ -1776,6 +1779,7 @@ dialog.palette.xkharbor-modal li.active {
 
 @container (max-width: 520px) {
   .xkharbor .hb-shell,
+  .xkharbor .hb-shell:not(.is-folded),
   .xkharbor .hb-shell.is-folded {
     grid-template-columns: minmax(0, 1fr);
   }

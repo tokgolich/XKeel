@@ -169,7 +169,7 @@ async function run(): Promise<void> {
   await bar.getByLabel('总体意见').fill('标题下面先写一句摘要');
   await bar.getByLabel('这条意见也记进记忆').check();
   await bar.getByRole('button', { name: '要求修改' }).click();
-  await page.waitForFunction(() => location.hash.startsWith('#/bot/writer'));
+  await page.getByTestId('review-flash').filter({ hasText: '修改要求已发出' }).waitFor({ timeout: 15_000 });
 
   const mem = readFileSync(path.join(companyDir, 'memory/writer.md'), 'utf8').trim().split('\n');
   assert.equal(mem.length, 2, mem.join('\n'));

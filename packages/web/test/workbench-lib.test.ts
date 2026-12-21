@@ -6,22 +6,30 @@ import { describe, it } from 'node:test';
 
 import { parseInline, parseMarkdown, safeHref, type Block, type Inline } from '../src/lib/markdown.ts';
 import { botOf, parseHash, routeHash } from '../src/lib/route.ts';
-import { nextMode, parseMode, resolveTheme } from '../src/lib/theme.ts';
+import { DEFAULT_THEME, nextMode, parseMode, resolveTheme, THEME_MODES } from '../src/lib/theme.ts';
 
-describe('主题四档（默认 Clay 黏土奶油）', () => {
-  it('非法值回落到 Clay 奶油；循环顺序 Clay 奶油 → 浅色 → 深色 → 跟随系统；跟随系统按系统配色解析', () => {
-    assert.equal(parseMode(null), 'clay');
-    assert.equal(parseMode('purple'), 'clay');
-    assert.equal(parseMode('clay'), 'clay');
+describe('主题四档（默认跟随系统 system）', () => {
+  it('未设置或非法值回落到 system；循环顺序 system → light → dark → clay → system；跟随系统按系统配色解析', () => {
+    assert.equal(DEFAULT_THEME, 'system');
+    assert.deepEqual(THEME_MODES, ['system', 'light', 'dark', 'clay']);
+    assert.equal(parseMode(null), 'system');
+    assert.equal(parseMode(undefined), 'system');
+    assert.equal(parseMode(''), 'system');
+    assert.equal(parseMode('purple'), 'system');
+    assert.equal(parseMode('system'), 'system');
+    assert.equal(parseMode('light'), 'light');
     assert.equal(parseMode('dark'), 'dark');
-    assert.equal(nextMode('clay'), 'light');
+    assert.equal(parseMode('clay'), 'clay');
+    assert.equal(nextMode('system'), 'light');
     assert.equal(nextMode('light'), 'dark');
-    assert.equal(nextMode('dark'), 'system');
-    assert.equal(nextMode('system'), 'clay');
-    assert.equal(resolveTheme('clay', true), 'clay');
+    assert.equal(nextMode('dark'), 'clay');
+    assert.equal(nextMode('clay'), 'system');
     assert.equal(resolveTheme('system', true), 'dark');
     assert.equal(resolveTheme('system', false), 'light');
     assert.equal(resolveTheme('light', true), 'light');
+    assert.equal(resolveTheme('dark', false), 'dark');
+    assert.equal(resolveTheme('clay', true), 'clay');
+    assert.equal(resolveTheme('clay', false), 'clay');
   });
 });
 

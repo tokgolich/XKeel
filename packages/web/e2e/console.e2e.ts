@@ -200,13 +200,14 @@ async function run(): Promise<void> {
     await page.getByLabel(/使命/).fill('验证控制台');
     await page.getByRole('button', { name: '创建公司' }).click();
 
-    // 正常模式：空态
+    // 正常模式：空态（建公司向导完成后进入总控对话；核对工作台今日用量与用量页空态）
     await visible('还没有对话：告诉总控你想做什么。');
     await page.getByTestId('sse-status').filter({ hasText: '实时' }).waitFor();
     await page.getByTestId('inbox-count').click();
     await visible('没有需要你拍板的事。');
-    // 用量：还没有任何轮次（空态 + 顶部 0）
-    await page.getByTestId('usage-today').filter({ hasText: '今天 0 Token · $0' }).waitFor();
+    // 用量：工作台今日合计 0 + 用量页空态
+    await page.getByTestId('nav-home').click();
+    await page.getByTestId('home-usage-today').filter({ hasText: /0 轮 · 0 tokens[\s\S]*\$0/ }).waitFor();
     await page.getByTestId('nav-usage').click();
     await visible('这个时间范围内还没有 Agent 轮次');
 
@@ -215,8 +216,8 @@ async function run(): Promise<void> {
     await page.getByLabel('发给总控').fill('我想建个官网');
     await page.getByRole('button', { name: '发送' }).click();
     await visible('收到。我已提交招聘和立项提议，等你在收件箱批准。');
-    // 顶部计数随新提议实时刷新（真实试跑发现：曾停在 0）
-    await page.getByTestId('inbox-count').filter({ hasText: /^收件箱 2/ }).waitFor();
+    // 侧栏收件箱计数随新提议实时刷新
+    await page.getByTestId('inbox-count').filter({ hasText: /收件箱\s*2/ }).waitFor();
     await page.getByRole('button', { name: '去收件箱审批 →' }).first().click();
 
     // 收件箱：先批招聘，再批立项
@@ -272,12 +273,18 @@ async function run(): Promise<void> {
     await approval.getByText('npm publish --dry-run').waitFor({ timeout: 15_000 });
     await approval.getByRole('button', { name: '允许' }).click();
 
-    // 主管验收后计划待老板确认合并
+    // 主管验收后计划待老板确认合并（通过 Harbor MergeConfirmModal 核对合并预览并确认本地合并）
     const acceptance = page.getByTestId('inbox-acceptance');
-    await acceptance.getByRole('button', { name: '确认合并' }).waitFor({ timeout: 20_000 });
+    await acceptance.getByTestId('inbox-open-merge-btn').waitFor({ timeout: 20_000 });
     const planId = d.store.listPlans().find((p) => p.projectId === 'site')?.id as string;
     // 托管工作区干净且可快进：Daemon 直接快进（RFC §3.4 判定 23），不用老板去终端
-    await acceptance.getByRole('button', { name: '确认合并' }).click();
+    await acceptance.getByTestId('inbox-open-merge-btn').click();
+    const mergeModal = page.getByTestId('merge-confirm-modal');
+    await mergeModal.waitFor({ state: 'visible' });
+    await mergeModal.getByTestId('merge-can-ff').waitFor();
+    await mergeModal.getByTestId('merge-total-files').getByText('index.html').waitFor();
+    await mergeModal.getByTestId('merge-confirm-submit').click();
+    await mergeModal.waitFor({ state: 'hidden', timeout: 15_000 });
     await acceptance.waitFor({ state: 'detached' });
     await visible('没有需要你拍板的事。');
     assert.equal(d.store.getPlan(planId)?.state, 'MERGED');
@@ -299,9 +306,13 @@ async function run(): Promise<void> {
     assert.equal(await ro.locator('.ln-btn').count(), 0);
     assert.equal(await ro.getByTestId('review-bar').count(), 0);
 
-    // 用量：顶部今日合计随 SSE 刷新；金额只来自总控，员工工具不提供金额 → 注明不完整
-    await page.getByTestId('usage-today').filter({ hasText: /今天 \d+\.\d 万 Token · \$0\.\d\d（部分工具不提供金额）/ }).waitFor({ timeout: 15_000 });
-    await page.getByTestId('usage-today').click();
+    // 用量：工作台今日合计随 SSE 刷新；金额只来自总控，员工工具不提供金额 → 注明不完整
+    await page.getByTestId('nav-home').click();
+    await page
+      .getByTestId('home-usage-today')
+      .filter({ hasText: /\d+\.\d 万 tokens[\s\S]*\$0\.\d\d（部分工具不提供金额）/ })
+      .waitFor({ timeout: 15_000 });
+    await page.getByTestId('home-usage-today').getByRole('button', { name: '查看用量台账' }).click();
     const table = page.getByTestId('usage-table');
     await table.getByRole('row', { name: /stub-dev.*2\.0 万.*不提供金额/ }).waitFor();
     await table.getByRole('row', { name: /stub-chief/ }).waitFor();
@@ -346,27 +357,48 @@ async function run(): Promise<void> {
     await visible('没有需要你拍板的事。');
     await page.unroute('**/api/inbox');
 
-    // SSE 断线：页面提示重连；断线期间提议被别处处理 → 页面上再点批准显示真实 409 原因；恢复后自动刷新
-    await page.route('**/api/events*', (route) => route.abort());
+    // 已处理提议的 409 原因 + SSE 断线锁写与重连自动刷新
     await page.goto(`${base}/#/chat`);
-    await page.reload();
-    await page.getByTestId('sse-status').filter({ hasText: '正在重连' }).waitFor({ timeout: 15_000 });
     await page.getByLabel('发给总控').fill('再建个官网');
     await page.getByRole('button', { name: '发送' }).click();
-    // 没有 SSE：等提议落库后手动进收件箱拉取最新数据
     for (let i = 0; i < 100 && d.store.listProposals('pending').length < 2; i++) await new Promise((r) => setTimeout(r, 50));
     assert.equal(d.store.listProposals('pending').length, 2);
     await page.getByTestId('inbox-count').click();
     const stale = page.locator('[data-testid="inbox-proposal"][data-proposal-kind="hire"]');
     await stale.waitFor();
     const staleId = d.store.listProposals('pending').find((p) => p.kind === 'hire')?.id as string;
+    // 在别处已处理后，挂起 /api/inbox 刷新以保留当前旧卡片，验证点击批准时如实展示真实 409 原因
+    let releaseInbox = (): void => undefined;
+    const inboxGate = new Promise<void>((resolve) => {
+      releaseInbox = resolve;
+    });
+    const holdInbox = async (route: Parameters<Parameters<Page['route']>[1]>[0]) => {
+      await inboxGate;
+      await route.continue().catch(() => undefined);
+    };
+    await page.route('**/api/inbox', holdInbox);
     await d.chief.proposalDesk.decide(staleId, { decision: 'reject', note: '别处已处理' });
     await stale.getByRole('button', { name: '批准' }).click();
     await stale.getByRole('alert').waitFor();
     assert.match((await stale.getByRole('alert').textContent()) ?? '', /已|处理|pending|状态/);
+    await page.unroute('**/api/inbox', holdInbox);
+    releaseInbox();
+
+    // SSE 断线：顶部显示断线横幅且锁定所有写按钮；重连恢复后自动拉取最新数据并解锁
+    await page.route('**/api/events*', (route) => route.abort());
+    await page.goto(`${base}/#/inbox`);
+    await page.reload();
+    await page.getByTestId('sse-status').filter({ hasText: '正在重连' }).waitFor({ timeout: 15_000 });
+    await page.getByTestId('disconnect-banner').waitFor({ timeout: 15_000 });
+    const remainingProposal = page.locator('[data-testid="inbox-proposal"][data-proposal-kind="project"]');
+    await remainingProposal.waitFor();
+    assert.equal(await remainingProposal.getByRole('button', { name: '批准' }).isDisabled(), true, 'SSE 断线时必须锁定所有写操作');
+    const projPropId = d.store.listProposals('pending').find((p) => p.kind === 'project')?.id as string;
+    await d.chief.proposalDesk.decide(projPropId, { decision: 'reject', note: '断线期间别处已处理' });
     await page.unroute('**/api/events*');
     await page.getByTestId('sse-status').filter({ hasText: '实时' }).waitFor({ timeout: 20_000 });
-    await stale.waitFor({ state: 'detached', timeout: 15_000 });
+    await page.getByTestId('disconnect-banner').waitFor({ state: 'detached', timeout: 15_000 });
+    await remainingProposal.waitFor({ state: 'detached', timeout: 15_000 });
 
     assert.deepEqual(
       consoleErrors.filter((e) => !/Failed to load resource|ERR_FAILED|net::/.test(e)),

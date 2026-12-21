@@ -125,15 +125,22 @@ async function run(): Promise<void> {
   });
   page.on('pageerror', (e) => consoleErrors.push(e.stack ?? String(e)));
   await page.goto(d.loginUrl);
-  await page.getByText('还没有对话：告诉总控你想做什么。').waitFor();
+  await page.getByTestId('harbor-home-view').waitFor();
   await page.getByTestId('sse-status').filter({ hasText: '实时' }).waitFor();
 
-  // ── 1. 四档主题：默认 Clay 奶油 → 浅色 → 深色 → 跟随系统 → Clay 奶油；<html data-theme> 与 localStorage 同步 ──
+  // ── 1. 四档主题：默认跟随系统 system → 浅色 light → 深色 dark → Clay 奶油 clay → 跟随系统；<html data-theme> 与 localStorage 同步 ──
   const theme = () => page.evaluate(() => [document.documentElement.dataset.theme, localStorage.getItem('xkeel_theme')]);
   await page.emulateMedia({ colorScheme: 'light' });
-  assert.equal((await theme())[0], 'clay');
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+  assert.deepEqual(await theme(), ['light', null]);
   const toggle = page.getByTestId('theme-toggle');
-  await toggle.filter({ hasText: 'Clay 奶油' }).waitFor();
+  await toggle.filter({ hasText: '跟随系统' }).waitFor();
+  // 跟随系统时随系统配色实时联动
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+  // 完整 4 档循环切换：system → light → dark → clay → system
   await toggle.click();
   await toggle.filter({ hasText: '浅色' }).waitFor();
   assert.deepEqual(await theme(), ['light', 'light']);
@@ -141,16 +148,16 @@ async function run(): Promise<void> {
   await toggle.filter({ hasText: '深色' }).waitFor();
   assert.deepEqual(await theme(), ['dark', 'dark']);
   await toggle.click();
-  await toggle.filter({ hasText: '跟随系统' }).waitFor();
-  assert.deepEqual(await theme(), ['light', 'system']);
-  // 跟随系统时随系统配色实时变化
-  await page.emulateMedia({ colorScheme: 'dark' });
-  await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
-  await page.emulateMedia({ colorScheme: 'light' });
-  await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
-  await toggle.click();
   await toggle.filter({ hasText: 'Clay 奶油' }).waitFor();
   assert.deepEqual(await theme(), ['clay', 'clay']);
+  await toggle.click();
+  await toggle.filter({ hasText: '跟随系统' }).waitFor();
+  assert.deepEqual(await theme(), ['light', 'system']);
+  // 切回 Clay 供截图与后续对照
+  await toggle.click(); // system → light
+  await toggle.click(); // light → dark
+  await toggle.click(); // dark → clay
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'clay');
 
   // ── 2. 员工自由咨询：只读回复 + 「工作了」折叠条 + 存入知识库 ──
   await page.getByTestId('bot-dev').click();
@@ -183,14 +190,15 @@ async function run(): Promise<void> {
   await page.getByTestId('inspector-tab-files').click();
   await page.getByTestId('inspector-panel-files').getByText('看看 README 还缺什么？').waitFor();
   await shot('bot-clay');
-  await toggle.click(); // clay → light
+  await toggle.click(); // clay → system (light)
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+  await toggle.click(); // system → light
   await toggle.click(); // light → dark
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
   if (SHOTS) await page.waitForTimeout(400); // 等按钮背景过渡结束
   await shot('bot-dark');
-  await toggle.click(); // dark → system
-  await toggle.click(); // system → clay
+  await toggle.click(); // dark → clay
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'clay');
 
   // ── 3. 专题会话：＋ 新建 → 切关联项目 → 重命名 → 删除（主聊天没有删除键） ──
   await page.getByRole('button', { name: '新建专题会话' }).first().click();
@@ -219,12 +227,13 @@ async function run(): Promise<void> {
   await page.getByLabel('任务标题').fill('补充 README 安装步骤');
   await page.getByLabel('派活项目').selectOption('demo');
   await page.locator('.composer').getByRole('button', { name: '派发任务' }).last().click();
-  // 右栏直接打开任务详情；交付后进入待验收
+  // 任务详情模态框直接打开；交付后进入待验收
+  const modal = page.getByTestId('task-modal');
   const detail = page.getByTestId('task-drawer');
-  await detail.getByRole('heading', { name: /补充 README 安装步骤/ }).waitFor();
+  await modal.getByRole('heading', { name: /补充 README 安装步骤/ }).waitFor();
   await detail.getByText('员工自述（未经核实）').waitFor({ timeout: 15_000 });
   await detail.getByText('补好了安装说明', { exact: true }).waitFor();
-  // Daemon 用 git --numstat 实测的逐文件改动行数（INSTALL.md 新增 3 行）
+  // Daemon 用 git --numstat 实测的逐文件改动行数（INSTALL.md 新增 4 行）
   const diffFiles = detail.getByTestId('diff-files');
   await diffFiles.waitFor({ timeout: 15_000 });
   await diffFiles.locator('li', { hasText: 'INSTALL.md' }).getByText('+4').waitFor();
@@ -233,10 +242,12 @@ async function run(): Promise<void> {
   await detail.getByRole('button', { name: '复制路径' }).waitFor();
   assert.equal(await detail.getByRole('button', { name: '在 Finder 显示' }).count(), 0);
   assert.equal(await page.evaluate(() => document.documentElement.dataset.host ?? null), null);
+  // 关闭任务详情弹窗后，聊天流与右栏员工检查器 4 Tab 均可操作
+  await modal.getByRole('button', { name: '关闭任务详情' }).click();
+  await modal.waitFor({ state: 'hidden' });
   // 聊天流里出现任务卡（新建 + 待验收）
   await page.getByTestId('task-card').first().waitFor();
   await page.locator('.msg-system', { hasText: '任务「补充 README 安装步骤」：已交付，等待验收' }).waitFor({ timeout: 15_000 });
-  await detail.getByRole('button', { name: '← 返回员工' }).click();
   await page.getByTestId('inspector-tab-overview').click();
   await page.getByTestId('inspector-panel-overview').getByText('待你验收：补充 README 安装步骤').waitFor();
   await shot('overview-light');
@@ -248,31 +259,27 @@ async function run(): Promise<void> {
   await page.getByTestId('thread-primary').waitFor();
   await page.getByTestId('inspector-tab-files').click();
   await page.getByTestId('inspector-panel-files').getByText('INSTALL.md').waitFor();
-  // 左栏：员工有 1 件待处理
-  await page.getByTestId('bot-dev').locator('.count.hot', { hasText: '1' }).waitFor();
+  // 左栏：员工有 1 件待处理提示
+  await page.getByTestId('bot-dev').locator('.hb-dotcount[title="1 项待处理"]').waitFor();
 
-  // ── 左栏「项目」视图：项目 → 任务（员工、待你处理）；点任务在右栏打开详情；选择刷新后保留 ──
-  await page.getByTestId('sidebar-mode-projects').click();
-  assert.equal(await page.getByTestId('bot-dev').count(), 0, '项目视图不显示员工列表');
-  const node = page.getByTestId('project-node-demo');
-  const row = node.locator('.task-row', { hasText: '补充 README 安装步骤' });
+  // ── 左栏「最近项目 / 常用对话」双态切换：切换偏好刷新保留，点项目可查看任务并打开 ?task= 模态框 ──
+  await page.getByTestId('sidebar-rail-toggle').click();
+  assert.equal(await page.getByTestId('bot-dev').count(), 0, '最近项目视图不显示员工对话列表');
+  await page.getByTestId('sidebar-project-demo').waitFor();
+  await shot('sidebar-projects');
+  await page.getByTestId('sidebar-project-demo').click();
+  const row = page.locator('[data-testid^="project-task-row-"]', { hasText: '补充 README 安装步骤' });
   await row.waitFor();
   await row.getByText('开发').waitFor();
-  await row.getByText('待你').waitFor();
-  await node.locator('.project-head .count.hot', { hasText: '1' }).waitFor();
-  await shot('sidebar-projects');
-  await row.click();
-  await page.getByTestId('task-drawer').getByRole('heading', { name: /补充 README 安装步骤/ }).waitFor();
+  await row.getByText('验收中').waitFor();
+  await row.getByRole('button', { name: '详情' }).click();
+  await page.getByTestId('task-modal').getByRole('heading', { name: /补充 README 安装步骤/ }).waitFor();
   await page.waitForFunction(() => /[?&]task=/.test(location.hash));
-  // 折叠 / 展开
-  await node.getByRole('button', { name: '收起演示项目' }).click();
-  assert.equal(await row.count(), 0);
-  await node.getByRole('button', { name: '展开演示项目' }).click();
-  await row.waitFor();
   await page.reload();
-  await page.getByTestId('project-tree').waitFor();
-  assert.equal(await page.getByTestId('sidebar-mode-projects').getAttribute('aria-pressed'), 'true', '视图选择刷新后保留');
-  await page.getByTestId('sidebar-mode-bots').click();
+  await page.getByTestId('sidebar-project-demo').waitFor();
+  await page.getByTestId('task-modal').getByRole('button', { name: '关闭任务详情' }).click();
+  await page.getByTestId('task-modal').waitFor({ state: 'hidden' });
+  await page.getByTestId('sidebar-rail-toggle').click();
   await page.getByTestId('bot-dev').waitFor();
 
   // ── Diff 行级批注：任务详情 → 审阅改动 → 点行号写批注、Shift 选多行 → 草稿刷新后仍在 → 要求修改 → 员工返工 → 历史标出已过时 ──
@@ -280,7 +287,7 @@ async function run(): Promise<void> {
   await page.getByTestId('card-review').first().click();
   await page.waitForFunction(() => location.hash.startsWith('#/review/'));
   const review = page.getByTestId('review-page');
-  await review.getByRole('heading', { name: '审阅改动：补充 README 安装步骤' }).waitFor();
+  await review.getByRole('heading', { name: '补充 README 安装步骤' }).waitFor();
   await review.getByTestId('review-file').filter({ hasText: 'INSTALL.md' }).waitFor();
   const table = review.getByTestId('diff-table');
   await table.getByText('<img src=x onerror="window.__xss=2">').waitFor();
@@ -304,8 +311,9 @@ async function run(): Promise<void> {
   assert.equal(await review.getByLabel('总体意见').inputValue(), '再完善一下');
   await review.getByTestId('review-bar').getByText('批注 2 条').waitFor();
   await review.getByRole('button', { name: '要求修改' }).click();
-  await page.waitForFunction(() => location.hash.startsWith('#/bot/dev'));
-  // 返工后再次交付：任务详情的批注历史标出已过时（第 3~4 行被改了，第 1 行没动）
+  await review.getByTestId('review-flash').filter({ hasText: '修改要求已发出' }).waitFor({ timeout: 15_000 });
+  // 返工后再次交付：打开任务详情验证批注历史标出已过时（第 3~4 行被改了，第 1 行没动）
+  await review.getByRole('button', { name: '任务详情' }).click();
   const drawer = page.getByTestId('task-drawer');
   const hist = drawer.getByTestId('review-history');
   await hist.getByText('第 1 轮', { exact: false }).waitFor({ timeout: 15_000 });
@@ -316,6 +324,8 @@ async function run(): Promise<void> {
   assert.equal(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('xkeel_review_draft:')).length), 0);
 
   // ── 5. ⌘K 命令面板：跳转收件箱；Esc 关闭后焦点归位 ──
+  await page.getByTestId('task-modal').getByRole('button', { name: '关闭任务详情' }).click();
+  await page.getByTestId('task-modal').waitFor({ state: 'hidden' });
   const palette = page.getByTestId('command-palette');
   await page.keyboard.press('ControlOrMeta+k');
   await palette.getByLabel('搜索命令').fill('收件箱');

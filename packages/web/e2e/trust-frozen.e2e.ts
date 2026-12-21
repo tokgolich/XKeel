@@ -107,7 +107,7 @@ async function run(): Promise<void> {
   await page.getByTestId('sse-status').filter({ hasText: '实时' }).waitFor();
 
   // ── 1. 直连真实 Daemon Trust API：默认受控沙箱 → 二次确认开启无沙箱 → 验证真实 SQLite 授权与警示徽章 ──
-  await page.goto(`${base}/#/project/lab`);
+  await page.goto(`${base}/#/project/lab?tab=settings`);
   const trustPanel = page.getByTestId('project-trust-panel');
   await trustPanel.getByTestId('project-mode-badge').filter({ hasText: '受控沙箱' }).waitFor();
   await trustPanel.getByTestId('trust-enable-open-btn').click();
@@ -129,7 +129,9 @@ async function run(): Promise<void> {
   await page.reload();
   await trustPanel.getByTestId('project-unsandboxed-alert').waitFor();
   await trustPanel.getByTestId('trust-remaining-lease').filter({ hasText: /1[12] 天/ }).waitFor();
-  await page.getByTestId('statusbar-unsandboxed-badge').filter({ hasText: '无沙箱警示：实验仓库' }).waitFor();
+  // 顶部全局警示横幅（此时有安全冻结或无沙箱警示）与侧栏最近项目红标
+  await page.getByTestId('harbor-headwarn').waitFor();
+  await page.getByTestId('sidebar-rail-toggle').click();
   await page.getByTestId('sidebar-unsandboxed-lab').waitFor();
   await shot('t008-project-trust');
 
@@ -156,38 +158,41 @@ async function run(): Promise<void> {
     '真实解冻接口应写入 plan.security_unfrozen 审计事件',
   );
 
-  // ── 3. 真实续期与真实一键撤销回落 ──
-  await page.goto(`${base}/#/project/lab`);
+  // ── 3. 真实续期与真实一键撤销回落 + 执行权限页全局防线核对 ──
+  await page.goto(`${base}/#/project/lab?tab=settings`);
+  await page.getByTestId('harbor-headwarn').filter({ hasText: /无沙箱模式生效中.*实验仓库/ }).waitFor();
   await trustPanel.getByTestId('trust-renew-btn').click();
   await trustPanel.getByTestId('trust-remaining-lease').filter({ hasText: /1[34] 天/ }).waitFor();
 
   await trustPanel.getByTestId('trust-revoke-btn').click();
   await trustPanel.getByTestId('project-mode-badge').filter({ hasText: '受控沙箱' }).waitFor();
   await trustPanel.getByTestId('trust-downgraded-reason').filter({ hasText: '已由老板手动撤销无沙箱授权' }).waitFor();
-  await page.getByTestId('statusbar-sandbox-pill').filter({ hasText: '零信任沙箱' }).waitFor();
+  assert.equal(await page.getByTestId('harbor-headwarn').count(), 0, '撤销后全局无沙箱警示横幅应消失');
+  await page.getByTestId('nav-trust').click();
+  await page.getByTestId('trust-global-indicator').filter({ hasText: '全量沙箱受控' }).waitFor();
   const revoked = d.store.getProjectTrustGrant('lab');
   assert.ok(revoked && revoked.revokedAt !== null && revoked.revokeReason === 'boss_revoked', '真实 DELETE /trust/unsandboxed 应在 SQLite 撤销授权');
 
   // ── 4. 兼容降级：模拟旧后端未注册 /api/projects/:id/trust（404 纯文本），项目页优雅降级不报错 ──
+  await page.goto(`${base}/#/project/lab?tab=settings`);
   await page.route('**/api/projects/lab/trust', (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: '404 Not Found' }));
   await page.reload();
   await trustPanel.getByTestId('project-trust-unavailable').waitFor();
   assert.equal(await trustPanel.getByRole('alert').count(), 0, '接口未开启时优雅降级不弹红错');
   await page.unroute('**/api/projects/lab/trust');
 
-  // ── 5. 故障注入 500 报错态：如实展示 ErrorBox，底部状态条与浮层显示「权限状态未知」（防止假安全显示） ──
+  // ── 5. 故障注入 500 报错态：如实展示 ErrorBox，全局警示条与执行权限页显示「权限状态未知」（绝不假显示安全态） ──
   await page.route('**/api/projects/lab/trust', (route) =>
     route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'internal_error', message: '信任服务暂时不可用' }) }),
   );
   await page.reload();
   await trustPanel.getByRole('alert').filter({ hasText: '信任服务暂时不可用' }).waitFor();
-  const unknownBadge = page.getByTestId('statusbar-trust-unknown-badge');
-  await unknownBadge.filter({ hasText: '权限状态未知' }).waitFor();
-  assert.equal(await page.getByTestId('statusbar-sandbox-pill').count(), 0, '报错态绝不假显示绿色零信任沙箱');
-  await unknownBadge.click();
-  const popover = page.getByTestId('trust-statusbar-popover');
-  await popover.getByTestId('trust-popover-unknown-lab').filter({ hasText: '权限状态未知' }).waitFor();
-  await popover.getByTestId('trust-popover-retry-lab').waitFor();
+  await page.getByTestId('harbor-headwarn').filter({ hasText: '执行权限状态未知' }).waitFor();
+  await page.getByTestId('nav-trust').click();
+  const indicator = page.getByTestId('trust-global-indicator');
+  await indicator.filter({ hasText: '权限状态未知' }).waitFor();
+  assert.equal(await indicator.getAttribute('data-indicator'), 'unknown', '报错态绝不假显示全量沙箱受控');
+  await page.getByTestId('trust-page').getByRole('alert').filter({ hasText: '信任服务暂时不可用' }).waitFor();
   await page.unroute('**/api/projects/lab/trust');
 
   assert.deepEqual(

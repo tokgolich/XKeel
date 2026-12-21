@@ -1,25 +1,62 @@
-import { useCallback, useEffect, useState } from 'react';
+import './styles/harbor-base.css';
 
-import { apiGet } from './lib/api.ts';
-import { invalidationsFor } from './lib/invalidate.ts';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+
+import { adapterLabel } from './lib/adapters.ts';
+import { apiGet, apiPost } from './lib/api.ts';
+import { harborInvalidationsFor } from './lib/invalidate.ts';
+import { botOf, parseHarborHash, type HarborRoute } from './lib/route.ts';
 import { connectEvents } from './lib/sse.ts';
-import type { Overview, SetupInfo } from './lib/types.ts';
-import { botOf } from './lib/route.ts';
-import { BotChatPane } from './ui/BotChatPane.tsx';
-import { BotSidebar } from './ui/BotSidebar.tsx';
+import type {
+  Overview,
+  PlanRow,
+  ProjectCreateRequest,
+  ProjectCreateResponse,
+  SetupInfo,
+} from './lib/types.ts';
+import { AutomationsView } from './ui/Automations.tsx';
 import { CommandPalette } from './ui/CommandPalette.tsx';
 import { ContextMenu } from './ui/ContextMenu.tsx';
 import { CanWrite, ErrorBox, Loadable } from './ui/common.tsx';
-import { Inspector } from './ui/EmployeeInspector.tsx';
-import { useCache, useCommandHotkey, useQuery, useRoute, useStoredFlag } from './ui/hooks.tsx';
-import { IconChevronRight } from './ui/Icons.tsx';
-import { Inbox } from './ui/Inbox.tsx';
-import { PlansOverview, PlanView, ProjectView } from './ui/Plans.tsx';
-import { ReviewView } from './ui/ReviewView.tsx';
-import { AutomationsView } from './ui/Automations.tsx';
+import { HireEmployeeModal } from './ui/HireEmployeeModal.tsx';
+import { go, useAction, useCache, useCommandHotkey, useQuery } from './ui/hooks.tsx';
+import { IconHarborLogo, IconX } from './ui/Icons.tsx';
 import { Setup } from './ui/Setup.tsx';
-import { StatusBar } from './ui/StatusBar.tsx';
 import { UsageView } from './ui/Usage.tsx';
+import { ActivityView } from './ui/harbor/ActivityView.tsx';
+import { BoardView } from './ui/harbor/BoardView.tsx';
+import { ChatView } from './ui/harbor/ChatView.tsx';
+import { DeliverablesView } from './ui/harbor/DeliverablesView.tsx';
+import { FlowView } from './ui/harbor/FlowView.tsx';
+import { HarborShell } from './ui/harbor/HarborShell.tsx';
+import { HomeView } from './ui/harbor/HomeView.tsx';
+import { InboxView } from './ui/harbor/InboxView.tsx';
+import { KnowledgeView } from './ui/harbor/KnowledgeView.tsx';
+import { NightDispatchView } from './ui/harbor/NightDispatchView.tsx';
+import { PlanDetailView } from './ui/harbor/PlanDetailView.tsx';
+import { ProfileView } from './ui/harbor/ProfileView.tsx';
+import { ProjectDetailView, ProjectsView } from './ui/harbor/ProjectsView.tsx';
+import { ReviewWorkspace } from './ui/harbor/ReviewWorkspace.tsx';
+import { ScheduleView } from './ui/harbor/ScheduleView.tsx';
+import { SettingsModal } from './ui/harbor/SettingsModal.tsx';
+import { HarborShellProvider, useHarborShell } from './ui/harbor/shell-context.tsx';
+import { TaskModal } from './ui/harbor/TaskModal.tsx';
+import { TeamView } from './ui/harbor/TeamView.tsx';
+import { ToolsView } from './ui/harbor/ToolsView.tsx';
+import { TrustView } from './ui/harbor/TrustView.tsx';
+
+const PROJECT_ID_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+/** Harbor 路由订阅：空 Hash 默认 'home'，100% 兼容全部历史 Hash 路由与 ?task= / ?tab= */
+function useHarborRoute(): HarborRoute {
+  const [hash, setHash] = useState(() => window.location.hash);
+  useEffect(() => {
+    const onHashChange = () => setHash(window.location.hash);
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+  return parseHarborHash(hash);
+}
 
 /** 入口：先问 /api/setup 判断是向导模式还是正常模式；未登录时只显示登录提示 */
 export function App() {
@@ -41,90 +78,95 @@ export function App() {
 function Unauthed(props: { error: string; retry: () => void }) {
   const unauth = /未登录|unauthenticated/.test(props.error);
   return (
-    <div className="center-page">
-      <h1>XKeel</h1>
-      {unauth ? <p data-testid="login-hint">请用 Daemon 终端里打印的登录链接打开控制台。</p> : <ErrorBox message={props.error} onRetry={props.retry} />}
+    <div className="xkharbor xkharbor-setup">
+      <div className="center-page hb-unauthed">
+        <div className="hb-card hb-pad hb-stack" style={{ gap: 12 }}>
+          <div className="hb-row" style={{ gap: 10 }}>
+            <span className="hb-logo" style={{ width: 34, height: 34, borderRadius: 10 }} aria-hidden="true">
+              <IconHarborLogo size={21} />
+            </span>
+            <div>
+              <h1 style={{ fontSize: 20 }}>XKeel</h1>
+              <div className="hb-fine">本机一人公司控制台</div>
+            </div>
+          </div>
+          {unauth ? (
+            <p data-testid="login-hint">请用 Daemon 终端里打印的登录链接打开控制台。</p>
+          ) : (
+            <ErrorBox message={props.error} onRetry={props.retry} />
+          )}
+        </div>
+      </div>
     </div>
   );
 }
 
 function Main() {
   const cache = useCache();
-  const route = useRoute();
+  const route = useHarborRoute();
   const overview = useQuery<Overview>('overview', () => apiGet<Overview>('/api/overview'));
   const [sse, setSse] = useState<'connecting' | 'open' | 'reconnecting'>('connecting');
+  const [reconnectSeq, setReconnectSeq] = useState(0);
   const startSeq = overview.status === 'ok' ? overview.data.seq : null;
 
-  // SSE：从概览的事件序号开始订阅；事件只用来让相关数据失效重拉
+  // SSE：从概览的事件序号开始订阅；事件只用来让相关 Harbor 缓存失效重拉
   useEffect(() => {
     if (startSeq === null) return;
     const h = connectEvents({
       afterSeq: startSeq,
       onEvent: (e) => {
-        for (const k of invalidationsFor(e)) cache.invalidate(k);
+        for (const k of harborInvalidationsFor(e)) cache.invalidate(k);
       },
       onStatus: setSse,
       onReconnected: () => cache.invalidateAll(),
     });
     return () => h.close();
-    // 只在首次拿到序号时连接；之后由 SSE 自己续传
+    // 仅在首次拿到序号或用户主动点“立即重试”时重建连接
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startSeq === null]);
+  }, [startSeq === null, reconnectSeq]);
 
   // 公司配置被移走等情况下接口回到向导模式：重新判断模式
   const needSetup = overview.status === 'error' && overview.data === undefined && /还没有公司/.test(overview.error);
   useEffect(() => {
     if (needSetup) cache.invalidate('setup');
   }, [needSetup, cache]);
+
   const [paletteOpen, setPaletteOpen] = useState(false);
   const openPalette = useCallback(() => setPaletteOpen(true), []);
+  const closePalette = useCallback(() => setPaletteOpen(false), []);
   useCommandHotkey(openPalette);
-  const [inspectorOpen, setInspectorOpen] = useStoredFlag('xkeel_inspector_open', true);
-  const [sidebarOpen, setSidebarOpen] = useStoredFlag('xkeel_sidebar_open', true);
+
+  const handleReconnect = useCallback(() => {
+    cache.invalidateAll();
+    setReconnectSeq((n) => n + 1);
+  }, [cache]);
+
   return (
     <Loadable entry={overview} label="公司概览" retry={() => cache.invalidate('overview')}>
       {(o) => {
-        const bot = botOf(route, o.chief?.id ?? null);
-        // 右栏：对话视图按开关显示员工检查器；任意视图带 ?task= 时显示任务详情
-        const showInspector = route.task !== null || (bot !== null && inspectorOpen);
+        const canWrite = o.access === 'boss' && sse !== 'reconnecting';
+        const fullBleed = route.view === 'chat' || route.view === 'bot';
         return (
-          <CanWrite.Provider value={o.access === 'boss'}>
-            <div className={`shell ${sidebarOpen ? '' : 'no-sidebar'} ${showInspector ? 'with-inspector' : ''}`}>
-              {sidebarOpen ? <BotSidebar overview={o} route={route} onSearch={openPalette} onCollapse={() => setSidebarOpen(false)} /> : null}
-              <main className="center">
-                {o.access !== 'boss' ? <div className="warn">只读访问：所有写操作已禁用。</div> : null}
-                {bot !== null ? (
-                  <BotChatPane
-                    overview={o}
-                    employeeId={bot}
-                    threadId={route.thread}
-                    inspectorOpen={inspectorOpen}
-                    onToggleInspector={() => setInspectorOpen(!inspectorOpen)}
-                    sidebarCollapsed={!sidebarOpen}
-                    onExpandSidebar={() => setSidebarOpen(true)}
-                  />
-                ) : (
-                  <div className="page-scroll">
-                    {!sidebarOpen ? (
-                      <button type="button" className="icon-btn" aria-label="展开左栏" onClick={() => setSidebarOpen(true)}>
-                        <IconChevronRight size={15} />
-                      </button>
-                    ) : null}
-                    {route.view === 'inbox' ? <Inbox overview={o} /> : null}
-                    {route.view === 'plans' ? <PlansOverview overview={o} /> : null}
-                    {route.view === 'plan' && route.id ? <PlanView id={route.id} overview={o} /> : null}
-                    {route.view === 'project' && route.id ? <ProjectView id={route.id} overview={o} /> : null}
-                    {route.view === 'usage' ? <UsageView overview={o} /> : null}
-                    {route.view === 'review' && route.id ? <ReviewView taskId={route.id} /> : null}
-                    {route.view === 'automations' ? <AutomationsView overview={o} /> : null}
-                  </div>
-                )}
-              </main>
-              {showInspector ? <Inspector route={route} employeeId={bot} threadId={route.thread} /> : null}
-              <StatusBar overview={o} sse={sse} />
-            </div>
-            <CommandPalette overview={o} open={paletteOpen} onClose={() => setPaletteOpen(false)} />
-            <ContextMenu onOpenPalette={openPalette} />
+          <CanWrite.Provider value={canWrite}>
+            <HarborShellProvider routeTask={route.task} sseStatus={sse} onOpenPalette={openPalette}>
+              <StartViewBootstrap />
+              <HarborShell
+                overview={o}
+                route={route}
+                sse={sse}
+                fullBleed={fullBleed}
+                onReconnect={handleReconnect}
+              >
+                <HarborPageRouter overview={o} route={route} />
+              </HarborShell>
+              <HarborGlobalModals
+                overview={o}
+                sse={sse}
+                paletteOpen={paletteOpen}
+                onOpenPalette={openPalette}
+                onClosePalette={closePalette}
+              />
+            </HarborShellProvider>
           </CanWrite.Provider>
         );
       }}
@@ -132,3 +174,536 @@ function Main() {
   );
 }
 
+/** 若用户在设置中修改了默认启动页，仅在首次以空 Hash 进入控制台时重定向一次 */
+function StartViewBootstrap() {
+  const { prefs } = useHarborShell();
+  const applied = useRef(false);
+  useEffect(() => {
+    if (applied.current) return;
+    applied.current = true;
+    const raw = window.location.hash;
+    if ((raw === '' || raw === '#' || raw === '#/') && prefs.startView !== 'home') {
+      go({ view: prefs.startView });
+    }
+  }, [prefs.startView]);
+  return null;
+}
+
+/** 全部 Harbor 真实业务页面路由分发（含所有旧 Hash 向后兼容） */
+function HarborPageRouter(props: { overview: Overview; route: HarborRoute }) {
+  const { overview: o, route } = props;
+  switch (route.view) {
+    case 'home':
+      return <HomeView overview={o} />;
+    case 'inbox':
+      return <InboxView overview={o} />;
+    case 'projects':
+    case 'plans':
+      return <ProjectsView overview={o} />;
+    case 'project':
+      return route.id ? (
+        <ProjectDetailView key={`${route.id}:${route.tab ?? ''}`} id={route.id} overview={o} />
+      ) : (
+        <ProjectsView overview={o} />
+      );
+    case 'board':
+      return <BoardView overview={o} />;
+    case 'plan':
+      return route.id ? <PlanDetailView key={route.id} id={route.id} overview={o} /> : <ProjectsView overview={o} />;
+    case 'flow':
+      return <FlowView overview={o} initialPlanId={route.id} />;
+    case 'schedule':
+      return <ScheduleView overview={o} />;
+    case 'night':
+      return <NightDispatchView overview={o} />;
+    case 'files':
+      return <DeliverablesView overview={o} />;
+    case 'review':
+      return route.id ? <ReviewWorkspace taskId={route.id} overview={o} /> : <DeliverablesView overview={o} />;
+    case 'chat':
+    case 'bot': {
+      const botId = botOf(route, o.chief?.id ?? null) ?? o.chief?.id ?? o.employees[0]?.id ?? '';
+      return <ChatView overview={o} employeeId={botId} threadId={route.thread} />;
+    }
+    case 'team':
+      return <TeamView overview={o} />;
+    case 'profile':
+      return route.id ? <ProfileView id={route.id} overview={o} initialTab={route.tab} /> : <TeamView overview={o} />;
+    case 'kb':
+      return <KnowledgeView overview={o} />;
+    case 'auto':
+    case 'automations':
+      return <AutomationsView overview={o} />;
+    case 'usage':
+      return <UsageView overview={o} />;
+    case 'tools':
+      return <ToolsView overview={o} />;
+    case 'trust':
+      return <TrustView overview={o} projectId={route.id} />;
+    case 'activity':
+      return <ActivityView overview={o} />;
+  }
+}
+
+/** 全局模态框统一挂载：设置（⌘,）、任务详情（?task= 与 openTask）、⌘K、右键菜单与 + 新建全分支 */
+function HarborGlobalModals(props: {
+  overview: Overview;
+  sse: 'connecting' | 'open' | 'reconnecting';
+  paletteOpen: boolean;
+  onOpenPalette: () => void;
+  onClosePalette: () => void;
+}) {
+  const { overview: o, sse, paletteOpen, onOpenPalette, onClosePalette } = props;
+  const shell = useHarborShell();
+
+  useEffect(() => {
+    if (shell.createModal === 'night') {
+      shell.closeCreate();
+      go({ view: 'night' });
+    }
+  }, [shell]);
+
+  return (
+    <>
+      <SettingsModal overview={o} sse={sse} />
+      <TaskModal taskId={shell.taskModalId} open={shell.taskModalId !== null} onClose={shell.closeTask} />
+      <CommandPalette overview={o} open={paletteOpen} onClose={onClosePalette} />
+      <ContextMenu onOpenPalette={onOpenPalette} />
+      <HireEmployeeModal open={shell.createModal === 'hire'} overview={o} onClose={shell.closeCreate} />
+      <GlobalCreateProjectModal
+        overview={o}
+        open={shell.createModal === 'project'}
+        onClose={shell.closeCreate}
+      />
+      <GlobalCreateWorkModal
+        overview={o}
+        mode={shell.createModal === 'plan' || shell.createModal === 'dispatch' ? shell.createModal : null}
+        onClose={shell.closeCreate}
+      />
+    </>
+  );
+}
+
+/** 全局「新建项目」弹窗：响应顶栏 / 侧栏 / 工作台的 openCreate('project')，对接真实 POST /api/projects */
+function GlobalCreateProjectModal(props: { overview: Overview; open: boolean; onClose: () => void }) {
+  const { overview: o, open, onClose } = props;
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const canWrite = useContext(CanWrite);
+  const { run, pending, error, clearError } = useAction();
+
+  const [id, setId] = useState('');
+  const [name, setName] = useState('');
+  const [kind, setKind] = useState<'managed' | 'external'>('managed');
+  const [repo, setRepo] = useState('');
+  const [targetBranch, setTargetBranch] = useState('main');
+  const [manager, setManager] = useState(o.chief?.id ?? o.employees[0]?.id ?? '');
+  const [executionMode, setExecutionMode] = useState<'guarded' | 'auto_in_sandbox'>('guarded');
+  const [verifyCmd, setVerifyCmd] = useState('');
+
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    if (open) {
+      clearError();
+      if (!manager && (o.chief?.id || o.employees[0]?.id)) {
+        setManager(o.chief?.id ?? o.employees[0]?.id ?? '');
+      }
+      if (!dlg.open) {
+        try {
+          dlg.showModal();
+        } catch {
+          dlg.setAttribute('open', '');
+        }
+      }
+    } else if (dlg.open) {
+      dlg.close();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const handleClose = () => {
+    if (dialogRef.current?.open) dialogRef.current.close();
+    onClose();
+  };
+
+  const idValid = PROJECT_ID_RE.test(id.trim());
+  const canSubmit =
+    canWrite &&
+    !pending &&
+    idValid &&
+    name.trim().length > 0 &&
+    (kind === 'managed' || repo.trim().length > 0);
+
+  const submit = async () => {
+    if (!canSubmit) return;
+    const body: ProjectCreateRequest = {
+      id: id.trim(),
+      name: name.trim(),
+      kind,
+      ...(kind === 'external' ? { repo: repo.trim() } : {}),
+      ...(targetBranch.trim() ? { targetBranch: targetBranch.trim() } : {}),
+      ...(manager ? { manager } : {}),
+      executionMode,
+      ...(verifyCmd.trim() ? { verifyCmd: verifyCmd.trim() } : {}),
+    };
+    const res = await run(
+      () => apiPost<ProjectCreateResponse>('/api/projects', body),
+      ['company', 'company-config', 'overview', 'project-trust'],
+    );
+    if (res) {
+      setId('');
+      setName('');
+      setRepo('');
+      setVerifyCmd('');
+      handleClose();
+      go({ view: 'project', id: res.project.id });
+    }
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="xkharbor-modal hb-modal"
+      data-testid="global-create-project-modal"
+      aria-label="新建项目"
+      onCancel={(e) => {
+        e.preventDefault();
+        handleClose();
+      }}
+      onClick={(e) => {
+        if (e.target === dialogRef.current) handleClose();
+      }}
+    >
+      {open ? (
+        <>
+          <div className="hb-modal-head">
+            <h2>新建项目</h2>
+            <button type="button" className="hb-btn hb-btn-sq" aria-label="关闭新建项目弹窗" onClick={handleClose}>
+              <IconX size={16} />
+            </button>
+          </div>
+          <form
+            className="hb-modal-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submit();
+            }}
+          >
+            <div className="hb-modal-body hb-stack">
+              <div className="hb-tabs" style={{ margin: 0 }}>
+                <button
+                  type="button"
+                  className={`hb-btn ${kind === 'managed' ? 'is-chosen' : ''}`}
+                  onClick={() => setKind('managed')}
+                >
+                  新建托管工作区（managed）
+                </button>
+                <button
+                  type="button"
+                  className={`hb-btn ${kind === 'external' ? 'is-chosen' : ''}`}
+                  onClick={() => setKind('external')}
+                >
+                  关联已有 Git 仓库（external）
+                </button>
+              </div>
+              <div className="hb-form-grid">
+                <label className="hb-field">
+                  <span>项目 ID（唯一标识）</span>
+                  <input
+                    aria-label="项目 ID"
+                    placeholder="例如 web-site"
+                    value={id}
+                    onChange={(e) => setId(e.target.value)}
+                    disabled={pending}
+                  />
+                  <small>仅小写字母、数字和连字符。</small>
+                </label>
+                <label className="hb-field">
+                  <span>项目名称</span>
+                  <input
+                    aria-label="项目名称"
+                    placeholder="例如 官网"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    maxLength={100}
+                    disabled={pending}
+                  />
+                </label>
+                {kind === 'external' ? (
+                  <label className="hb-field hb-form-span">
+                    <span>本地 Git 仓库绝对路径</span>
+                    <input
+                      aria-label="本地仓库绝对路径"
+                      placeholder="/Users/you/workspace/my-repo"
+                      value={repo}
+                      onChange={(e) => setRepo(e.target.value)}
+                      disabled={pending}
+                    />
+                  </label>
+                ) : null}
+                <label className="hb-field">
+                  <span>目标分支</span>
+                  <input
+                    aria-label="目标分支"
+                    value={targetBranch}
+                    onChange={(e) => setTargetBranch(e.target.value)}
+                    placeholder="main"
+                    disabled={pending}
+                  />
+                </label>
+                <label className="hb-field">
+                  <span>项目主管</span>
+                  <select
+                    aria-label="项目主管"
+                    value={manager}
+                    onChange={(e) => setManager(e.target.value)}
+                    disabled={pending}
+                  >
+                    {o.employees.map((e) => (
+                      <option key={e.id} value={e.id}>
+                        {e.name}（{e.roleName}）
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="hb-field">
+                  <span>初始执行模式</span>
+                  <select
+                    aria-label="初始执行模式"
+                    value={executionMode}
+                    onChange={(e) => setExecutionMode(e.target.value as 'guarded' | 'auto_in_sandbox')}
+                    disabled={pending}
+                  >
+                    <option value="guarded">受控沙箱（guarded）</option>
+                    <option value="auto_in_sandbox">沙箱免打扰（auto_in_sandbox）</option>
+                  </select>
+                </label>
+                <label className="hb-field">
+                  <span>基线验证命令（可选）</span>
+                  <input
+                    aria-label="验证命令"
+                    placeholder="例如 npm run check"
+                    value={verifyCmd}
+                    onChange={(e) => setVerifyCmd(e.target.value)}
+                    disabled={pending}
+                  />
+                </label>
+              </div>
+              {error ? <ErrorBox message={error} /> : null}
+            </div>
+            <div className="hb-modal-foot">
+              <button type="button" className="hb-btn hb-btn-outline" disabled={pending} onClick={handleClose}>
+                取消
+              </button>
+              <button type="submit" className="hb-btn hb-btn-primary" disabled={!canSubmit}>
+                {pending ? '创建中…' : '创建项目'}
+              </button>
+            </div>
+          </form>
+        </>
+      ) : null}
+    </dialog>
+  );
+}
+
+/** 全局「新建计划 / 直派任务」弹窗：响应顶栏 + 新建与协作画布的 openCreate('plan' | 'dispatch') */
+function GlobalCreateWorkModal(props: {
+  overview: Overview;
+  mode: 'plan' | 'dispatch' | null;
+  onClose: () => void;
+}) {
+  const { overview: o, mode, onClose } = props;
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const canWrite = useContext(CanWrite);
+  const { run, pending, error, clearError } = useAction();
+
+  const [projectId, setProjectId] = useState(o.projects[0]?.id ?? '');
+  const [employeeId, setEmployeeId] = useState(
+    o.employees.find((e) => e.id !== o.chief?.id)?.id ?? o.employees[0]?.id ?? '',
+  );
+  const [title, setTitle] = useState('');
+  const [bodyText, setBodyText] = useState('');
+
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    if (mode) {
+      clearError();
+      if (!projectId && o.projects[0]) setProjectId(o.projects[0].id);
+      if (!employeeId && o.employees[0]) {
+        setEmployeeId(o.employees.find((e) => e.id !== o.chief?.id)?.id ?? o.employees[0].id);
+      }
+      if (!dlg.open) {
+        try {
+          dlg.showModal();
+        } catch {
+          dlg.setAttribute('open', '');
+        }
+      }
+    } else if (dlg.open) {
+      dlg.close();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
+
+  const handleClose = () => {
+    if (dialogRef.current?.open) dialogRef.current.close();
+    onClose();
+  };
+
+  const submit = async () => {
+    if (!mode || !projectId || !title.trim() || !bodyText.trim()) return;
+    if (mode === 'plan') {
+      const created = await run(
+        () => apiPost<{ plan: PlanRow }>('/api/plans', { projectId, title: title.trim(), goal: bodyText.trim() }),
+        ['overview'],
+      );
+      if (!created) return;
+      const started = await run(
+        () => apiPost(`/api/plans/${encodeURIComponent(created.plan.id)}/events`, { type: 'BOSS_REQUEST' }),
+        ['overview', 'inbox'],
+      );
+      if (started !== undefined) {
+        setTitle('');
+        setBodyText('');
+        handleClose();
+        go({ view: 'plan', id: created.plan.id });
+      }
+      return;
+    }
+    if (!employeeId) return;
+    const res = await run(
+      () =>
+        apiPost<{ plan: PlanRow; task: { id: string } }>('/api/direct-dispatch', {
+          projectId,
+          title: title.trim(),
+          brief: bodyText.trim(),
+          employeeId,
+        }),
+      ['overview', 'inbox'],
+    );
+    if (res) {
+      setTitle('');
+      setBodyText('');
+      handleClose();
+      go({ view: 'plan', id: res.plan.id, task: res.task.id });
+    }
+  };
+
+  const noProjects = o.projects.length === 0;
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="xkharbor-modal hb-modal"
+      data-testid={mode === 'dispatch' ? 'global-dispatch-modal' : 'global-plan-modal'}
+      aria-label={mode === 'dispatch' ? '直派任务' : '新建计划'}
+      onCancel={(e) => {
+        e.preventDefault();
+        handleClose();
+      }}
+      onClick={(e) => {
+        if (e.target === dialogRef.current) handleClose();
+      }}
+    >
+      {mode ? (
+        <>
+          <div className="hb-modal-head">
+            <h2>{mode === 'dispatch' ? '直派任务（单兵执行）' : '新建项目计划'}</h2>
+            <button type="button" className="hb-btn hb-btn-sq" aria-label="关闭弹窗" onClick={handleClose}>
+              <IconX size={16} />
+            </button>
+          </div>
+          <form
+            className="hb-modal-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submit();
+            }}
+          >
+            <div className="hb-modal-body hb-stack">
+              {noProjects ? (
+                <div className="hb-info small">当前公司还没有项目，请先新建或关联一个项目仓库。</div>
+              ) : (
+                <>
+                  <label className="hb-field">
+                    <span>目标项目</span>
+                    <select
+                      aria-label="目标项目"
+                      value={projectId}
+                      onChange={(e) => setProjectId(e.target.value)}
+                      disabled={pending}
+                    >
+                      {o.projects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {mode === 'dispatch' ? (
+                    <label className="hb-field">
+                      <span>指派员工</span>
+                      <select
+                        aria-label="指派员工"
+                        value={employeeId}
+                        onChange={(e) => setEmployeeId(e.target.value)}
+                        disabled={pending}
+                      >
+                        {o.employees.map((e) => (
+                          <option key={e.id} value={e.id}>
+                            {e.name}（{e.roleName} · {adapterLabel(e.adapter)}）
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
+                  <label className="hb-field">
+                    <span>{mode === 'dispatch' ? '任务标题' : '计划标题'}</span>
+                    <input
+                      aria-label={mode === 'dispatch' ? '任务标题' : '计划标题'}
+                      placeholder={mode === 'dispatch' ? '例如 修复登录页焦点样式' : '例如 官网首页改版'}
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      maxLength={200}
+                      disabled={pending}
+                    />
+                  </label>
+                  <label className="hb-field">
+                    <span>{mode === 'dispatch' ? '任务说明与验收标准' : '计划目标'}</span>
+                    <textarea
+                      aria-label={mode === 'dispatch' ? '任务说明' : '计划目标'}
+                      placeholder="写明要完成的交付范围、约束与验证要求…"
+                      value={bodyText}
+                      onChange={(e) => setBodyText(e.target.value)}
+                      rows={4}
+                      disabled={pending}
+                    />
+                  </label>
+                  <div className="hb-info small">
+                    {mode === 'dispatch'
+                      ? '直派任务将在所选项目的独立 Git Worktree 中由指定员工执行，完成后由老板验收。'
+                      : '创建后将立即交由项目主管拆解任务 DAG 并在执行前提交 Plan Gate 供你审阅。'}
+                  </div>
+                </>
+              )}
+              {error ? <ErrorBox message={error} /> : null}
+            </div>
+            <div className="hb-modal-foot">
+              <button type="button" className="hb-btn hb-btn-outline" disabled={pending} onClick={handleClose}>
+                取消
+              </button>
+              <button
+                type="submit"
+                className="hb-btn hb-btn-primary"
+                disabled={!canWrite || pending || noProjects || !projectId || !title.trim() || !bodyText.trim()}
+              >
+                {pending ? '提交中…' : mode === 'dispatch' ? '确认直派' : '创建并交给主管'}
+              </button>
+            </div>
+          </form>
+        </>
+      ) : null}
+    </dialog>
+  );
+}
