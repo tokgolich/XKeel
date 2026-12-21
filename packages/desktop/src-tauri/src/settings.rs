@@ -4,6 +4,10 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -15,6 +19,9 @@ pub struct Settings {
     pub company_dir: Option<PathBuf>,
     /// 3b 才用：IDE 白名单里的一项；默认不设（老板 2026-12-03 决定）
     pub ide: Option<String>,
+    /// 是否自动后台检查 GitHub Release 新版本（缺省 true，兼容旧 desktop.json）
+    #[serde(default = "default_true")]
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -24,6 +31,7 @@ impl Default for Settings {
             port: 3737,
             company_dir: None,
             ide: None,
+            check_updates: true,
         }
     }
 }
@@ -81,6 +89,15 @@ mod tests {
         );
         assert_eq!(Settings::default().port, 3737);
         assert_eq!(Settings::default().ide, None, "默认不设 IDE");
+        assert!(Settings::default().check_updates, "默认启用后台更新检查");
+        assert!(
+            s.check_updates,
+            "缺少 checkUpdates 字段时兼容旧配置默认 true"
+        );
+        let disabled: Settings = serde_json::from_str(r#"{"checkUpdates":false}"#).unwrap();
+        assert!(!disabled.check_updates);
+        let serialized = serde_json::to_string(&disabled).unwrap();
+        assert!(serialized.contains(r#""checkUpdates":false"#));
     }
 
     #[test]

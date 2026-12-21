@@ -1365,6 +1365,165 @@ h4 { font-size: 11.5px; color: var(--text-muted); margin: 14px 0 6px; font-weigh
 .statusbar .mcp-bridge-btn + .theme-toggle { margin-left: 0; }
 .statusbar .theme-toggle:first-of-type { margin-left: auto; }
 
+/* —— 桌面端状态条更新入口与升级指引弹窗 —— */
+.desktop-update {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.update-version-btn {
+  color: var(--text-secondary) !important;
+  font-size: 11.5px;
+  align-self: center;
+}
+.update-version-btn:hover:not(:disabled) {
+  color: var(--text-primary) !important;
+}
+.update-version-btn .spin {
+  animation: update-spin 0.9s linear infinite;
+}
+@keyframes update-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .update-version-btn .spin { animation: none; }
+}
+.update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-ring);
+  box-shadow: none;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.update-pill:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-color: var(--accent);
+}
+:root[data-theme='clay'] .update-pill {
+  background: linear-gradient(135deg, rgba(15, 118, 110, 0.14), rgba(236, 201, 123, 0.24));
+  color: #0b5c55;
+  border-color: rgba(15, 118, 110, 0.34);
+}
+:root[data-theme='clay'] .update-pill:hover:not(:disabled) {
+  background: #0a0a0a;
+  color: #faf5e8;
+  border-color: #0a0a0a;
+}
+.update-feedback {
+  font-size: 11px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.update-feedback.tone-ok { color: var(--ok); }
+.update-feedback.tone-err { color: var(--danger); }
+.update-feedback.tone-muted { color: var(--text-muted); }
+
+.palette.update-modal {
+  width: min(520px, 92vw);
+  max-height: 86vh;
+}
+.update-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.update-modal-head svg { color: var(--accent); }
+.update-modal-body {
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow: auto;
+  max-height: calc(86vh - 56px);
+  white-space: normal;
+}
+.update-version-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+}
+.update-version-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.update-version-arrow {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.update-steps-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.palette.update-modal .update-steps {
+  list-style: decimal;
+  margin: 0;
+  padding: 0 0 0 20px;
+  max-height: none;
+  overflow: visible;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.palette.update-modal .update-steps li {
+  display: list-item;
+  padding: 0;
+  border-radius: 0;
+  cursor: default;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-primary);
+}
+.palette.update-modal .update-steps code {
+  white-space: nowrap;
+  word-break: normal;
+}
+.update-steps strong { color: var(--text-primary); }
+.update-adhoc-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--warn-soft);
+  border: 1px solid rgba(217, 119, 6, 0.28);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.update-adhoc-note svg {
+  color: var(--warn);
+  margin-top: 2px;
+  flex: none;
+}
+.update-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
 /* —— 外部桌面客户端 MCP 接入弹窗 —— */
 .palette.mcp-modal { width: min(740px, 94vw); max-height: 88vh; }
 .mcp-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--border-subtle); }

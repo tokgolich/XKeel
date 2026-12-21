@@ -4,8 +4,8 @@
 //! - Daemon 以宿主模式作为子进程拉起，登录链接经私有 stdout 交给窗口（D2）；
 //! - 关窗口 = 隐藏，Daemon 继续干活；菜单栏「退出」才停（D7）。
 //!
-//! 远程源（Daemon 页面）只拿到拖动窗口的两个内置权限 + HostBridge 的 3 个命令（3b，设计 §7）；
-//! 角标与通知由壳自己用只读密钥订阅（§8），不向网页开放。
+//! 远程源（Daemon 页面）只拿到拖动窗口的两个内置权限 + HostBridge 的 6 个受控命令（3b + 轻量更新检查）；
+//! 角标、更新检查与通知由壳自己执行（§8），不向网页开放外网或任意跳转权限。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
@@ -16,6 +16,7 @@ mod logs;
 mod protocol;
 mod runtime;
 mod settings;
+mod updater;
 mod watcher;
 
 use std::collections::{HashMap, HashSet};
@@ -43,6 +44,27 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 const RESTART_WINDOW: Duration = Duration::from_secs(600);
 const MAX_AUTO_RESTARTS: usize = 2;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NotifyTarget {
+    Task(String),
+    Update,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NotifyAction {
+    Task(String),
+    Inbox,
+    UpdatePage,
+}
+
+fn resolve_notify_action(target: Option<&NotifyTarget>) -> NotifyAction {
+    match target {
+        Some(NotifyTarget::Update) => NotifyAction::UpdatePage,
+        Some(NotifyTarget::Task(id)) if bridge::valid_task_id(id) => NotifyAction::Task(id.clone()),
+        _ => NotifyAction::Inbox,
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     settings: Settings,
@@ -60,8 +82,14 @@ struct Shared {
     log: Mutex<Option<logs::DaemonLog>>,
     /// 菜单栏「收件箱（N）」
     inbox_item: Mutex<Option<MenuItem<Wry>>>,
-    /// 通知编号 → 任务 id（点通知时跳到该任务）
-    notify_targets: Mutex<HashMap<i32, String>>,
+    /// 轻量更新状态管理
+    update: Arc<updater::UpdateManager>,
+    /// 菜单栏版本 / 发现新版本项
+    update_status_item: Mutex<Option<MenuItem<Wry>>>,
+    /// 菜单栏「检查更新」项
+    update_check_item: Mutex<Option<MenuItem<Wry>>>,
+    /// 通知编号 → 目标（任务或更新页）
+    notify_targets: Mutex<HashMap<i32, NotifyTarget>>,
     notify_seq: AtomicI32,
 }
 
@@ -82,7 +110,10 @@ Object.defineProperty(window,'__XKEEL_HOST__',{{value:Object.freeze({{
 kind:'desktop',version:{version},ide:{ide_json},
 revealTask:(taskId)=>inv('reveal_task',{{taskId:String(taskId)}}),
 openTaskInIde:(taskId)=>inv('open_task_in_ide',{{taskId:String(taskId)}}),
-openExternal:(url)=>inv('open_external',{{url:String(url)}})
+openExternal:(url)=>inv('open_external',{{url:String(url)}}),
+getUpdateState:()=>inv('get_update_state'),
+checkForUpdates:()=>inv('check_for_updates'),
+openUpdatePage:()=>inv('open_update_page')
 }}),writable:false,configurable:false}});
 }}catch(e){{}}}})();"#
     )
@@ -395,6 +426,152 @@ fn open_external(url: String) -> Result<(), String> {
     bridge::open_url(&bridge::check_external(&url)?)
 }
 
+#[tauri::command(async)]
+fn get_update_state(app: AppHandle) -> updater::UpdateState {
+    shared(&app).update.state()
+}
+
+#[tauri::command(async)]
+fn check_for_updates(app: AppHandle) -> updater::UpdateState {
+    run_update_check(&app, updater::CheckTrigger::Manual)
+}
+
+/// 不接收任何 URL 参数：仅打开壳内已通过白名单校验的官方 Release 页面
+#[tauri::command(async)]
+fn open_update_page(app: AppHandle) -> Result<(), String> {
+    open_verified_update_page(&app)
+}
+
+// ───── 轻量更新：托盘联动、单次去重通知与同源事件派发 ─────
+
+fn open_verified_update_page(app: &AppHandle) -> Result<(), String> {
+    let url = shared(app).update.verified_release_url()?;
+    bridge::open_url(&url)?;
+    host_log(app, "已打开经过校验的官方 Release 下载页");
+    Ok(())
+}
+
+/// 仅向 Daemon 同源页面派发无参数事件，前端收到后再调用 getUpdateState() 拉取结构化状态（零远端文本拼接）
+fn emit_update_state(app: &AppHandle) {
+    let port = shared(app).settings.port;
+    if let Some(w) = main_window(app) {
+        let _ = w.eval(format!(
+            "if(location.origin==='http://127.0.0.1:{port}')window.dispatchEvent(new CustomEvent('xkeel:update-state'));"
+        ));
+    }
+}
+
+fn sync_update_tray(app: &AppHandle) {
+    let s = shared(app);
+    let state = s.update.state();
+    let in_flight = s.update.in_flight();
+    let (status_text, status_enabled) = updater::tray_status_label(&state);
+    if let Some(item) = s.update_status_item.lock().unwrap().as_ref() {
+        let _ = item.set_text(status_text);
+        let _ = item.set_enabled(status_enabled);
+    }
+    let (check_text, check_enabled) = updater::tray_check_label(in_flight, &state);
+    if let Some(item) = s.update_check_item.lock().unwrap().as_ref() {
+        let _ = item.set_text(check_text);
+        let _ = item.set_enabled(check_enabled);
+    };
+}
+
+fn notify_update_if_needed(app: &AppHandle, state: &updater::UpdateState) {
+    if state.status != updater::UpdateStatus::Available {
+        return;
+    }
+    let Some(ver) = state.latest_version.as_deref() else {
+        return;
+    };
+    let focused = main_window(app)
+        .is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false));
+    if focused {
+        return;
+    }
+    let Some((title, body)) = updater::update_notification_copy(ver) else {
+        return;
+    };
+    let s = shared(app);
+    if !s.update.claim_notification(ver) {
+        return;
+    }
+    let id = s.notify_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    s.notify_targets
+        .lock()
+        .unwrap()
+        .insert(id, NotifyTarget::Update);
+    let result = app
+        .notification()
+        .builder()
+        .id(id)
+        .title(title)
+        .body(body)
+        .show();
+    host_log(
+        app,
+        &match result {
+            Ok(()) => format!("已发出新版本系统通知（v{ver}，通知 #{id}）"),
+            Err(e) => format!("新版本系统通知发送失败（v{ver}）：{e}"),
+        },
+    );
+}
+
+fn run_update_check(app: &AppHandle, trigger: updater::CheckTrigger) -> updater::UpdateState {
+    let s = shared(app);
+    let report = s.update.check_now(trigger, || {
+        sync_update_tray(app);
+        emit_update_state(app);
+    });
+    if let Some(line) = &report.log_line {
+        host_log(app, line);
+    }
+    sync_update_tray(app);
+    if report.changed || report.fetched {
+        emit_update_state(app);
+    }
+    notify_update_if_needed(app, &report.state);
+    report.state
+}
+
+fn sleep_until_quit(s: &Shared, total: Duration) -> bool {
+    let deadline = Instant::now() + total;
+    while Instant::now() < deadline {
+        if s.quitting.load(Ordering::SeqCst) {
+            return true;
+        }
+        let remain = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(remain.min(Duration::from_millis(500)));
+    }
+    s.quitting.load(Ordering::SeqCst)
+}
+
+fn start_update_loop(app: AppHandle) {
+    let s = shared(&app);
+    if !updater::should_auto_check(
+        s.settings.check_updates,
+        updater::is_env_disabled(),
+        cfg!(debug_assertions),
+    ) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let s = shared(&app);
+        if sleep_until_quit(&s, updater::INITIAL_DELAY) {
+            return;
+        }
+        loop {
+            if s.quitting.load(Ordering::SeqCst) {
+                return;
+            }
+            let _ = run_update_check(&app, updater::CheckTrigger::Auto);
+            if sleep_until_quit(&s, updater::POLL_INTERVAL) {
+                return;
+            }
+        }
+    });
+}
+
 // ───── 角标与通知（设计 §8）─────
 
 fn set_inbox_count(app: &AppHandle, n: usize) {
@@ -459,7 +636,7 @@ fn notify(
     s.notify_targets
         .lock()
         .unwrap()
-        .insert(id, item.task_id.clone());
+        .insert(id, NotifyTarget::Task(item.task_id.clone()));
     let kind = match item.kind {
         watcher::Kind::Approval => "审批",
         watcher::Kind::Question => "问题",
@@ -532,17 +709,45 @@ fn start_watcher(app: AppHandle, gen: u64, ready: Ready) {
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let s = shared(app);
     let open = MenuItem::with_id(app, "open", "打开 XKeel", true, None::<&str>)?;
     let inbox = MenuItem::with_id(app, "inbox", "收件箱", true, None::<&str>)?;
-    *shared(app).inbox_item.lock().unwrap() = Some(inbox.clone());
+    *s.inbox_item.lock().unwrap() = Some(inbox.clone());
     let relogin = MenuItem::with_id(app, "relogin", "重新登录", true, None::<&str>)?;
     let restart = MenuItem::with_id(app, "restart", "重启 Daemon", true, None::<&str>)?;
     let logs = MenuItem::with_id(app, "logs", "查看日志", true, None::<&str>)?;
+    let sep_update = PredefinedMenuItem::separator(app)?;
+    let update_state = s.update.state();
+    let (status_text, status_enabled) = updater::tray_status_label(&update_state);
+    let update_status = MenuItem::with_id(
+        app,
+        "update_status",
+        status_text,
+        status_enabled,
+        None::<&str>,
+    )?;
+    *s.update_status_item.lock().unwrap() = Some(update_status.clone());
+    let (check_text, check_enabled) =
+        updater::tray_check_label(s.update.in_flight(), &update_state);
+    let update_check =
+        MenuItem::with_id(app, "update_check", check_text, check_enabled, None::<&str>)?;
+    *s.update_check_item.lock().unwrap() = Some(update_check.clone());
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出 XKeel", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
-        &[&open, &inbox, &relogin, &restart, &logs, &sep, &quit],
+        &[
+            &open,
+            &inbox,
+            &relogin,
+            &restart,
+            &logs,
+            &sep_update,
+            &update_status,
+            &update_check,
+            &sep,
+            &quit,
+        ],
     )?;
     let mut tray = TrayIconBuilder::with_id("main")
         .tooltip("XKeel")
@@ -582,6 +787,20 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 .unwrap_or_else(|| s.log_dir.clone());
             let _ = Command::new("/usr/bin/open").arg("-R").arg(target).status();
         }
+        "update_status" => {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = open_verified_update_page(&app) {
+                    host_log(&app, &format!("打开更新页失败：{e}"));
+                }
+            });
+        }
+        "update_check" => {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let _ = run_update_check(&app, updater::CheckTrigger::Manual);
+            });
+        }
         "quit" => quit_flow(app.clone()),
         _ => {}
     })
@@ -599,7 +818,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             reveal_task,
             open_task_in_ide,
-            open_external
+            open_external,
+            get_update_state,
+            check_for_updates,
+            open_update_page
         ])
         .setup(|app| {
             let h = app.handle().clone();
@@ -611,12 +833,17 @@ fn main() {
             };
             let port = settings.port;
             let ide = settings.ide.clone().filter(|k| bridge::ide(k).is_some());
+            let update = Arc::new(updater::UpdateManager::new(
+                env!("CARGO_PKG_VERSION"),
+                updater::is_env_disabled(),
+            ));
             app.manage(Arc::new(Shared {
                 settings,
                 log_dir,
+                update,
                 ..Default::default()
             }));
-            // 远程源（Daemon 页面）：拖动窗口的两个内置权限 + HostBridge 3 个命令；不给通知、fs、shell 等任何插件权限
+            // 远程源（Daemon 页面）：拖动窗口的两个内置权限 + HostBridge 6 个最小权限命令；不给通知、fs、shell 等任何插件权限
             app.add_capability(
                 CapabilityBuilder::new("daemon-page")
                     .remote(format!("http://127.0.0.1:{port}/*"))
@@ -625,9 +852,12 @@ fn main() {
                     .permission("core:window:allow-internal-toggle-maximize")
                     .permission("allow-reveal-task")
                     .permission("allow-open-task-in-ide")
-                    .permission("allow-open-external"),
+                    .permission("allow-open-external")
+                    .permission("allow-get-update-state")
+                    .permission("allow-check-for-updates")
+                    .permission("allow-open-update-page"),
             )?;
-            // 点通知：跳到对应任务（编号 → 任务 id；任务 id 已是校验过的 UUID）
+            // 点通知：分派到对应任务或已校验的更新下载页，互不干扰
             let tap = h.clone();
             app.notification().on_action(move |p| {
                 let target = p.notification().and_then(|n| {
@@ -638,21 +868,30 @@ fn main() {
                         .get(&n.id())
                         .cloned()
                 });
+                let action = resolve_notify_action(target.as_ref());
                 host_log(
                     &tap,
                     &format!(
                         "点击了系统通知（动作 {}，{}）",
                         clean(p.action_id(), 20),
-                        if target.is_some() {
-                            "跳到对应任务"
-                        } else {
-                            "打开收件箱"
+                        match &action {
+                            NotifyAction::UpdatePage => "打开官方更新下载页",
+                            NotifyAction::Task(_) => "跳到对应任务",
+                            NotifyAction::Inbox => "打开收件箱",
                         }
                     ),
                 );
-                match target.filter(|t| bridge::valid_task_id(t)) {
-                    Some(task) => route(&tap, &format!("#/inbox?task={task}")),
-                    None => route(&tap, "#/inbox"),
+                match action {
+                    NotifyAction::UpdatePage => {
+                        let app = tap.clone();
+                        std::thread::spawn(move || {
+                            if let Err(e) = open_verified_update_page(&app) {
+                                host_log(&app, &format!("点击更新通知打开下载页失败：{e}"));
+                            }
+                        });
+                    }
+                    NotifyAction::Task(task) => route(&tap, &format!("#/inbox?task={task}")),
+                    NotifyAction::Inbox => route(&tap, "#/inbox"),
                 }
             })?;
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
@@ -667,7 +906,8 @@ fn main() {
             if settings_err {
                 show_error(&h, "settings_invalid");
             } else {
-                start_daemon(h);
+                start_daemon(h.clone());
+                start_update_loop(h);
             }
             Ok(())
         })
@@ -699,7 +939,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn init_script_only_on_daemon_origin_and_exposes_three_commands() {
+    fn init_script_only_on_daemon_origin_and_exposes_six_commands() {
         let s = init_script(3737, None);
         assert!(s.contains("location.port!=='3737'"));
         assert!(s.contains("location.hostname!=='127.0.0.1'"));
@@ -708,12 +948,44 @@ mod tests {
             .match_indices("inv('")
             .map(|(i, _)| &s[i + 5..i + 5 + s[i + 5..].find('\'').unwrap()])
             .collect();
-        assert_eq!(cmds, ["reveal_task", "open_task_in_ide", "open_external"]);
+        assert_eq!(
+            cmds,
+            [
+                "reveal_task",
+                "open_task_in_ide",
+                "open_external",
+                "get_update_state",
+                "check_for_updates",
+                "open_update_page"
+            ]
+        );
+        assert!(
+            s.contains("openUpdatePage:()=>inv('open_update_page')"),
+            "openUpdatePage 不接收任何 URL 参数"
+        );
         assert!(init_script(3737, Some("vscode")).contains(r#"ide:"VS Code""#));
         assert!(
             init_script(3737, Some("/bin/sh")).contains("ide:null"),
             "白名单外的 IDE 当作没设"
         );
+    }
+
+    #[test]
+    fn notify_target_routes_update_separately_from_tasks() {
+        let valid_id = "0b9a7c1e-3f2d-4c5b-9a8e-1d2c3b4a5f60".to_owned();
+        assert_eq!(
+            resolve_notify_action(Some(&NotifyTarget::Update)),
+            NotifyAction::UpdatePage
+        );
+        assert_eq!(
+            resolve_notify_action(Some(&NotifyTarget::Task(valid_id.clone()))),
+            NotifyAction::Task(valid_id)
+        );
+        assert_eq!(
+            resolve_notify_action(Some(&NotifyTarget::Task("not-a-uuid".into()))),
+            NotifyAction::Inbox
+        );
+        assert_eq!(resolve_notify_action(None), NotifyAction::Inbox);
     }
 
     #[test]
