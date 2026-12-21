@@ -98,9 +98,11 @@ function MergeConfirmBody(props: { planId: string; planTitle: string; onClose: (
     apiGet<MergePreviewResponse>(`/api/plans/${encodeURIComponent(planId)}/merge-preview`),
   );
 
-  // 每次打开弹窗主动向服务端重新核对最新合并预览
+  // 复用已有缓存重新打开弹窗时主动向服务端核对最新合并预览（冷打开由 useQuery 发起首次拉取，不重复发请求）
   useEffect(() => {
-    cache.invalidate(key);
+    if (cache.get(key)?.status === 'ok') {
+      cache.invalidate(key);
+    }
   }, [cache, key]);
 
   const { run, pending, error, clearError } = useAction();

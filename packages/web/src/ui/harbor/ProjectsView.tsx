@@ -22,6 +22,7 @@ import type {
   Overview,
   OverviewProject,
   PlanRow,
+  ProjectConfigSummary,
   ProjectCreateRequest,
   ProjectCreateResponse,
   ProjectPatchRequest,
@@ -56,6 +57,10 @@ import { TaskModal } from './TaskModal.tsx';
 
 type ProjectsTab = 'projects' | 'tasks' | 'review';
 type DetailTab = 'tasks' | 'plans' | 'files' | 'settings';
+
+interface CompanyConfigSnapshot {
+  readonly projects: readonly ProjectConfigSummary[];
+}
 
 const PROJECT_ID_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
@@ -225,6 +230,7 @@ export function ProjectsView(props: { overview: Overview }) {
                 const frozenInProject = plans.filter((x) => Boolean(x.frozenReason)).length;
                 const trustView = trustSummary.views.get(p.id);
                 const trustErr = trustSummary.errors.get(p.id);
+                const trustPending = overviewSupportsTrustApi(o) && !trustView && !trustErr;
                 const isUnsandboxed = Boolean(trustView?.isUnsandboxed);
                 const pct = tasks.length > 0 ? Math.round((done / tasks.length) * 100) : 0;
 
@@ -267,6 +273,10 @@ export function ProjectsView(props: { overview: Overview }) {
                         ) : trustErr ? (
                           <span className="hb-badge tone-gold" title={trustErr}>
                             权限未知
+                          </span>
+                        ) : trustPending ? (
+                          <span className="hb-badge tone-dim" data-testid={`project-card-trust-loading-${p.id}`}>
+                            查询中…
                           </span>
                         ) : (
                           <span className="hb-badge tone-green">
@@ -426,6 +436,9 @@ export function ProjectDetailView(props: { id: string; overview: Overview }) {
   const shell = useOptionalHarborShell();
   const project = o.projects.find((p) => p.id === id);
   const trustSummary = useCachedProjectTrusts(o);
+  const companyEntry = useQuery<CompanyConfigSnapshot>('company', () => apiGet<CompanyConfigSnapshot>('/api/company'));
+  const companyProject =
+    companyEntry.status === 'ok' ? companyEntry.data.projects.find((p) => p.id === id) ?? null : null;
 
   const initialTab = (): DetailTab => {
     if (typeof window === 'undefined') return 'tasks';
@@ -459,6 +472,8 @@ export function ProjectDetailView(props: { id: string; overview: Overview }) {
 
   const trustView = trustSummary.views.get(project.id);
   const trustErr = trustSummary.errors.get(project.id);
+  const trustPending = overviewSupportsTrustApi(o) && !trustView && !trustErr;
+  const resolvedTargetBranch = companyProject?.targetBranch ?? project.targetBranch ?? 'main';
   const plans = [...o.plans]
     .filter((p) => p.projectId === project.id)
     .sort((a, b) => Number(isPlanActive(b.state)) - Number(isPlanActive(a.state)) || (a.updatedAt < b.updatedAt ? 1 : -1));
@@ -491,6 +506,10 @@ export function ProjectDetailView(props: { id: string; overview: Overview }) {
               <UnsandboxedBadge remainingLabel={trustView.remainingLabel} expiringSoon={trustView.expiringSoon} />
             ) : trustErr ? (
               <span className="hb-badge tone-gold">权限状态未知</span>
+            ) : trustPending ? (
+              <span className="hb-badge tone-dim" data-testid="project-detail-trust-loading">
+                查询中…
+              </span>
             ) : (
               <span className="hb-badge tone-green">
                 {EXECUTION_MODE_LABEL[trustView?.effectiveMode ?? project.executionMode ?? 'guarded']}
@@ -499,7 +518,7 @@ export function ProjectDetailView(props: { id: string; overview: Overview }) {
           </h1>
           <p>
             {project.kind === 'external' ? '关联本地仓库' : '托管工作区'} <code>{project.repo}</code> · 目标分支{' '}
-            <code>{project.targetBranch ?? 'main'}</code> · 主管 {project.manager}
+            <code>{resolvedTargetBranch}</code> · 主管 {project.manager}
           </p>
         </div>
         <div className="hb-wrap" style={{ gap: 8 }}>
@@ -810,156 +829,33 @@ function ProjectDeliverablesTab(props: { projectId: string; onOpenTask: (taskId:
 
 function ProjectSettingsAndTrustTab(props: { project: OverviewProject }) {
   const { project } = props;
-  const canWrite = useContext(CanWrite);
-  const { run, pending, error } = useAction();
-
-  // 拉取诊断接口以获知审计环境变量急停态（如 XKEEL_AUDIT_LEVEL=off）
-  const diag = useQuery<DiagnosticsResponse>('diagnostics', () => apiGet<DiagnosticsResponse>('/api/diagnostics'));
-  const auditStatus = diag.status === 'ok' ? diag.data.auditStatus : null;
-  const auditEnvLocked = Boolean(auditStatus?.envLocked);
-
+  const cache = useCache();
+  const companyEntry = useQuery<CompanyConfigSnapshot>('company', () => apiGet<CompanyConfigSnapshot>('/api/company'));
   const defaultMode: 'guarded' | 'auto_in_sandbox' =
     project.executionMode === 'auto_in_sandbox' ? 'auto_in_sandbox' : 'guarded';
 
-  const [name, setName] = useState(project.name);
-  const [executionMode, setExecutionMode] = useState<'guarded' | 'auto_in_sandbox'>(defaultMode);
-  const [auditLevel, setAuditLevel] = useState<'' | AuditLevel>(project.auditLevel ?? '');
-  const [verifyCmd, setVerifyCmd] = useState(project.verifyCmd ?? '');
-  const [savedNotice, setSavedNotice] = useState<string | null>(null);
-
+  // 进入设置页或概览配置变化时，若已有缓存则主动刷新 /api/company（冷加载不重复发请求）
   useEffect(() => {
-    setName(project.name);
-    setExecutionMode(project.executionMode === 'auto_in_sandbox' ? 'auto_in_sandbox' : 'guarded');
-    setAuditLevel(project.auditLevel ?? '');
-    setVerifyCmd(project.verifyCmd ?? '');
-  }, [project.id, project.name, project.executionMode, project.auditLevel, project.verifyCmd]);
-
-  const submitPatch = async () => {
-    setSavedNotice(null);
-    const body: ProjectPatchRequest = {
-      name: name.trim(),
-      executionMode,
-      auditLevel: auditLevel === '' ? null : auditLevel,
-      verifyCmd: verifyCmd.trim() === '' ? null : verifyCmd.trim(),
-    };
-    const res = await run(
-      () => apiPatch<ProjectPatchResponse>(`/api/projects/${encodeURIComponent(project.id)}`, body),
-      ['overview', projectTrustCacheKey(project.id), 'diagnostics', 'audit-status'],
-    );
-    if (res) {
-      setSavedNotice(
-        `项目设置已写入 .xkeel/projects/${project.id}.yaml 并热重载（当前生效审计档位：${res.effectiveAudit.level}）。`,
-      );
+    if (cache.get('company')?.status === 'ok') {
+      cache.invalidate('company');
     }
-  };
+  }, [cache, project.id, project.name, project.executionMode]);
 
   return (
     <div className="hb-stack">
-      {/* 项目配置写入（PATCH /api/projects/:id） */}
-      <form
-        className="hb-card hb-pad hb-stack"
-        data-testid="project-settings-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submitPatch();
-        }}
+      {/* 项目配置写入（真实从 GET /api/company 回显并经 PATCH /api/projects/:id 持久化，避免误清空既有 verify_cmd / auditLevel） */}
+      <Loadable
+        entry={companyEntry}
+        label="项目配置"
+        retry={() => cache.invalidate('company')}
+        empty={(d) => !d.projects.some((p) => p.id === project.id)}
+        emptyText={`未在公司配置中找到项目「${project.id}」，请刷新重试。`}
       >
-        <div className="hb-spread">
-          <div>
-            <h2>项目设置与默认沙箱档位</h2>
-            <small>写入公司仓库配置并自动提交 Git 热重载；此处仅允许在受控沙箱与沙箱免打扰间切换。</small>
-          </div>
-          <span className="hb-badge tone-dim">
-            <IconGitBranch size={11} /> {project.targetBranch ?? 'main'}
-          </span>
-        </div>
-
-        <div className="hb-form-grid">
-          <label className="hb-field">
-            <span>项目名称</span>
-            <input
-              aria-label="项目名称"
-              data-testid="project-settings-name"
-              value={name}
-              maxLength={100}
-              disabled={!canWrite || pending}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </label>
-
-          <label className="hb-field">
-            <span>YAML 默认沙箱执行模式</span>
-            <select
-              aria-label="YAML 默认沙箱执行模式"
-              data-testid="project-settings-mode"
-              value={executionMode}
-              disabled={!canWrite || pending}
-              onChange={(e) => setExecutionMode(e.target.value as 'guarded' | 'auto_in_sandbox')}
-            >
-              <option value="guarded">受控沙箱（guarded · 默认）</option>
-              <option value="auto_in_sandbox">沙箱免打扰（auto_in_sandbox）</option>
-            </select>
-            <small>严禁通过 YAML 配置文件直接设无沙箱；如需开启无沙箱请在下方独立治理区授权。</small>
-          </label>
-
-          <label className="hb-field">
-            <span>单项目本地审计级别</span>
-            <select
-              aria-label="单项目本地审计级别"
-              data-testid="project-settings-audit"
-              value={auditLevel}
-              disabled={!canWrite || pending || auditEnvLocked}
-              onChange={(e) => setAuditLevel(e.target.value as '' | AuditLevel)}
-            >
-              {AUDIT_LEVEL_OPTIONS.map((opt) => (
-                <option key={opt.value || 'inherit'} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-            {auditEnvLocked ? (
-              <small style={{ color: 'var(--hb-gold)' }}>
-                环境变量 <code>XKEEL_AUDIT_LEVEL={auditStatus?.level}</code> 急停生效中，无法在界面突破。
-              </small>
-            ) : (
-              <small>默认继承公司设置（当前公司生效档位：{auditStatus?.level ?? 'off'}）。</small>
-            )}
-          </label>
-
-          <label className="hb-field">
-            <span>基线验证命令（verify_cmd，可选）</span>
-            <input
-              aria-label="基线验证命令"
-              data-testid="project-settings-verify"
-              value={verifyCmd}
-              placeholder="例如 npm run check"
-              disabled={!canWrite || pending}
-              onChange={(e) => setVerifyCmd(e.target.value)}
-            />
-            <small>留空表示不自动运行基线验证（合并前会提示存在未验证项）。</small>
-          </label>
-        </div>
-
-        <div className="hb-wrap" style={{ gap: 8 }}>
-          <button
-            type="submit"
-            className="hb-btn hb-btn-primary"
-            data-testid="project-settings-save"
-            disabled={!canWrite || pending || !name.trim()}
-          >
-            {pending ? '保存中…' : '保存项目设置'}
-          </button>
-        </div>
-
-        {savedNotice ? (
-          <div className="hb-ok-box" role="status" data-testid="project-settings-saved">
-            <span className="hb-ok-title">
-              <IconCheck size={14} /> {savedNotice}
-            </span>
-          </div>
-        ) : null}
-        {error ? <ErrorBox message={error} /> : null}
-      </form>
+        {(d) => {
+          const cfg = d.projects.find((p) => p.id === project.id)!;
+          return <ProjectSettingsForm key={cfg.id} config={cfg} />;
+        }}
+      </Loadable>
 
       {/* 完整承接 ProjectTrustPanel（无沙箱租期授权 / 续期 / 一键撤销 / 优雅降级 / 防假安全） */}
       <ProjectTrustPanel
@@ -968,6 +864,157 @@ function ProjectSettingsAndTrustTab(props: { project: OverviewProject }) {
         fallbackYamlMode={defaultMode}
       />
     </div>
+  );
+}
+
+function ProjectSettingsForm(props: { config: ProjectConfigSummary }) {
+  const { config: cfg } = props;
+  const canWrite = useContext(CanWrite);
+  const { run, pending, error } = useAction();
+
+  // 拉取诊断接口以获知审计环境变量急停态（如 XKEEL_AUDIT_LEVEL=off）
+  const diag = useQuery<DiagnosticsResponse>('diagnostics', () => apiGet<DiagnosticsResponse>('/api/diagnostics'));
+  const auditStatus = diag.status === 'ok' ? diag.data.auditStatus : null;
+  const auditEnvLocked = Boolean(auditStatus?.envLocked);
+
+  const [name, setName] = useState(cfg.name);
+  const [executionMode, setExecutionMode] = useState<'guarded' | 'auto_in_sandbox'>(cfg.executionMode);
+  const [auditLevel, setAuditLevel] = useState<'' | AuditLevel>(cfg.auditLevel ?? '');
+  const [verifyCmd, setVerifyCmd] = useState(cfg.verify_cmd ?? '');
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setName(cfg.name);
+    setExecutionMode(cfg.executionMode);
+    setAuditLevel(cfg.auditLevel ?? '');
+    setVerifyCmd(cfg.verify_cmd ?? '');
+  }, [cfg.id, cfg.name, cfg.executionMode, cfg.auditLevel, cfg.verify_cmd]);
+
+  const submitPatch = async () => {
+    setSavedNotice(null);
+    const auditChanged = auditLevel !== (cfg.auditLevel ?? '');
+    const body: ProjectPatchRequest = {
+      name: name.trim(),
+      executionMode,
+      ...(!auditEnvLocked && auditChanged ? { auditLevel: auditLevel === '' ? null : auditLevel } : {}),
+      verifyCmd: verifyCmd.trim() === '' ? null : verifyCmd.trim(),
+    };
+    const res = await run(
+      () => apiPatch<ProjectPatchResponse>(`/api/projects/${encodeURIComponent(cfg.id)}`, body),
+      ['company', 'overview', projectTrustCacheKey(cfg.id), 'diagnostics', 'audit-status'],
+    );
+    if (res) {
+      setSavedNotice(
+        `项目设置已写入 .xkeel/projects/${cfg.id}.yaml 并热重载（当前生效审计档位：${res.effectiveAudit.level}）。`,
+      );
+    }
+  };
+
+  return (
+    <form
+      className="hb-card hb-pad hb-stack"
+      data-testid="project-settings-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submitPatch();
+      }}
+    >
+      <div className="hb-spread">
+        <div>
+          <h2>项目设置与默认沙箱档位</h2>
+          <small>写入公司仓库配置并自动提交 Git 热重载；此处仅允许在受控沙箱与沙箱免打扰间切换。</small>
+        </div>
+        <span className="hb-badge tone-dim">
+          <IconGitBranch size={11} /> {cfg.targetBranch}
+        </span>
+      </div>
+
+      <div className="hb-form-grid">
+        <label className="hb-field">
+          <span>项目名称</span>
+          <input
+            aria-label="项目名称"
+            data-testid="project-settings-name"
+            value={name}
+            maxLength={100}
+            disabled={!canWrite || pending}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+
+        <label className="hb-field">
+          <span>YAML 默认沙箱执行模式</span>
+          <select
+            aria-label="YAML 默认沙箱执行模式"
+            data-testid="project-settings-mode"
+            value={executionMode}
+            disabled={!canWrite || pending}
+            onChange={(e) => setExecutionMode(e.target.value as 'guarded' | 'auto_in_sandbox')}
+          >
+            <option value="guarded">受控沙箱（guarded · 默认）</option>
+            <option value="auto_in_sandbox">沙箱免打扰（auto_in_sandbox）</option>
+          </select>
+          <small>严禁通过 YAML 配置文件直接设无沙箱；如需开启无沙箱请在下方独立治理区授权。</small>
+        </label>
+
+        <label className="hb-field">
+          <span>单项目本地审计级别</span>
+          <select
+            aria-label="单项目本地审计级别"
+            data-testid="project-settings-audit"
+            value={auditLevel}
+            disabled={!canWrite || pending || auditEnvLocked}
+            onChange={(e) => setAuditLevel(e.target.value as '' | AuditLevel)}
+          >
+            {AUDIT_LEVEL_OPTIONS.map((opt) => (
+              <option key={opt.value || 'inherit'} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          {auditEnvLocked ? (
+            <small style={{ color: 'var(--hb-gold)' }}>
+              环境变量 <code>XKEEL_AUDIT_LEVEL={auditStatus?.level}</code> 急停生效中，无法在界面突破（保存时保留原配置不覆盖）。
+            </small>
+          ) : (
+            <small>默认继承公司设置（当前公司生效档位：{auditStatus?.level ?? 'off'}）。</small>
+          )}
+        </label>
+
+        <label className="hb-field">
+          <span>基线验证命令（verify_cmd，可选）</span>
+          <input
+            aria-label="基线验证命令"
+            data-testid="project-settings-verify"
+            value={verifyCmd}
+            placeholder="例如 npm run check"
+            disabled={!canWrite || pending}
+            onChange={(e) => setVerifyCmd(e.target.value)}
+          />
+          <small>留空表示不自动运行基线验证（合并前会提示存在未验证项）。</small>
+        </label>
+      </div>
+
+      <div className="hb-wrap" style={{ gap: 8 }}>
+        <button
+          type="submit"
+          className="hb-btn hb-btn-primary"
+          data-testid="project-settings-save"
+          disabled={!canWrite || pending || !name.trim()}
+        >
+          {pending ? '保存中…' : '保存项目设置'}
+        </button>
+      </div>
+
+      {savedNotice ? (
+        <div className="hb-ok-box" role="status" data-testid="project-settings-saved">
+          <span className="hb-ok-title">
+            <IconCheck size={14} /> {savedNotice}
+          </span>
+        </div>
+      ) : null}
+      {error ? <ErrorBox message={error} /> : null}
+    </form>
   );
 }
 
@@ -1029,7 +1076,7 @@ function CreateProjectModal(props: { overview: Overview; open: boolean; onClose:
       executionMode,
       ...(verifyCmd.trim() ? { verifyCmd: verifyCmd.trim() } : {}),
     };
-    const res = await run(() => apiPost<ProjectCreateResponse>('/api/projects', body), ['overview', 'project-trust']);
+    const res = await run(() => apiPost<ProjectCreateResponse>('/api/projects', body), ['company', 'overview', 'project-trust']);
     if (res) {
       setId('');
       setName('');
@@ -1054,150 +1101,155 @@ function CreateProjectModal(props: { overview: Overview; open: boolean; onClose:
         if (e.target === dialogRef.current) onClose();
       }}
     >
-      <div className="hb-modal-head">
-        <h2>新建项目</h2>
-        <button type="button" className="hb-btn hb-btn-sq" aria-label="关闭新建项目弹窗" onClick={onClose}>
-          <IconX size={16} />
-        </button>
-      </div>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submit();
-        }}
-      >
-        <div className="hb-modal-body hb-stack">
-          <div className="hb-tabs" style={{ margin: 0 }}>
-            <button
-              type="button"
-              className={`hb-btn ${kind === 'managed' ? 'is-chosen' : ''}`}
-              data-testid="create-project-kind-managed"
-              onClick={() => setKind('managed')}
-            >
-              新建托管工作区（managed）
-            </button>
-            <button
-              type="button"
-              className={`hb-btn ${kind === 'external' ? 'is-chosen' : ''}`}
-              data-testid="create-project-kind-external"
-              onClick={() => setKind('external')}
-            >
-              关联已有 Git 仓库（external）
+      {open ? (
+        <>
+          <div className="hb-modal-head">
+            <h2>新建项目</h2>
+            <button type="button" className="hb-btn hb-btn-sq" aria-label="关闭新建项目弹窗" onClick={onClose}>
+              <IconX size={16} />
             </button>
           </div>
-
-          <div className="hb-form-grid">
-            <label className="hb-field">
-              <span>项目 ID（唯一标识）</span>
-              <input
-                aria-label="项目 ID"
-                data-testid="create-project-id"
-                placeholder="例如 web-site"
-                value={id}
-                onChange={(e) => setId(e.target.value)}
-                disabled={pending}
-              />
-              <small>仅小写字母、数字和连字符（如 <code>my-app</code>）。</small>
-            </label>
-
-            <label className="hb-field">
-              <span>项目名称</span>
-              <input
-                aria-label="项目名称"
-                data-testid="create-project-name"
-                placeholder="例如 官网"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                maxLength={100}
-                disabled={pending}
-              />
-            </label>
-
-            {kind === 'external' ? (
-              <label className="hb-field hb-form-span">
-                <span>本地 Git 仓库绝对路径</span>
-                <input
-                  aria-label="本地仓库绝对路径"
-                  data-testid="create-project-repo"
-                  placeholder="/Users/you/workspace/my-repo"
-                  value={repo}
-                  onChange={(e) => setRepo(e.target.value)}
-                  disabled={pending}
-                />
-                <small>必须为已存在的 Git 仓库绝对路径，且不得与公司目录或受保护目录重叠。</small>
-              </label>
-            ) : null}
-
-            <label className="hb-field">
-              <span>目标分支</span>
-              <input
-                aria-label="目标分支"
-                data-testid="create-project-branch"
-                value={targetBranch}
-                onChange={(e) => setTargetBranch(e.target.value)}
-                placeholder="main"
-                disabled={pending}
-              />
-            </label>
-
-            <label className="hb-field">
-              <span>项目主管</span>
-              <select
-                aria-label="项目主管"
-                data-testid="create-project-manager"
-                value={manager}
-                onChange={(e) => setManager(e.target.value)}
-                disabled={pending}
-              >
-                {o.employees.map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.name}（{e.roleName}）
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="hb-field">
-              <span>初始执行模式</span>
-              <select
-                aria-label="初始执行模式"
-                value={executionMode}
-                onChange={(e) => setExecutionMode(e.target.value as 'guarded' | 'auto_in_sandbox')}
-                disabled={pending}
-              >
-                <option value="guarded">受控沙箱（guarded）</option>
-                <option value="auto_in_sandbox">沙箱免打扰（auto_in_sandbox）</option>
-              </select>
-            </label>
-
-            <label className="hb-field">
-              <span>基线验证命令（可选）</span>
-              <input
-                aria-label="验证命令"
-                placeholder="例如 npm run check"
-                value={verifyCmd}
-                onChange={(e) => setVerifyCmd(e.target.value)}
-                disabled={pending}
-              />
-            </label>
-          </div>
-
-          {error ? <ErrorBox message={error} /> : null}
-        </div>
-        <div className="hb-modal-foot">
-          <button type="button" className="hb-btn hb-btn-outline" disabled={pending} onClick={onClose}>
-            取消
-          </button>
-          <button
-            type="submit"
-            className="hb-btn hb-btn-primary"
-            data-testid="create-project-submit"
-            disabled={!canSubmit}
+          <form
+            className="hb-modal-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submit();
+            }}
           >
-            {pending ? '创建中…' : '创建项目'}
-          </button>
-        </div>
-      </form>
+            <div className="hb-modal-body hb-stack">
+              <div className="hb-tabs" style={{ margin: 0 }}>
+                <button
+                  type="button"
+                  className={`hb-btn ${kind === 'managed' ? 'is-chosen' : ''}`}
+                  data-testid="create-project-kind-managed"
+                  onClick={() => setKind('managed')}
+                >
+                  新建托管工作区（managed）
+                </button>
+                <button
+                  type="button"
+                  className={`hb-btn ${kind === 'external' ? 'is-chosen' : ''}`}
+                  data-testid="create-project-kind-external"
+                  onClick={() => setKind('external')}
+                >
+                  关联已有 Git 仓库（external）
+                </button>
+              </div>
+
+              <div className="hb-form-grid">
+                <label className="hb-field">
+                  <span>项目 ID（唯一标识）</span>
+                  <input
+                    aria-label="项目 ID"
+                    data-testid="create-project-id"
+                    placeholder="例如 web-site"
+                    value={id}
+                    onChange={(e) => setId(e.target.value)}
+                    disabled={pending}
+                  />
+                  <small>仅小写字母、数字和连字符（如 <code>my-app</code>）。</small>
+                </label>
+
+                <label className="hb-field">
+                  <span>项目名称</span>
+                  <input
+                    aria-label="项目名称"
+                    data-testid="create-project-name"
+                    placeholder="例如 官网"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    maxLength={100}
+                    disabled={pending}
+                  />
+                </label>
+
+                {kind === 'external' ? (
+                  <label className="hb-field hb-form-span">
+                    <span>本地 Git 仓库绝对路径</span>
+                    <input
+                      aria-label="本地仓库绝对路径"
+                      data-testid="create-project-repo"
+                      placeholder="/Users/you/workspace/my-repo"
+                      value={repo}
+                      onChange={(e) => setRepo(e.target.value)}
+                      disabled={pending}
+                    />
+                    <small>必须为已存在的 Git 仓库绝对路径，且不得与公司目录或受保护目录重叠。</small>
+                  </label>
+                ) : null}
+
+                <label className="hb-field">
+                  <span>目标分支</span>
+                  <input
+                    aria-label="目标分支"
+                    data-testid="create-project-branch"
+                    value={targetBranch}
+                    onChange={(e) => setTargetBranch(e.target.value)}
+                    placeholder="main"
+                    disabled={pending}
+                  />
+                </label>
+
+                <label className="hb-field">
+                  <span>项目主管</span>
+                  <select
+                    aria-label="项目主管"
+                    data-testid="create-project-manager"
+                    value={manager}
+                    onChange={(e) => setManager(e.target.value)}
+                    disabled={pending}
+                  >
+                    {o.employees.map((e) => (
+                      <option key={e.id} value={e.id}>
+                        {e.name}（{e.roleName}）
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="hb-field">
+                  <span>初始执行模式</span>
+                  <select
+                    aria-label="初始执行模式"
+                    value={executionMode}
+                    onChange={(e) => setExecutionMode(e.target.value as 'guarded' | 'auto_in_sandbox')}
+                    disabled={pending}
+                  >
+                    <option value="guarded">受控沙箱（guarded）</option>
+                    <option value="auto_in_sandbox">沙箱免打扰（auto_in_sandbox）</option>
+                  </select>
+                </label>
+
+                <label className="hb-field">
+                  <span>基线验证命令（可选）</span>
+                  <input
+                    aria-label="验证命令"
+                    placeholder="例如 npm run check"
+                    value={verifyCmd}
+                    onChange={(e) => setVerifyCmd(e.target.value)}
+                    disabled={pending}
+                  />
+                </label>
+              </div>
+
+              {error ? <ErrorBox message={error} /> : null}
+            </div>
+            <div className="hb-modal-foot">
+              <button type="button" className="hb-btn hb-btn-outline" disabled={pending} onClick={onClose}>
+                取消
+              </button>
+              <button
+                type="submit"
+                className="hb-btn hb-btn-primary"
+                data-testid="create-project-submit"
+                disabled={!canSubmit}
+              >
+                {pending ? '创建中…' : '创建项目'}
+              </button>
+            </div>
+          </form>
+        </>
+      ) : null}
     </dialog>
   );
 }
@@ -1307,6 +1359,7 @@ function QuickPlanOrDispatchModal(props: {
             </button>
           </div>
           <form
+            className="hb-modal-form"
             onSubmit={(e) => {
               e.preventDefault();
               void submit();

@@ -54,6 +54,15 @@ export function TrustView(props: { overview: Overview; projectId?: string | null
   const [confirmProject, setConfirmProject] = useState<OverviewProject | null>(null);
   const [filterProjectId, setFilterProjectId] = useState<string>(initialProjectFilter);
 
+  useEffect(() => {
+    if (props.projectId === undefined) return;
+    if (props.projectId && o.projects.some((p) => p.id === props.projectId)) {
+      setFilterProjectId(props.projectId);
+    } else {
+      setFilterProjectId('all');
+    }
+  }, [props.projectId, o.projects]);
+
   const frozenPlans = useMemo(
     () => o.plans.filter((p) => typeof p.frozenReason === 'string' && p.frozenReason.length > 0),
     [o.plans],
@@ -71,7 +80,7 @@ export function TrustView(props: { overview: Overview; projectId?: string | null
   ) => {
     clearError();
     const key = projectTrustCacheKey(project.id);
-    const invalidate = [key, 'overview', 'inbox'];
+    const invalidate = [key, 'company', 'overview', 'inbox'];
     await run(async () => {
       if (currentlyUnsandboxed) {
         await apiDelete(`/api/projects/${encodeURIComponent(project.id)}/trust/unsandboxed`);
@@ -98,10 +107,16 @@ export function TrustView(props: { overview: Overview; projectId?: string | null
     );
   };
 
-  const sandboxedCount = Math.max(
-    0,
-    o.projects.length - trustSummary.unsandboxed.length - trustSummary.unknown.length,
-  );
+  let sandboxedCount = 0;
+  for (const v of trustSummary.views.values()) {
+    if (!v.isUnsandboxed) sandboxedCount += 1;
+  }
+  const isVerifying =
+    trustSummary.unsandboxed.length === 0 &&
+    trustSummary.unknown.length === 0 &&
+    o.projects.length > 0 &&
+    (trustSummary.anyLoading || trustSummary.views.size < o.projects.length);
+  const displayIndicator = isVerifying ? 'loading' : trustSummary.indicator;
 
   return (
     <div className="hb-work-page" data-testid="trust-page">
@@ -142,47 +157,55 @@ export function TrustView(props: { overview: Overview; projectId?: string | null
         </div>
       </div>
 
-      {/* 全局安全态汇总（绝不因接口异常误报绿色安全态） */}
+      {/* 全局安全态汇总（加载中与接口异常均绝不误报绿色安全态） */}
       <div className="hb-stats-grid" data-testid="trust-summary-grid">
         <div
           className={`hb-stat-card ${
-            trustSummary.indicator === 'unsandboxed'
+            displayIndicator === 'unsandboxed'
               ? 'is-hot'
-              : trustSummary.indicator === 'unknown'
+              : displayIndicator === 'unknown'
                 ? 'is-gold'
-                : 'is-green'
+                : displayIndicator === 'loading'
+                  ? ''
+                  : 'is-green'
           }`}
           data-testid="trust-global-indicator"
-          data-indicator={trustSummary.indicator}
+          data-indicator={displayIndicator}
         >
           <span className="hb-stat-label">
-            {trustSummary.indicator === 'unsandboxed' ? (
+            {displayIndicator === 'unsandboxed' ? (
               <IconShieldAlert size={13} />
-            ) : trustSummary.indicator === 'unknown' ? (
+            ) : displayIndicator === 'unknown' ? (
               <IconAlertTriangle size={13} />
+            ) : displayIndicator === 'loading' ? (
+              <IconRefresh size={13} />
             ) : (
               <IconShieldCheck size={13} />
             )}
             全局执行防线
           </span>
           <strong className="hb-stat-val" style={{ fontSize: 18 }}>
-            {trustSummary.indicator === 'unsandboxed'
+            {displayIndicator === 'unsandboxed'
               ? '存在无沙箱项目'
-              : trustSummary.indicator === 'unknown'
+              : displayIndicator === 'unknown'
                 ? '权限状态未知'
-                : '全量沙箱受控'}
+                : displayIndicator === 'loading'
+                  ? '权限核验中…'
+                  : '全量沙箱受控'}
           </strong>
           <span className="hb-stat-note">
-            {trustSummary.indicator === 'unknown'
+            {displayIndicator === 'unknown'
               ? '部分项目权限接口异常，请核查并重试'
-              : trustSummary.indicator === 'unsandboxed'
+              : displayIndicator === 'unsandboxed'
                 ? `${trustSummary.unsandboxed.length} 个项目已关闭外层 OS 沙箱`
-                : '全部项目处于 OS 级硬沙箱隔离中'}
+                : displayIndicator === 'loading'
+                  ? `已核验 ${trustSummary.views.size}/${o.projects.length} 个项目，完成前不假定安全态`
+                  : '全部项目处于 OS 级硬沙箱隔离中'}
           </span>
         </div>
 
         <div className="hb-stat-card">
-          <span className="hb-stat-label">沙箱受控项目</span>
+          <span className="hb-stat-label">已实证沙箱受控</span>
           <strong className="hb-stat-val">{sandboxedCount}</strong>
           <span className="hb-stat-note">guarded / auto_in_sandbox</span>
         </div>
@@ -643,6 +666,7 @@ function UnsandboxedConfirmModal(props: { project: OverviewProject | null; onClo
             </button>
           </div>
           <form
+            className="hb-modal-form"
             onSubmit={(e) => {
               e.preventDefault();
               void submit();

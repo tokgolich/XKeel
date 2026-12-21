@@ -170,8 +170,8 @@ function TaskModalBody(props: { taskId: string; onClose: () => void }) {
                       <span>Daemon 核对发现的疑点（{d.suspicions.length}）</span>
                     </div>
                     <ul style={{ paddingLeft: 18, margin: 0 }} className="small">
-                      {d.suspicions.map((s) => (
-                        <li key={s} className="hb-pre">
+                      {d.suspicions.map((s, idx) => (
+                        <li key={`${idx}-${s}`} className="hb-pre">
                           {s}
                         </li>
                       ))}
@@ -211,8 +211,8 @@ function TaskModalBody(props: { taskId: string; onClose: () => void }) {
                           自述改动文件
                         </div>
                         <div className="hb-wrap" style={{ gap: 5 }}>
-                          {r.changed_files.map((f) => (
-                            <code key={f}>{f}</code>
+                          {r.changed_files.map((f, idx) => (
+                            <code key={`${idx}-${f}`}>{f}</code>
                           ))}
                         </div>
                       </div>

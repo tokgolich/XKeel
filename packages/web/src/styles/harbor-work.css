@@ -856,14 +856,25 @@
   border-top: 1px solid var(--hb-line);
 }
 
-.xkharbor .hb-form-grid {
+.xkharbor .hb-form-grid,
+.xkharbor-modal .hb-form-grid {
   display: grid;
   gap: 12px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.xkharbor .hb-form-span {
+.xkharbor .hb-form-span,
+.xkharbor-modal .hb-form-span {
   grid-column: 1 / -1;
+}
+
+dialog.xkharbor-modal.hb-modal > form,
+.xkharbor-modal .hb-modal-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
 /* ── 3. 三泳道任务看板（BoardView） ── */

@@ -438,8 +438,10 @@ function PlanOvernightAndReadinessCard(props: { plan: PlanRow; overview: Overvie
   const isTerminal = TERMINAL_PLAN_STATES.has(plan.state);
 
   const toggleOvernight = (enabled: boolean) => {
+    const safeHours = Math.max(1, Math.min(48, Math.round(Number.isFinite(hours) ? hours : 12)));
+    const safeCrashResumes = Math.max(0, Math.min(20, Math.round(Number.isFinite(maxCrashResumes) ? maxCrashResumes : 0)));
     const body = enabled
-      ? { enabled: true, maxOvernightMs: Math.max(1, Math.min(48, hours)) * 3600_000, maxCrashResumes }
+      ? { enabled: true, maxOvernightMs: Math.round(safeHours * 3600_000), maxCrashResumes: safeCrashResumes }
       : { enabled: false };
     void run(
       () => apiPost(`/api/plans/${encodeURIComponent(plan.id)}/overnight`, body),
@@ -496,10 +498,14 @@ function PlanOvernightAndReadinessCard(props: { plan: PlanRow; overview: Overvie
               type="number"
               min={1}
               max={48}
+              step={1}
               style={{ width: 72 }}
               value={hours}
               disabled={!canWrite || pending}
-              onChange={(e) => setHours(Number(e.target.value) || 12)}
+              onChange={(e) => {
+                const n = Number(e.target.value);
+                setHours(Number.isFinite(n) && n > 0 ? Math.max(1, Math.min(48, Math.round(n))) : 12);
+              }}
             />
           </label>
           <label className="hb-row" style={{ gap: 6 }}>
@@ -508,10 +514,14 @@ function PlanOvernightAndReadinessCard(props: { plan: PlanRow; overview: Overvie
               type="number"
               min={0}
               max={20}
+              step={1}
               style={{ width: 64 }}
               value={maxCrashResumes}
               disabled={!canWrite || pending}
-              onChange={(e) => setMaxCrashResumes(Math.max(0, Math.min(20, Number(e.target.value) || 0)))}
+              onChange={(e) => {
+                const n = Number(e.target.value);
+                setMaxCrashResumes(Number.isFinite(n) ? Math.max(0, Math.min(20, Math.round(n))) : 0);
+              }}
             />
           </label>
           {plan.overnightEnabled ? (
