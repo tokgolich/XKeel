@@ -38,7 +38,8 @@ Daemon 从哪来（`src-tauri/src/runtime.rs`）：
 
 | 文件 | 职责 |
 | --- | --- |
-| `src-tauri/src/main.rs` | 窗口（透明标题栏、`data-host` 与 HostBridge 注入）、HostBridge 3 个命令、角标与通知、菜单栏图标菜单、关窗口隐藏 / 退出确认、Daemon 事件处理与自动重启上限（10 分钟 2 次） |
+| `src-tauri/src/main.rs` | 窗口（透明标题栏、`data-host` 与 HostBridge 注入）、HostBridge 6 个命令（工作区 3 项 + 更新检查 3 项）、角标与通知、菜单栏图标菜单、关窗口隐藏 / 退出确认、Daemon 事件处理与自动重启上限（10 分钟 2 次） |
+| `src-tauri/src/updater.rs` | 轻量更新检查器（方案 A）：调用系统 `/usr/bin/curl` 只读查 `tokgolich/XKeel` 最新正式 Release（HTTPS + ETag/304 + 256KB 上限 + 数值 SemVer + `.dmg` 资产过滤 + 固定官方 URL 白名单 + 单飞与 30 秒冷却） |
 | `src-tauri/src/bridge.rs` | HostBridge 校验：taskId 必须是 UUID；工作区路径由壳用只读密钥查 Daemon，规范化后必须在 `<dataDir>/worktrees/` 下；外链只放行 http/https；IDE 白名单 |
 | `src-tauri/src/watcher.rs` | 只读密钥订阅 SSE（只当变化信号）→ 节流 2 秒拉收件箱 → 比较差异：Dock 角标、新审批 / 新问题的系统通知 |
 | `src-tauri/src/daemon.rs` | 拉起 / 监管 Daemon 子进程：私有 stdin/stdout、日志、优雅关闭（shutdown → SIGTERM → SIGKILL） |
@@ -56,16 +57,16 @@ Daemon 从哪来（`src-tauri/src/runtime.rs`）：
 
 - 设置：`~/Library/Application Support/dev.xkeel.desktop/desktop.json`（可选；3a 没有设置界面）：
   ```json
-  { "repoDir": "/path/to/XKeel", "port": 3737, "companyDir": "/path/to/company", "ide": null }
+  { "repoDir": "/path/to/XKeel", "port": 3737, "companyDir": "/path/to/company", "ide": null, "checkUpdates": true }
   ```
-  `repoDir` 只在开发模式下使用，默认取编译时的仓库位置；`port` 固定才能保住主题与栏位偏好；`ide` 默认不设，可选 `vscode` / `cursor` / `zed` / `xcode` / `terminal`，设了才出现「在 IDE 打开」（白名单外的值当作没设）。
+  `repoDir` 只在开发模式下使用，默认取编译时的仓库位置；`port` 固定才能保住主题与栏位偏好；`ide` 默认不设，可选 `vscode` / `cursor` / `zed` / `xcode` / `terminal`，设了才出现「在 IDE 打开」（白名单外的值当作没设）；`checkUpdates` 缺省为 `true`（设为 `false` 关闭后台自动检查，仍可在托盘/状态条手动检查；设置环境变量 `XKEEL_UPDATE_CHECK=off` 可彻底关闭更新检查）。
 - 日志：`~/Library/Logs/dev.xkeel.desktop/daemon-<启动时间>.log`，登录 nonce 已打码；菜单栏「查看日志」会在 Finder 中定位。
 
 ## 安全要点
 
 - 窗口直接加载 `http://127.0.0.1:<port>`：Cookie、CSP、Host / Origin 校验与浏览器模式完全一致。
-- 远程源（Daemon 页面）只拿到拖动窗口的两个内置权限 + `reveal_task` / `open_task_in_ide` / `open_external` 三个命令（`build.rs` 登记 + 能力 `allow-*`，spike 实测不登记会被拒）；不给通知、fs、shell 等插件权限。
-- 网页只能传 taskId 或 http(s) URL；路径由壳查 Daemon 再校验，打开用 `open` 的参数数组，不经 Shell。
+- 远程源（Daemon 页面）只拿到拖动窗口的两个内置权限 + `reveal_task` / `open_task_in_ide` / `open_external` / `get_update_state` / `check_for_updates` / `open_update_page` 六个命令（`build.rs` 登记 + 能力 `allow-*`，spike 实测不登记会被拒）；不给通知、fs、shell 等插件权限，也不放宽网页外网 CSP。
+- 网页只能传 taskId 或 http(s) URL；路径由壳查 Daemon 再校验，打开用 `open` 的参数数组，不经 Shell；更新检查由 Rust 壳通过 `/usr/bin/curl` 参数数组只读访问固定 GitHub Release API，不上传本机信息或凭据，`open_update_page` 不接受网页传入 URL，仅打开壳内校验过的 `https://github.com/tokgolich/XKeel/releases/tag/vX.Y.Z` 官方页面。
 - 通知只写员工名和工具名，不放命令参数与员工原文（会出现在锁屏上）。
 - 不开 App Sandbox（会让 Daemon 的 `sandbox-exec` 失效）。
 
@@ -77,3 +78,4 @@ Daemon 从哪来（`src-tauri/src/runtime.rs`）：
 - 端口被占用：显示错误页，不自动重试。
 - 会话过期（12 小时）：菜单栏「重新登录」。
 - 收件箱有待办时 Dock 显示角标，菜单栏显示「收件箱（N）」；新的待审批 / 待回答在窗口不在前台时弹系统通知，点通知跳到该任务。
+- 更新提醒（方案 A，仅检查不静默替换）：安装包模式下启动 15 秒后首查、之后每 6 小时自动检查 GitHub 最新正式 Release（须含 `.dmg` 资产，开发模式默认不后台轮询）；发现新版本时，托盘菜单切换为可点击的「发现新版本 vX.Y.Z — 前往下载」、工作台底部状态条高亮更新胶囊（点击弹出升级指引弹窗，确认「前往 GitHub 下载」才开浏览器），且窗口未聚焦时同版本最多弹 1 次系统通知。
