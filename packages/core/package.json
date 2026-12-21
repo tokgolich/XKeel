@@ -1,6 +1,6 @@
 {
   "name": "@xkeel/core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "XKeel 控制平面内核：Plan/Task 状态机、RiskPolicyEngine、适配器契约与安全 Git 封装（零运行时依赖）",
