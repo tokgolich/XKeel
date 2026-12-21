@@ -331,7 +331,18 @@ describe('H4 沙箱加固与绕过对照（AC-1 / AC-2，2026-12-16 实测）', 
     }
   });
 
-  it('重签拷贝后的 launchctl submit / bootstrap 无法逃逸在沙箱外创建文件（均含无沙箱对照组）', async () => {
+  const probeResignedArm64e = (binPath: string, probeArgs: string[]): { ok: boolean; reason?: string } => {
+    const r = spawnSync(binPath, probeArgs, { timeout: 5_000 });
+    if (r.signal === 'SIGSEGV' || r.signal === 'SIGKILL' || r.status === 137 || r.status === 139) {
+      return {
+        ok: false,
+        reason: `当前 macOS 宿主内核拒绝执行 ad-hoc 重签的 arm64e 系统二进制拷贝（signal=${r.signal ?? 'none'}, status=${r.status ?? 'null'}），无沙箱对照前提不成立`,
+      };
+    }
+    return { ok: true };
+  };
+
+  it('重签拷贝后的 launchctl submit / bootstrap 无法逃逸在沙箱外创建文件（均含无沙箱对照组）', async (t) => {
     const probeDir = mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-h4-lc-'));
     const copiedLc = path.join(probeDir, 'lc');
     const rawMarker = path.join(probeDir, 'raw-escaped');
@@ -348,6 +359,11 @@ describe('H4 沙箱加固与绕过对照（AC-1 / AC-2，2026-12-16 实测）', 
     try {
       execFileSync('/bin/cp', ['/bin/launchctl', copiedLc]);
       execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', copiedLc]);
+      const lcProbe = probeResignedArm64e(copiedLc, ['version']);
+      if (!lcProbe.ok) {
+        t.skip(lcProbe.reason);
+        return;
+      }
 
       // 无沙箱对照组 1：submit
       execFileSync(copiedLc, ['submit', '-l', rawLabel, '--', '/usr/bin/touch', rawMarker], { timeout: 5_000 });
@@ -391,7 +407,7 @@ describe('H4 沙箱加固与绕过对照（AC-1 / AC-2，2026-12-16 实测）', 
     }
   });
 
-  it('重签拷贝后的 open（进程对比）与 osascript 跨应用 AppleEvent（同可写 Worktree 对照）均被拦截（B3）', async () => {
+  it('重签拷贝后的 open（进程对比）与 osascript 跨应用 AppleEvent（同可写 Worktree 对照）均被拦截（B3）', async (t) => {
     const probeDir = mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-h4-oa-'));
     const copiedOpen = path.join(probeDir, 'op');
     const copiedOsa = path.join(probeDir, 'osa');
@@ -403,6 +419,16 @@ describe('H4 沙箱加固与绕过对照（AC-1 / AC-2，2026-12-16 实测）', 
       execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', copiedOpen]);
       execFileSync('/bin/cp', ['/usr/bin/osascript', copiedOsa]);
       execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', copiedOsa]);
+      const openProbe = probeResignedArm64e(copiedOpen, ['-h']);
+      if (!openProbe.ok) {
+        t.skip(openProbe.reason);
+        return;
+      }
+      const osaProbe = probeResignedArm64e(copiedOsa, ['-e', '1+1']);
+      if (!osaProbe.ok) {
+        t.skip(osaProbe.reason);
+        return;
+      }
 
       // 拷贝 open 打开系统应用必须被 (deny lsopen) + lsd.* 拦截，且前后 Calculator 进程无新增
       const calcBefore = pgrepPids('Calculator');
