@@ -1,3 +1,5 @@
+import './styles/harbor-base.css';
+
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 
 import { adapterLabel } from './lib/adapters.ts';
@@ -199,11 +201,15 @@ function HarborPageRouter(props: { overview: Overview; route: HarborRoute }) {
     case 'plans':
       return <ProjectsView overview={o} />;
     case 'project':
-      return route.id ? <ProjectDetailView id={route.id} overview={o} /> : <ProjectsView overview={o} />;
+      return route.id ? (
+        <ProjectDetailView key={`${route.id}:${route.tab ?? ''}`} id={route.id} overview={o} />
+      ) : (
+        <ProjectsView overview={o} />
+      );
     case 'board':
       return <BoardView overview={o} />;
     case 'plan':
-      return route.id ? <PlanDetailView id={route.id} overview={o} /> : <ProjectsView overview={o} />;
+      return route.id ? <PlanDetailView key={route.id} id={route.id} overview={o} /> : <ProjectsView overview={o} />;
     case 'flow':
       return <FlowView overview={o} initialPlanId={route.id} />;
     case 'schedule':

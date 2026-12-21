@@ -1539,10 +1539,10 @@ dialog.xkharbor-modal::backdrop {
 /* ── Harbor 风格 Setup 向导独立页（兼容原有 .setup 选择器） ── */
 
 .xkharbor-setup {
-  height: auto;
-  min-height: 100vh;
-  min-height: 100dvh;
-  overflow: auto;
+  height: 100vh;
+  height: 100dvh;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: 28px 18px 44px;
   background:
     radial-gradient(ellipse 68% 36% at 50% 0%, color-mix(in srgb, var(--hb-green) 8%, transparent), transparent 72%),
