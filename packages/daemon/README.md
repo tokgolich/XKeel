@@ -22,6 +22,7 @@
 | **定时自动化**（`docs/20261203-定时自动化设计.md`）：`src/runtime/automation-schedule.ts`（cron 受限子集、预设、`Intl` 时区与夏令时、最小间隔、模板变量，纯函数）；`src/runtime/automations.ts`（`AutomationScheduler`：最长 60 秒醒一次；`(automation_id, scheduled_for)` 唯一保证幂等；错过的触发按 `catchUp` 规则补跑；护栏为不重叠 / 积压 / 每日 Token 预算（开跑前检查）/ 适配器离线 / 连续 3 次失败熔断（状态存 DB，不改 YAML）/ 单次墙钟 `tasks.wall_clock_ms`）；迁移 v7 | 交给主管拆计划的自动化、总控提议自动化（下一期） |
 | **员工人设与工作记忆**（`docs/20261203-员工人设与记忆设计.md`）：`src/company/profile.ts`（人设 `.xkeel/employees/<id>.md`、记忆 `memory/<id>.md`；`profileBlock` 每轮现读注入员工任务 / 自由咨询 / 总控对话 / 主管四处 Prompt，位于岗位职责之后、公司规矩之前，人设 2000 字 / 记忆 4000 字超限截断并注明，文件不存在时 Prompt 逐字节不变；写入只提交这一个文件，`baseSha` 过期或文件有未提交修改返回 409；历史读 `git log -n10`，恢复作为新提交写回）。**只有老板能写**：员工 / 主管 / 总控没有任何写入途径 | 员工「建议记忆」（Q2 本期不做） |
 | **M1 过夜续航、三档权限与极简 CLI**：迁移 v9（`project_trust_grants`、`daemon_git_writes`、计划级 `input_trust`/`overnight_*`/`frozen_reason`、任务 `effective_mode`/`session_adapter`/`active_pgid`/`pre_run_git_snapshot_json`/分离限流与崩溃计数器/`sandbox_denials_json`）；Seatbelt 信号/Mach/Unix Socket 加固与全入口 `--disable-sigusr1`；三档权限（`guarded`/`auto_in_sandbox`/`unsandboxed`）与 3×3 适配器逐轮矩阵；`trust-grants.ts` 四项防护与 5 处冻结检查点；`SleepGuard`（macOS `caffeinate`）与两阶段就绪检查；全链路限流冷却与进程身份校验崩溃恢复；`cli.sock` 隔离路由、`xkeel-supervisor` 监督保活与 `xkeel run/status/diff/approve` | M2 交付证据卡 / PR 导出；v0.3 跨引擎接力 / 出网域名代理 |
+| **Harbor 后端轻量观测与配置写入（T014）**：零数据库迁移（保持 v10）；`src/http/harbor-routes.ts` 集中提供活动流倒序分页（`/api/events/recent`）、单计划时间线回放（`/api/plans/:id/timeline`，上限 2000 条）、只读合并预览（`/api/plans/:id/merge-preview`，显式分离已完成与已取消排除任务）、知识库全文（`/api/knowledge`）、交付中心聚合（`/api/deliverables`）、不建计划的项目级就绪预检（`POST /api/projects/:id/readiness`）与严格脱敏诊断（`/api/diagnostics`）；向后兼容扩展 `/api/overview`（按引擎并发槽 `concurrency.perAdapter`、`sleepGuard`、`projectTasks` 增量字段）与 `/api/usage`（缓存与思考 Token，全空返回 `null`）；受 `boss` Cookie + Zod + 路径安全保护的 `PATCH /api/company`、`PATCH /api/projects/:id`（严禁 `unsandboxed`）、`POST /api/projects`（支持 `external` / `managed` 自动初始化），均自动提交公司 Git 并热重载 | — |
 
 ## 真实适配器（`src/adapters/`）
 
@@ -144,8 +145,8 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | GET | `/api/health` | none | 健康检查（`{ok, service, version}`） |
 | GET | `/auth/login?nonce=` | none | 消费一次性登录链接，签发会话 Cookie，303 跳转到 `/` |
 | GET | `/api/plans` · `/api/plans/:id` | read | 计划列表 / 详情（含任务、本计划用量合计 `usage`） |
-| GET | `/api/usage?range=today\|7d\|30d\|all&groupBy=adapter\|employee\|project\|plan\|kind\|day` | read | 用量台账汇总：合计 + 分组（轮次、输入 / 输出 Token、金额、耗时）。时间按 Daemon 本机时区；金额只来自工具自报，`costedTurns < turns` 表示金额不完整，没有金额的组 `costUsd` 为 null（不估价） |
-| GET | `/api/overview` | read | 控制台首屏聚合：当前事件序号 `seq`（SSE 从这里续订）、访问级别、公司、项目（进行中计划数）、花名册（空闲 / 忙碌 / 离线）、适配器状态、计划列表、`projectTasks`（左栏「按项目」视图：进行中计划的全部任务，含计划标题、员工名、工具 / 模型、`needsBoss`（与收件箱口径一致）、`stateSince`（最后一次 `task.created` / `task.transition` 事件时间，`Store.taskStateSince` 单条 SQL））、收件箱计数、今日用量 `usageToday`、全局并发占用 `concurrency`；花名册每人另带 `chatBusy` / `activeTasks` / `attentionCount` / `lastPreview` / `lastActivityAt` / `primaryThreadId` |
+| GET | `/api/usage?range=today\|7d\|30d\|all&groupBy=adapter\|employee\|project\|plan\|kind\|day` | read | 用量台账汇总：合计 + 分组（轮次、输入 / 输出 Token、金额、耗时，及已采集的 `cacheReadTokens` / `cacheWriteTokens` / `thoughtTokens`，全部未采集时返回 `null` 不伪造 `0`）。时间按 Daemon 本机时区；金额只来自工具自报，`costedTurns < turns` 表示金额不完整，没有金额的组 `costUsd` 为 null（不估价） |
+| GET | `/api/overview` | read | 控制台首屏聚合：当前事件序号 `seq`（SSE 从这里续订）、访问级别、公司、项目（进行中计划数）、花名册（空闲 / 忙碌 / 离线）、适配器状态、计划列表、`projectTasks`（左栏「按项目」视图：进行中计划的全部任务，含计划标题、员工名、工具 / 模型、`needsBoss`（与收件箱口径一致）、`stateSince`、`automationId`、`resumeAfterAt`、`diffFilesCount`、`suspicionsCount`）、收件箱计数、今日用量 `usageToday`、全局与按引擎并发占用 `concurrency: { used, limit, perAdapter }`、防休眠守护 `sleepGuard: { active, supported, reason }`；花名册每人另带 `chatBusy` / `activeTasks` / `attentionCount` / `lastPreview` / `lastActivityAt` / `primaryThreadId` |
 | GET | `/api/tasks/:id` | read | 任务详情（含 Daemon 实测 `diffStat` 文本与逐文件 `diffFiles: [{ path, added, deleted }]`，v6 前的旧任务 `diffFiles` 为 null）+ 待审批请求 + 老板指示 + Daemon 疑点 `suspicions` + 该任务的事件流 `events` |
 | GET | `/api/setup` | boss（向导）/ read | 向导模式：默认公司目录 + 本机工具检测（能否当总控、安装 / 登录命令）；正常模式返回 `{ mode: 'running' }` |
 | POST | `/api/setup` | boss（仅向导模式） | `{ dir?, name, mission, chief: { adapter, name?, model? } }`：建公司并任命总控，原地切到正常模式；向导模式下其余 `/api/*` 返回 409 `setup_required` |
@@ -170,6 +171,16 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | GET | `/api/proposals?status=` | read | 立项 / 招聘提议 |
 | POST | `/api/proposals/:id/decision` | boss | `{ decision: 'approve' \| 'reject', note?, overrides?: { adapter?, model? } }`：批准即执行（写配置并提交、建托管工作区、开计划） |
 | GET | `/api/company` | read | 公司配置只读视图 + 适配器在线 / 熔断状态 |
+| PATCH | `/api/company` | **仅 boss Cookie** | 更新 `.xkeel/company.yaml`（公司名、使命、计划审批自主权、并发上限、自动化总开关、公司级审计档位与保留期）；先整套校验再提交公司 Git 并热重载，返回 `{ company, auditStatus }`（不突破 `XKEEL_AUDIT_LEVEL=off` 急停） |
+| POST | `/api/projects` | **仅 boss Cookie** | 新增外部（`external`）或托管（`managed`，自动 `git init`）项目，复用 ID / 路径防穿越 / 禁止与公司与运行态目录互相包含校验并提交公司 Git、热重载，返回 201 `{ project }` |
+| PATCH | `/api/projects/:id` | **仅 boss Cookie** | 更新 `.xkeel/projects/<id>.yaml`（项目名、受限执行模式 `guarded` / `auto_in_sandbox`、单项目 `auditLevel`、`verifyCmd`）；严禁设为 `unsandboxed`（400），提交公司 Git 并热重载，返回 `{ project, auditStatus, effectiveAudit }` |
+| POST | `/api/projects/:id/readiness` | boss Cookie / `cli.sock` | 不建计划的项目级就绪预检：`{ adapter?, overnight?, skipVerifyProbe? }` → `{ ok, projectId, blockers[], warnings[], checks }`（检测仓库/分支、引擎在线、防休眠、无沙箱租期与可选临时 `guarded` 沙箱 `verify_cmd` 探活） |
+| GET | `/api/events/recent?limit=50&beforeSeq=` | read | 活动记录倒序分页 `{ events, hasMore, nextBeforeSeq }`（`limit` 钳制 `1..200`，事件载荷强制脱敏） |
+| GET | `/api/plans/:id/timeline` | read | 计划与全部下属任务的升序事件时间线回放 `{ plan, tasks, events, sleepGuardActive, truncated }`（单计划上限 2000 条） |
+| GET | `/api/plans/:id/merge-preview` | read | 合并前只读预览：精确区分已完成 `includedTasks` 与已取消排除项 `excludedCancelledTasks`，基于项目仓只读检查 `canFastForward` / `fastForwardReason`、总 diff 统计与未验证/疑点原因（绝不改动主工作区） |
+| GET | `/api/knowledge?scope=all\|company\|project&projectId=` | read | 知识库全量条目与正文 `{ entries: [{ id, title, scope, projectId, date, path, content }] }` |
+| GET | `/api/deliverables?status=all\|reviewing\|rework\|completed\|conflict&projectId=` | read | 交付中心聚合（最多 100 条）：近期有产出或处于验收 / 返工 / 完成 / 冲突态的任务及所属计划 / 项目元信息与实测验证/疑点计数 |
+| GET | `/api/diagnostics` | read | 严格脱敏运行摘要 `{ version, gitSha, dataDirName, companyDirName, port, auditStatus, sleepGuard, backups, adapters }`（绝不含凭据、Token 或完整敏感路径） |
 | GET | `/api/events?after_seq=N` | read | SSE：先补齐 `seq > N` 的历史，再推送实时事件 |
 | POST | `/api/plans` | boss | `{ projectId, title, goal }` |
 | POST | `/api/plans/:id/tasks` | boss | `{ title, brief, employeeId?, dependsOn? }`（老板手动加任务，计划执行中会直接入队） |

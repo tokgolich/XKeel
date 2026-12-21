@@ -617,7 +617,7 @@ describe('结构化提问选项（docs/20261203-结构化提问选项设计.md�
     const enteredAt = b.d.store.listEvents(0, 100_000).filter((e) => e.entityId === taskId && e.type === 'task.transition').at(-1)?.ts;
     assert.deepEqual(
       { ...pt, stateSince: pt.stateSince === enteredAt },
-      { id: taskId, planId: r.json.task.planId, planTitle: '支付按钮', projectId: 'demo', title: '支付按钮', state: 'NEEDS_INPUT', employeeId: 'dev', employeeName: '开发', adapter: 'stub-dev', model: null, needsBoss: true, stateSince: true, automationId: null },
+      { id: taskId, planId: r.json.task.planId, planTitle: '支付按钮', projectId: 'demo', title: '支付按钮', state: 'NEEDS_INPUT', employeeId: 'dev', employeeName: '开发', adapter: 'stub-dev', model: null, needsBoss: true, stateSince: true, automationId: null, resumeAfterAt: null, diffFilesCount: null, suspicionsCount: 0 },
     );
 
     const bad = async (answers: unknown) => (await b.post(`/api/tasks/${taskId}/events`, { type: 'BOSS_ANSWERED', answers })).status;

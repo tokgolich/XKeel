@@ -294,7 +294,14 @@ describe('员工自由咨询（设计 §5.3、§5.4、§5.6-2）', () => {
     assert.equal(devRow.lastPreview, 'README 只有标题。');
     assert.equal(devRow.chatBusy, false);
     assert.equal(devRow.primaryThreadId, list.threads[0].id);
-    assert.deepEqual(ov.concurrency, { used: 0, limit: 4 });
+    assert.deepEqual(ov.concurrency, {
+      used: 0,
+      limit: 4,
+      perAdapter: {
+        'stub-chief': { used: 0, limit: 2 },
+        'stub-dev': { used: 0, limit: 2 },
+      },
+    });
 
     // 右栏检查器聚合：能力页只列真实挂载的工具
     const ws = await b.get('/api/employees/dev/workspace?projectId=demo');

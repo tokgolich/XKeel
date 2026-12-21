@@ -597,10 +597,38 @@ export interface UsageTotals {
   /** 带金额的轮次数：小于 turns 时说明金额不完整 */
   readonly costedTurns: number;
   readonly durationMs: number;
+  /** M1.5 已采集的缓存读取 Token 合计；全部为 NULL 时返回 null（绝不伪造 0） */
+  readonly cacheReadTokens: number | null;
+  /** M1.5 已采集的缓存写入 Token 合计；全部为 NULL 时返回 null */
+  readonly cacheWriteTokens: number | null;
+  /** M1.5 已采集的思考链 Token 合计；全部为 NULL 时返回 null */
+  readonly thoughtTokens: number | null;
 }
 
 export interface UsageGroup extends UsageTotals {
   readonly key: string | null;
+}
+
+export type DeliverableStatusFilter = 'all' | 'reviewing' | 'rework' | 'completed' | 'conflict';
+
+export const MAX_RECENT_EVENTS_LIMIT = 200;
+export const MAX_PLAN_TIMELINE_EVENTS = 2000;
+export const MAX_DELIVERABLES_LIMIT = 100;
+
+export interface RecentEventsPage {
+  readonly events: StoredEvent[];
+  readonly hasMore: boolean;
+  readonly nextBeforeSeq: number | null;
+}
+
+export interface PlanTimelineEvents {
+  readonly events: StoredEvent[];
+  readonly truncated: boolean;
+}
+
+export interface DeliverableTaskRecord {
+  readonly task: TaskRow;
+  readonly plan: PlanRow;
 }
 
 const GROUP_EXPR: Record<UsageGroupBy, string> = {
@@ -614,15 +642,21 @@ const GROUP_EXPR: Record<UsageGroupBy, string> = {
 };
 
 const TOTALS_SQL = `COUNT(*) AS turns, COALESCE(SUM(input_tokens), 0) AS inputTokens, COALESCE(SUM(output_tokens), 0) AS outputTokens,
-  SUM(cost_usd) AS costUsd, COUNT(cost_usd) AS costedTurns, COALESCE(SUM(duration_ms), 0) AS durationMs`;
+  SUM(cost_usd) AS costUsd, COUNT(cost_usd) AS costedTurns, COALESCE(SUM(duration_ms), 0) AS durationMs,
+  SUM(cache_read_tokens) AS cacheReadTokens, SUM(cache_write_tokens) AS cacheWriteTokens, SUM(thought_tokens) AS thoughtTokens`;
+
+const toNullableNumber = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 
 const toTotals = (r: Record<string, unknown>): UsageTotals => ({
   turns: Number(r.turns),
   inputTokens: Number(r.inputTokens),
   outputTokens: Number(r.outputTokens),
-  costUsd: r.costUsd === null || r.costUsd === undefined ? null : Number(r.costUsd),
+  costUsd: toNullableNumber(r.costUsd),
   costedTurns: Number(r.costedTurns),
   durationMs: Number(r.durationMs),
+  cacheReadTokens: toNullableNumber(r.cacheReadTokens),
+  cacheWriteTokens: toNullableNumber(r.cacheWriteTokens),
+  thoughtTokens: toNullableNumber(r.thoughtTokens),
 });
 
 export interface NewEvent {
@@ -683,6 +717,100 @@ export class Store {
 
   listEvents(afterSeq: number, limit = 500): StoredEvent[] {
     return (this.db.prepare('SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?').all(afterSeq, limit) as unknown as RawEvent[]).map(toEvent);
+  }
+
+  /** 倒序分页查询最近活动事件（limit 钳制在 1..200） */
+  listRecentEvents(limit = 50, beforeSeq?: number): RecentEventsPage {
+    const clamped = Math.min(MAX_RECENT_EVENTS_LIMIT, Math.max(1, Math.floor(Number.isFinite(limit) ? limit : 50)));
+    const rows = (
+      beforeSeq !== undefined
+        ? this.db.prepare('SELECT * FROM events WHERE seq < ? ORDER BY seq DESC LIMIT ?').all(beforeSeq, clamped + 1)
+        : this.db.prepare('SELECT * FROM events ORDER BY seq DESC LIMIT ?').all(clamped + 1)
+    ) as unknown as RawEvent[];
+    const hasMore = rows.length > clamped;
+    const events = rows.slice(0, clamped).map(toEvent);
+    const nextBeforeSeq = hasMore && events.length > 0 ? events[events.length - 1]!.seq : null;
+    return { events, hasMore, nextBeforeSeq };
+  }
+
+  /** 查询指定计划及其全部下属任务的升序事件（单计划上限 2000 条并标注 truncated） */
+  listPlanTimelineEvents(planId: string, limit = MAX_PLAN_TIMELINE_EVENTS): PlanTimelineEvents {
+    const clamped = Math.min(MAX_PLAN_TIMELINE_EVENTS, Math.max(1, Math.floor(Number.isFinite(limit) ? limit : MAX_PLAN_TIMELINE_EVENTS)));
+    const taskIds = (this.db.prepare('SELECT id FROM tasks WHERE plan_id = ?').all(planId) as Array<{ id: string }>).map((r) => r.id);
+    let rows: RawEvent[];
+    if (taskIds.length === 0) {
+      rows = this.db
+        .prepare("SELECT * FROM events WHERE entity_type = 'plan' AND entity_id = ? ORDER BY seq ASC LIMIT ?")
+        .all(planId, clamped + 1) as unknown as RawEvent[];
+    } else {
+      const placeholders = taskIds.map(() => '?').join(', ');
+      rows = this.db
+        .prepare(
+          `SELECT * FROM events
+           WHERE (entity_type = 'plan' AND entity_id = ?)
+              OR (entity_type = 'task' AND entity_id IN (${placeholders}))
+           ORDER BY seq ASC
+           LIMIT ?`,
+        )
+        .all(planId, ...taskIds, clamped + 1) as unknown as RawEvent[];
+    }
+    const truncated = rows.length > clamped;
+    return { events: rows.slice(0, clamped).map(toEvent), truncated };
+  }
+
+  /** 交付中心聚合查询：近期有产出或处于验收/返工/完成/冲突态的任务（最多 100 条） */
+  listDeliverableTasks(opts: { readonly status?: DeliverableStatusFilter; readonly projectId?: string; readonly limit?: number } = {}): DeliverableTaskRecord[] {
+    const status: DeliverableStatusFilter = opts.status ?? 'all';
+    const limit = Math.min(MAX_DELIVERABLES_LIMIT, Math.max(1, Math.floor(Number.isFinite(opts.limit ?? MAX_DELIVERABLES_LIMIT) ? (opts.limit ?? MAX_DELIVERABLES_LIMIT) : MAX_DELIVERABLES_LIMIT)));
+    const where: string[] = [];
+    const args: Array<string | number> = [];
+    if (opts.projectId) {
+      where.push('p.project_id = ?');
+      args.push(opts.projectId);
+    }
+    switch (status) {
+      case 'reviewing':
+        where.push("t.state = 'REVIEWING'");
+        break;
+      case 'rework':
+        where.push(
+          "t.state NOT IN ('COMPLETED', 'CANCELLED', 'REVIEWING', 'MERGE_CONFLICT') AND (t.state = 'STALE' OR COALESCE(CAST(json_extract(t.ctx_json, '$.reworkCount') AS INTEGER), 0) > 0)",
+        );
+        break;
+      case 'completed':
+        where.push("t.state = 'COMPLETED'");
+        break;
+      case 'conflict':
+        where.push("t.state = 'MERGE_CONFLICT'");
+        break;
+      case 'all':
+        where.push(
+          "(t.state IN ('REVIEWING', 'COMPLETED', 'MERGE_CONFLICT', 'STALE') OR (t.state NOT IN ('COMPLETED', 'CANCELLED') AND COALESCE(CAST(json_extract(t.ctx_json, '$.reworkCount') AS INTEGER), 0) > 0) OR (t.diff_files_json IS NOT NULL AND t.diff_files_json != '[]') OR (t.diff_stat IS NOT NULL AND TRIM(t.diff_stat) != ''))",
+        );
+        break;
+    }
+    const sql = `SELECT t.id AS taskId, p.id AS planId
+      FROM tasks t
+      JOIN plans p ON p.id = t.plan_id
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY t.updated_at DESC, t.rowid DESC
+      LIMIT ?`;
+    const refs = this.db.prepare(sql).all(...args, limit) as Array<{ taskId: string; planId: string }>;
+    const plans = new Map<string, PlanRow>();
+    const out: DeliverableTaskRecord[] = [];
+    for (const ref of refs) {
+      const task = this.getTask(ref.taskId);
+      if (!task) continue;
+      let plan = plans.get(ref.planId);
+      if (!plan) {
+        const fetched = this.getPlan(ref.planId);
+        if (!fetched) continue;
+        plan = fetched;
+        plans.set(ref.planId, plan);
+      }
+      out.push({ task, plan });
+    }
+    return out;
   }
 
   /** 当前最大事件序号（控制台从这里开始订阅 SSE，避免重放全部历史） */
