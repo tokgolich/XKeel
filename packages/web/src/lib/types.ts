@@ -458,7 +458,8 @@ export interface CompanyPatchRequest {
 export interface CompanyPatchResponse {
   readonly company: {
     readonly name: string;
-    readonly mission: string | null;
+    readonly mission?: string | null;
+    readonly chief?: string | null;
     readonly autonomy: { readonly approvePlans: boolean };
     readonly concurrency?: {
       readonly global: number;

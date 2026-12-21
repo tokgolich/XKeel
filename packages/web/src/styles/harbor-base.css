@@ -797,8 +797,12 @@ html[data-host='desktop'] .xkharbor .hb-shell.is-folded {
 
 /* ── Harbor 模态框（含原生 <dialog> 与遮罩容器） ── */
 
-.xkharbor-modal.hb-modal,
-.xkharbor .hb-modal {
+dialog.xkharbor-modal:not([open]) {
+  display: none;
+}
+
+.xkharbor .hb-modal:not(dialog),
+.xkharbor-modal.hb-modal:not(dialog) {
   position: relative;
   width: min(520px, 94vw);
   max-height: min(86vh, 760px);
@@ -820,6 +824,16 @@ dialog.xkharbor-modal {
   border-radius: 16px;
   box-shadow: var(--hb-shadow-lg);
   padding: 0;
+}
+
+dialog.xkharbor-modal.hb-modal[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(520px, 94vw);
+  max-height: min(86vh, 760px);
+  margin: auto;
+  border-radius: 18px;
+  overflow: hidden;
 }
 
 dialog.xkharbor-modal::backdrop {
@@ -1740,6 +1754,23 @@ dialog.palette.xkharbor-modal li.active {
   .xkharbor .hb-prefselect,
   .xkharbor-modal .hb-prefselect {
     display: flex;
+  }
+}
+
+/* 独立挂载在 .xkharbor 外部的模态框（如原生 <dialog> 与 CommandPalette 并列）无法命中容器查询，用视口媒体查询兜底 */
+@media (max-width: 635px) {
+  .xkharbor-modal .hb-prefbox-split {
+    grid-template-columns: 1fr;
+  }
+  .xkharbor-modal .hb-prefbox-nav {
+    display: none;
+  }
+  .xkharbor-modal .hb-prefselect {
+    display: flex;
+  }
+  .xkharbor-modal .hb-grid-2,
+  .xkharbor-modal .hb-grid-3 {
+    grid-template-columns: 1fr;
   }
 }
 
