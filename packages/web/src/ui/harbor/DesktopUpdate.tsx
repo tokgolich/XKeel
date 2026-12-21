@@ -1,0 +1,386 @@
+/**
+ * T013 桌面端轻量更新检查与升级指引弹窗（Harbor 无损迁移版）：
+ * - 浏览器直连模式（window.__XKEEL_HOST__ 缺省或旧宿主无更新方法）返回 null，零报错；
+ * - 监听桌面壳派发的 `xkeel:update-state` 事件，实时刷新新版本胶囊；
+ * - 严格调用无参 `bridge.openUpdatePage()` 打开官方 Release 页面，不向壳传入网页可控 URL；
+ * - 支持侧栏底脚紧凑样式（variant="sidebar"）与设置「连接与诊断」详情样式（variant="settings"）。
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+import {
+  formatVersionTag,
+  hasHostUpdater,
+  host,
+  hostError,
+  isHostUpdateState,
+  type HostUpdaterBridge,
+  type HostUpdateState,
+} from '../../lib/host.ts';
+import { ErrorBox } from '../common.tsx';
+import { IconAlertTriangle, IconExternalLink, IconRefresh, IconRocket, IconSparkles } from '../Icons.tsx';
+import { captureFocus, restoreFocus, type CapturedFocus } from './shell-context.tsx';
+
+export interface DesktopUpdateNotice {
+  readonly tone: 'ok' | 'err' | 'muted';
+  readonly text: string;
+}
+
+export interface DesktopUpdateController {
+  readonly bridge: HostUpdaterBridge | null;
+  readonly state: HostUpdateState | null;
+  readonly checking: boolean;
+  readonly isAvailable: boolean;
+  readonly versionTag: string;
+  readonly latestTag: string | null;
+  readonly notice: DesktopUpdateNotice | null;
+  readonly checkNow: () => void;
+}
+
+/** 订阅桌面壳更新状态并提供手动检查方法（非桌面壳或旧宿主返回 bridge: null） */
+export function useDesktopUpdate(): DesktopUpdateController {
+  const desktopHost = host();
+  const bridge = hasHostUpdater(desktopHost) ? desktopHost : null;
+
+  const [state, setState] = useState<HostUpdateState | null>(() =>
+    bridge
+      ? {
+          status: 'idle',
+          currentVersion: bridge.version,
+          latestVersion: null,
+          releaseUrl: null,
+          publishedDate: null,
+          checkedAt: null,
+          error: null,
+        }
+      : null,
+  );
+  const [checkingLocal, setCheckingLocal] = useState(false);
+  const [notice, setNotice] = useState<DesktopUpdateNotice | null>(null);
+
+  useEffect(() => {
+    if (!bridge) return;
+    let alive = true;
+    const sync = () => {
+      void bridge
+        .getUpdateState()
+        .then((next) => {
+          if (!alive || !isHostUpdateState(next)) return;
+          setState(next);
+          if (next.status === 'available') {
+            setNotice(null);
+          }
+        })
+        .catch(() => undefined);
+    };
+    sync();
+    window.addEventListener('xkeel:update-state', sync);
+    return () => {
+      alive = false;
+      window.removeEventListener('xkeel:update-state', sync);
+    };
+  }, [bridge]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  const checkNow = useCallback(() => {
+    if (!bridge || checkingLocal) return;
+    setCheckingLocal(true);
+    setNotice(null);
+    void bridge
+      .checkForUpdates()
+      .then((next) => {
+        if (!isHostUpdateState(next)) return;
+        setState(next);
+        if (next.status === 'up_to_date') {
+          setNotice({ tone: 'ok', text: '已是最新' });
+        } else if (next.status === 'disabled') {
+          setNotice({ tone: 'muted', text: '已禁用更新检查' });
+        } else if (next.status === 'error') {
+          setNotice({ tone: 'err', text: next.error ?? '检查更新失败' });
+        } else if (next.status === 'available') {
+          setNotice(null);
+        }
+      })
+      .catch((e: unknown) => {
+        setNotice({ tone: 'err', text: hostError(e) });
+      })
+      .finally(() => setCheckingLocal(false));
+  }, [bridge, checkingLocal]);
+
+  const versionTag = formatVersionTag(state?.currentVersion || bridge?.version || '0.0.0');
+  const isAvailable = Boolean(bridge && state?.status === 'available' && state.latestVersion);
+  const latestTag = state?.latestVersion ? formatVersionTag(state.latestVersion) : null;
+  const checking = checkingLocal || state?.status === 'checking';
+
+  return { bridge, state, checking, isAvailable, versionTag, latestTag, notice, checkNow };
+}
+
+export function UpdateGuideModal(props: {
+  readonly open: boolean;
+  readonly state: HostUpdateState;
+  readonly bridge: HostUpdaterBridge;
+  readonly onClose: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const focusRef = useRef<CapturedFocus | null>(null);
+  const [opening, setOpening] = useState(false);
+  const [openError, setOpenError] = useState<string | null>(null);
+
+  const handleClose = useCallback(() => {
+    props.onClose();
+    const saved = focusRef.current;
+    focusRef.current = null;
+    if (saved) {
+      requestAnimationFrame(() => {
+        restoreFocus(saved);
+      });
+    }
+  }, [props]);
+
+  useEffect(() => {
+    const dlg = ref.current;
+    if (!dlg) return;
+    if (props.open && !dlg.open) {
+      focusRef.current = captureFocus();
+      setOpenError(null);
+      dlg.showModal();
+    } else if (!props.open && dlg.open) {
+      dlg.close();
+    }
+  }, [props.open]);
+
+  if (!props.open || !props.state.latestVersion) {
+    return <dialog ref={ref} className="xkharbor-modal hb-modal" />;
+  }
+
+  const currentTag = formatVersionTag(props.state.currentVersion);
+  const latestTag = formatVersionTag(props.state.latestVersion);
+
+  const openDownload = () => {
+    setOpening(true);
+    setOpenError(null);
+    // 安全边界：严格无参调用 openUpdatePage()，由桌面壳侧决定受信 Release URL
+    void props.bridge
+      .openUpdatePage()
+      .catch((e: unknown) => setOpenError(hostError(e)))
+      .finally(() => setOpening(false));
+  };
+
+  return (
+    <dialog
+      ref={ref}
+      className="xkharbor-modal hb-modal"
+      data-testid="desktop-update-modal"
+      aria-label="发现 XKeel 新版本"
+      onCancel={(e) => {
+        e.preventDefault();
+        handleClose();
+      }}
+      onClick={(e) => {
+        if (e.target === ref.current) handleClose();
+      }}
+    >
+      <div className="hb-stack" style={{ gap: 0 }} data-testid="update-guide-modal">
+        <div className="hb-modal-head">
+          <div className="hb-row" style={{ gap: 8 }}>
+            <IconRocket size={16} style={{ color: 'var(--hb-green)' }} />
+            <strong>发现 XKeel 新版本</strong>
+          </div>
+          <button type="button" className="hb-btn hb-btn-quiet" onClick={handleClose}>
+            关闭
+          </button>
+        </div>
+
+        <div className="hb-modal-body hb-stack">
+          <div className="hb-update-version-card">
+            <div className="hb-row" style={{ gap: 8 }}>
+              <span className="hb-badge tone-dim hb-tabular">当前 {currentTag}</span>
+              <span className="hb-dim" aria-hidden="true">
+                →
+              </span>
+              <span className="hb-badge tone-green hb-tabular">新版本 {latestTag}</span>
+            </div>
+            {props.state.publishedDate ? (
+              <span className="hb-fine hb-tabular">发布日期：{props.state.publishedDate}</span>
+            ) : null}
+          </div>
+
+          <div className="hb-update-steps-box">
+            <div className="hb-fine">覆盖升级步骤（不会静默中断正在工作的员工）：</div>
+            <ol className="hb-update-steps">
+              <li>
+                <strong>下载 DMG</strong>：前往 GitHub 官方 Release 页面下载对应版本安装包（<code>.dmg</code>）与校验文件（<code>SHA256SUMS</code>）。
+              </li>
+              <li>
+                <strong>退出 XKeel</strong>：在菜单栏托盘中点击「退出 XKeel」，确保本机 Daemon 安全停止。
+              </li>
+              <li>
+                <strong>拖入应用程序覆盖</strong>：打开 DMG 将 <code>XKeel.app</code> 拖入「应用程序」覆盖旧版本（数据库会在启动迁移前自动备份）。
+              </li>
+            </ol>
+          </div>
+
+          <div className="hb-update-adhoc">
+            <IconAlertTriangle size={15} />
+            <span>
+              当前安装包采用免费 ad-hoc 签名；覆盖升级后首次打开如遇 macOS 提示“无法验证开发者”，请前往「系统设置 → 隐私与安全性」点击「仍要打开」。
+            </span>
+          </div>
+
+          {openError ? <ErrorBox message={openError} /> : null}
+        </div>
+
+        <div className="hb-modal-foot">
+          <button type="button" className="hb-btn hb-btn-outline" onClick={handleClose}>
+            稍后
+          </button>
+          <button
+            type="button"
+            className="hb-btn hb-btn-primary"
+            data-testid="update-guide-download"
+            disabled={opening}
+            onClick={openDownload}
+          >
+            <IconExternalLink size={14} />
+            {opening ? '正在打开…' : '前往 GitHub 下载'}
+          </button>
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
+export interface DesktopUpdateProps {
+  /** sidebar：侧栏底脚紧凑样式；settings：设置「连接与诊断」页详情卡片样式 */
+  readonly variant?: 'sidebar' | 'settings';
+  /** 侧栏折叠态（仅在 variant="sidebar" 时压缩文字只保留图标与无障碍提示） */
+  readonly folded?: boolean;
+}
+
+export function DesktopUpdate(props: DesktopUpdateProps) {
+  const variant = props.variant ?? 'sidebar';
+  const { bridge, state, checking, isAvailable, versionTag, latestTag, notice, checkNow } = useDesktopUpdate();
+  const [modalOpen, setModalOpen] = useState(false);
+
+  if (!bridge || !state) return null;
+
+  const prefix = variant === 'settings' ? 'settings-desktop-update' : 'desktop-update';
+
+  if (variant === 'settings') {
+    return (
+      <div className="hb-update-settings" data-testid={prefix}>
+        <div className="hb-rule">
+          <div className="hb-fill">
+            <strong>桌面端版本 · {versionTag}</strong>
+            <small>
+              {isAvailable && latestTag
+                ? `发现新版本 ${latestTag}${state.publishedDate ? `（${state.publishedDate} 发布）` : ''}，可下载 DMG 覆盖升级`
+                : state.status === 'disabled'
+                  ? '已通过环境变量 XKEEL_UPDATE_CHECK 禁用自动更新检查'
+                  : state.error
+                    ? `上次检查失败：${state.error}`
+                    : state.checkedAt
+                      ? `上次检查：${state.checkedAt}`
+                      : '点击检查 GitHub 官方最新桌面安装包版本'}
+            </small>
+          </div>
+          <div className="hb-wrap" style={{ gap: 8 }}>
+            {isAvailable && latestTag ? (
+              <button
+                type="button"
+                className="hb-btn hb-btn-primary"
+                data-testid={`${prefix}-btn`}
+                onClick={() => setModalOpen(true)}
+              >
+                <IconSparkles size={14} />
+                新版本 {latestTag} · 查看升级指引
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="hb-btn hb-btn-outline"
+              data-testid={isAvailable ? `${prefix}-recheck` : `${prefix}-btn`}
+              disabled={checking}
+              onClick={checkNow}
+            >
+              <IconRefresh size={14} className={checking ? 'hb-spin' : undefined} />
+              {checking ? '检查更新中…' : '检查更新'}
+            </button>
+          </div>
+        </div>
+        {notice ? (
+          <div className={`hb-update-feedback tone-${notice.tone}`} data-testid={`${prefix}-feedback`} role="status">
+            {notice.text}
+          </div>
+        ) : null}
+        <UpdateGuideModal
+          open={modalOpen && isAvailable}
+          state={state}
+          bridge={bridge}
+          onClose={() => setModalOpen(false)}
+        />
+      </div>
+    );
+  }
+
+  // variant === 'sidebar'（侧栏底脚紧凑样式）
+  return (
+    <div className="hb-update-sidebar" data-testid={prefix}>
+      {isAvailable && latestTag ? (
+        <button
+          type="button"
+          className="hb-btn hb-update-pill"
+          data-testid={`${prefix}-btn`}
+          aria-label={`新版本 ${latestTag} · 更新`}
+          title={`发现新版本 ${latestTag}，点击查看升级指引`}
+          onClick={() => setModalOpen(true)}
+        >
+          <IconSparkles size={14} />
+          {props.folded ? null : <span className="hb-update-label hb-clip">新版本 {latestTag} · 更新</span>}
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="hb-btn hb-update-version hb-tabular"
+          data-testid={`${prefix}-btn`}
+          disabled={checking}
+          aria-label={checking ? '检查更新中' : `桌面端版本 ${versionTag}，点击检查更新`}
+          title={
+            state.status === 'disabled'
+              ? '已通过环境变量 XKEEL_UPDATE_CHECK 禁用更新检查'
+              : state.error
+                ? `${state.error}（点击重试）`
+                : '点击检查桌面端新版本'
+          }
+          onClick={checkNow}
+        >
+          <IconRefresh size={14} className={checking ? 'hb-spin' : undefined} />
+          {props.folded ? null : <span className="hb-update-label hb-clip">{checking ? '检查更新中…' : versionTag}</span>}
+        </button>
+      )}
+      {notice && !props.folded ? (
+        <span
+          className={`hb-update-feedback tone-${notice.tone} hb-clip`}
+          data-testid={`${prefix}-feedback`}
+          role="status"
+          title={notice.text}
+        >
+          {notice.text}
+        </span>
+      ) : null}
+      <UpdateGuideModal
+        open={modalOpen && isAvailable}
+        state={state}
+        bridge={bridge}
+        onClose={() => setModalOpen(false)}
+      />
+    </div>
+  );
+}
+
+/** 别名导出，兼容 design.md 中 DesktopUpdateControl 命名 */
+export const DesktopUpdateControl = DesktopUpdate;

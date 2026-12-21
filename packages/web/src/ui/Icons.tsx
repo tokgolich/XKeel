@@ -1,5 +1,5 @@
 /**
- * 轻量内联线性 SVG 图标集（1.5px 描边，零外部依赖，全部 aria-hidden="true" 不影响无障碍名称与 E2E 选择器）。
+ * 轻量内联线性 SVG 图标集（1.75px 描边，零外部依赖，全部 aria-hidden="true" 不影响无障碍名称与 E2E 选择器）。
  */
 import type { SVGProps } from 'react';
 
@@ -25,7 +25,7 @@ function Svg({ size = 15, children, ...rest }: IconProps) {
   );
 }
 
-/** XKeel 品牌几何徽标（Clay 奶油底座 + 极简几何 S 编排流线 + 中心翡翠总控核） */
+/** XKeel 品牌几何徽标（旧壳兼容保留） */
 export function IconBrand(props: IconProps) {
   const size = props.size ?? 18;
   return (
@@ -46,11 +46,33 @@ export function IconBrand(props: IconProps) {
   );
 }
 
+/** Harbor 定稿帆船徽标（纯矢量双帆 + 船体，配合松石绿底托或独立呈现） */
+export function IconHarborLogo(props: IconProps) {
+  const size = props.size ?? 20;
+  return (
+    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden="true" className={`ico ${props.className ?? ''}`.trim()}>
+      <path d="M3 21L19 3L15 21Z" fill="#FFFFFF" />
+      <path d="M21 7L18 21L29 21ZM3 23H28L22 27H9Z" fill="#ADF4D2" />
+    </svg>
+  );
+}
+
 export function IconSearch(props: IconProps) {
   return (
     <Svg {...props}>
       <circle cx="11" cy="11" r="7" />
       <path d="m20 20-3.5-3.5" />
+    </Svg>
+  );
+}
+
+export function IconDashboard(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="3" width="7" height="7" rx="1.4" />
+      <rect x="14" y="3" width="7" height="7" rx="1.4" />
+      <rect x="3" y="14" width="7" height="7" rx="1.4" />
+      <rect x="14" y="14" width="7" height="7" rx="1.4" />
     </Svg>
   );
 }
@@ -70,6 +92,89 @@ export function IconLayers(props: IconProps) {
       <polygon points="12 2 2 7 12 12 22 7 12 2" />
       <polyline points="2 12 12 17 22 12" />
       <polyline points="2 17 12 22 22 17" />
+    </Svg>
+  );
+}
+
+export function IconWorkflow(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="3" width="6" height="6" rx="1.5" />
+      <rect x="15" y="15" width="6" height="6" rx="1.5" />
+      <path d="M6 9v7a2 2 0 0 0 2 2h7" />
+      <path d="M9 6h7a2 2 0 0 1 2 2v7" />
+    </Svg>
+  );
+}
+
+export function IconCalendarClock(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M8 2v4M16 2v4M21 10V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h6" />
+      <path d="M3 10h18" />
+      <circle cx="17" cy="17" r="4" />
+      <path d="M17 15v2l1.2 1" />
+    </Svg>
+  );
+}
+
+export function IconPackageCheck(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M12 2 3 7l9 5 9-5-9-5Z" />
+      <path d="M3 7v10l9 5v-10" />
+      <path d="M21 7v4" />
+      <path d="m15 17 2 2 4-4" />
+    </Svg>
+  );
+}
+
+export function IconUsers(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+    </Svg>
+  );
+}
+
+export function IconBookOpen(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M2 4c3 0 7 1 10 3 3-2 7-3 10-3v15c-3 0-7 1-10 3-3-2-7-3-10-3V4Z" />
+      <path d="M12 7v15" />
+    </Svg>
+  );
+}
+
+export function IconBlocks(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="3" width="7" height="7" rx="1.2" />
+      <rect x="3" y="14" width="7" height="7" rx="1.2" />
+      <rect x="14" y="14" width="7" height="7" rx="1.2" />
+      <path d="m17.5 2.5 4 4-4 4-4-4 4-4Z" />
+    </Svg>
+  );
+}
+
+export function IconHistory(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l3 2" />
+    </Svg>
+  );
+}
+
+export function IconSettings(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
     </Svg>
   );
 }
@@ -109,6 +214,14 @@ export function IconPlus(props: IconProps) {
   );
 }
 
+export function IconMinus(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M5 12h14" />
+    </Svg>
+  );
+}
+
 export function IconAlertTriangle(props: IconProps) {
   return (
     <Svg {...props}>
@@ -135,11 +248,330 @@ export function IconChevronRight(props: IconProps) {
   );
 }
 
+export function IconChevronUp(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="m18 15-6-6-6 6" />
+    </Svg>
+  );
+}
+
+export function IconChevronDown(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="m6 9 6 6 6-6" />
+    </Svg>
+  );
+}
+
+export function IconArrowLeft(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M19 12H5" />
+      <path d="m12 19-7-7 7-7" />
+    </Svg>
+  );
+}
+
+export function IconArrowRight(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M5 12h14" />
+      <path d="m12 5 7 7-7 7" />
+    </Svg>
+  );
+}
+
+export function IconArrowUpRight(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M7 17 17 7" />
+      <path d="M7 7h10v10" />
+    </Svg>
+  );
+}
+
+export function IconArrowUp(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M12 19V5" />
+      <path d="m5 12 7-7 7 7" />
+    </Svg>
+  );
+}
+
+export function IconArrowDown(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M12 5v14" />
+      <path d="m19 12-7 7-7-7" />
+    </Svg>
+  );
+}
+
+export function IconPanelLeft(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="3" width="18" height="18" rx="2.5" />
+      <path d="M9 3v18" />
+    </Svg>
+  );
+}
+
+export function IconPanelLeftOpen(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="3" width="18" height="18" rx="2.5" />
+      <path d="M9 3v18" />
+      <path d="m14 9 3 3-3 3" />
+    </Svg>
+  );
+}
+
 export function IconPanelRight(props: IconProps) {
   return (
     <Svg {...props}>
       <rect x="3" y="3" width="18" height="18" rx="2.5" />
       <path d="M15 3v18" />
+    </Svg>
+  );
+}
+
+export function IconMenu(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4 6h16M4 12h16M4 18h16" />
+    </Svg>
+  );
+}
+
+export function IconBell(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+      <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+    </Svg>
+  );
+}
+
+export function IconBuilding(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z" />
+      <path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2" />
+      <path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2" />
+      <path d="M10 6h4M10 10h4M10 14h4M10 18h4" />
+    </Svg>
+  );
+}
+
+export function IconSliders(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M3 7h18M3 17h18" />
+      <path d="M9 4v6M15 14v6" />
+    </Svg>
+  );
+}
+
+export function IconPlay(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <polygon points="6 4 20 12 6 20 6 4" />
+    </Svg>
+  );
+}
+
+export function IconPause(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="6" y="4" width="4" height="16" rx="1" />
+      <rect x="14" y="4" width="4" height="16" rx="1" />
+    </Svg>
+  );
+}
+
+export function IconMaximize(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+    </Svg>
+  );
+}
+
+export function IconMinimize(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7" />
+    </Svg>
+  );
+}
+
+export function IconGitPullRequest(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="18" cy="18" r="3" />
+      <circle cx="6" cy="6" r="3" />
+      <path d="M13 6h3a2 2 0 0 1 2 2v7" />
+      <line x1="6" y1="9" x2="6" y2="21" />
+    </Svg>
+  );
+}
+
+export function IconGitMerge(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="18" cy="18" r="3" />
+      <circle cx="6" cy="6" r="3" />
+      <path d="M6 21V9a9 9 0 0 0 9 9" />
+    </Svg>
+  );
+}
+
+export function IconColumns(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M9 4v16M15 4v16" />
+    </Svg>
+  );
+}
+
+export function IconActivity(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M3 12h4l3-8 4 16 3-8h4" />
+    </Svg>
+  );
+}
+
+export function IconGauge(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="m12 14 4-4" />
+      <path d="M3.34 19a10 10 0 1 1 17.32 0" />
+    </Svg>
+  );
+}
+
+export function IconDatabase(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <ellipse cx="12" cy="5" rx="8" ry="3" />
+      <path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5" />
+      <path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3" />
+    </Svg>
+  );
+}
+
+export function IconKeyboard(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="2" y="5" width="20" height="14" rx="2" />
+      <path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h8" />
+    </Svg>
+  );
+}
+
+export function IconFileCode(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+      <path d="M14 2v6h6" />
+      <path d="m10 13-2 2 2 2M14 13l2 2-2 2" />
+    </Svg>
+  );
+}
+
+export function IconFileText(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+      <path d="M14 2v6h6" />
+      <path d="M8 13h8M8 17h6" />
+    </Svg>
+  );
+}
+
+export function IconCircleDot(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
+
+export function IconCircleCheck(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="m9 12 2 2 4-4" />
+    </Svg>
+  );
+}
+
+export function IconCircleAlert(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 8v4" />
+      <path d="M12 16h.01" />
+    </Svg>
+  );
+}
+
+export function IconPaperclip(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+    </Svg>
+  );
+}
+
+export function IconBookmark(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16Z" />
+    </Svg>
+  );
+}
+
+export function IconCopy(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="9" y="9" width="13" height="13" rx="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </Svg>
+  );
+}
+
+export function IconExternalLink(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M15 3h6v6" />
+      <path d="M10 14 21 3" />
+      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+    </Svg>
+  );
+}
+
+export function IconListChecks(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="m3 17 2 2 4-4" />
+      <path d="m3 7 2 2 4-4" />
+      <path d="M13 6h8M13 12h8M13 18h8" />
+    </Svg>
+  );
+}
+
+export function IconHelpCircle(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+      <path d="M12 17h.01" />
     </Svg>
   );
 }
@@ -311,14 +743,6 @@ export function IconX(props: IconProps) {
     <Svg {...props}>
       <path d="M18 6 6 18" />
       <path d="m6 6 12 12" />
-    </Svg>
-  );
-}
-
-export function IconChevronDown(props: IconProps) {
-  return (
-    <Svg {...props}>
-      <path d="m6 9 6 6 6-6" />
     </Svg>
   );
 }

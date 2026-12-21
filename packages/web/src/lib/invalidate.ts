@@ -1,7 +1,8 @@
 /**
- * SSE 事件 → 需要失效的缓存 key（Web 控制台设计 §3）。SSE 只带元数据，界面数据一律重新拉取。
- * key 约定：overview、inbox、proposals、plan:<id>、task:<id>、setup、usage（用量页，前缀匹配）、
- * threads:<员工>（会话列表）、thread:<线程>（会话消息）、workspace:<员工>:<项目>（右栏检查器，前缀匹配）。
+ * SSE 事件 → 需要失效的缓存 key（Web 控制台设计 §3 + Harbor 设计 §5）。SSE 只带元数据，界面数据一律重新拉取。
+ * - 既有 key：overview、inbox、proposals、plan:<id>、task:<id>、setup、usage、threads:<员工>、thread:<线程>、workspace:<员工>:<项目>、project-trust:<项目>、profile:<员工>、automations；
+ * - Harbor 新增 key（经 harborInvalidationsFor 暴露，保证旧 invalidationsFor 与既有测试 100% 兼容）：
+ *   events-recent、timeline:<planId> / timeline、merge-preview:<planId> / merge-preview、knowledge、deliverables、diagnostics、audit-status。
  */
 import type { SseEvent } from './sse.ts';
 
@@ -91,5 +92,77 @@ export function invalidationsFor(e: SseEvent): string[] {
       out.add('workspace');
     }
   }
+  return [...out];
+}
+
+/**
+ * Harbor 完整 SSE 失效映射（在 invalidationsFor 基础上叠加 Harbor 新缓存键）：
+ * events-recent、timeline:*、merge-preview:*、knowledge、deliverables、diagnostics、audit-status。
+ */
+export function harborInvalidationsFor(e: SseEvent): string[] {
+  const out = new Set<string>(invalidationsFor(e));
+  const t = e.type;
+  const payload = (e.payload ?? {}) as { planId?: unknown };
+  const planId = typeof payload.planId === 'string' ? payload.planId : null;
+
+  // 活动记录流：任何落库事件均令 events-recent 失效
+  if (t) out.add('events-recent');
+
+  // 知识库全文页
+  if (t === 'knowledge.created' || t.startsWith('knowledge.')) {
+    out.add('knowledge');
+  }
+
+  // 诊断与审计状态
+  if (t.startsWith('config.') || t.startsWith('adapter.') || t === 'company.created' || t === 'daemon.started' || t.startsWith('trust.') || t.startsWith('audit.') || t.startsWith('sleep_guard.')) {
+    out.add('diagnostics');
+  }
+  if (t.startsWith('config.') || t === 'company.created' || t.startsWith('audit.')) {
+    out.add('audit-status');
+  }
+
+  // 计划时间线、合并预览与交付中心
+  if (e.entityType === 'plan') {
+    out.add(`timeline:${e.entityId}`);
+    if (
+      t === 'plan.transition' ||
+      t === 'plan.created' ||
+      t === 'notify' ||
+      t === 'plan.final_merge' ||
+      t === 'plan.security_frozen' ||
+      t === 'plan.security_unfrozen'
+    ) {
+      out.add(`merge-preview:${e.entityId}`);
+      out.add('deliverables');
+    }
+  } else if (t === 'plan.security_frozen' || t === 'plan.security_unfrozen') {
+    out.add('timeline');
+    out.add('merge-preview');
+    out.add('deliverables');
+  }
+
+  if (e.entityType === 'task') {
+    if (planId) {
+      out.add(`timeline:${planId}`);
+      out.add(`merge-preview:${planId}`);
+    } else {
+      out.add('timeline');
+      out.add('merge-preview');
+    }
+    if (
+      t === 'task.transition' ||
+      t === 'task.created' ||
+      t === 'notify' ||
+      t === 'task.question_escalated' ||
+      t.startsWith('task.review') ||
+      t.startsWith('approval.')
+    ) {
+      out.add('deliverables');
+      // 无 planId 的任务跃迁也令已打开的时间线/合并预览刷新
+      out.add('timeline');
+      out.add('merge-preview');
+    }
+  }
+
   return [...out];
 }
