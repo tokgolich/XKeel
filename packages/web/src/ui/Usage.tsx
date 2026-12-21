@@ -5,6 +5,8 @@ import type { Overview, UsageGroupBy, UsageRange, UsageReport, UsageTotals } fro
 import { Loadable } from './common.tsx';
 import { go, useCache, useQuery } from './hooks.tsx';
 import { IconChart, IconClock, IconCpu, IconZap } from './Icons.tsx';
+import { useOptionalHarborShell } from './harbor/shell-context.tsx';
+import '../styles/harbor-chat-settings.css';
 
 /** 1.2 万 / 356 */
 export function fmtTokens(n: number): string {
@@ -44,6 +46,7 @@ const KIND: Record<string, string> = { chief: '总控对话', manager: '主管�
 export function UsageView(props: { overview: Overview }) {
   const [range, setRange] = useState<UsageRange>('today');
   const [groupBy, setGroupBy] = useState<UsageGroupBy>('adapter');
+  const harborShell = useOptionalHarborShell();
   const key = `usage:${range}:${groupBy}`;
   const cache = useCache();
   const data = useQuery<UsageReport>(key, () => apiGet<UsageReport>(`/api/usage?range=${range}&groupBy=${groupBy}`));
@@ -78,6 +81,17 @@ export function UsageView(props: { overview: Overview }) {
       <Loadable entry={data} label="用量" retry={() => cache.invalidate(key)} empty={(d) => d.totals.turns === 0} emptyText="这个时间范围内还没有 Agent 轮次">
         {(d) => {
           const maxTok = Math.max(1, ...d.groups.map((g) => g.inputTokens + g.outputTokens));
+          const cacheRead = d.totals.cacheReadTokens ?? null;
+          const cacheWrite = d.totals.cacheWriteTokens ?? null;
+          const thought = d.totals.thoughtTokens ?? null;
+          const hasCacheDetail = cacheRead !== null || cacheWrite !== null || thought !== null;
+          const crVal = cacheRead ?? 0;
+          const cwVal = cacheWrite ?? 0;
+          const thVal = thought ?? 0;
+          const regularIn = Math.max(0, d.totals.inputTokens - crVal - cwVal);
+          const regularOut = d.totals.outputTokens;
+          const breakdownTotal = Math.max(1, regularIn + regularOut + crVal + cwVal + thVal);
+          const pct = (n: number) => `${Math.round((n / breakdownTotal) * 1000) / 10}%`;
           return (
             <>
               <div className="kpi-grid">
@@ -105,6 +119,38 @@ export function UsageView(props: { overview: Overview }) {
                   <span className="kpi-value">{fmtDuration(d.totals.durationMs)}</span>
                   <span className="kpi-note">按本机时区汇总</span>
                 </div>
+              </div>
+              <div className="card hb-usage-cache-card" data-testid="usage-cache-breakdown">
+                <div className="hb-usage-cache-head">
+                  <strong>缓存与思考 Token 细分（M1.5 实测）</strong>
+                  {harborShell ? (
+                    <button type="button" className="hb-btn hb-btn-quiet" onClick={() => harborShell.openSettings(4)}>
+                      审计设置
+                    </button>
+                  ) : null}
+                </div>
+                {hasCacheDetail ? (
+                  <>
+                    <div className="hb-token-bar" role="img" aria-label="Token 构成比例条">
+                      {regularIn > 0 ? <span className="seg-in" style={{ width: pct(regularIn) }} title={`常规输入：${fmtTokens(regularIn)}`} /> : null}
+                      {crVal > 0 ? <span className="seg-cache-read" style={{ width: pct(crVal) }} title={`缓存读取：${fmtTokens(crVal)}`} /> : null}
+                      {cwVal > 0 ? <span className="seg-cache-write" style={{ width: pct(cwVal) }} title={`缓存写入：${fmtTokens(cwVal)}`} /> : null}
+                      {thVal > 0 ? <span className="seg-thought" style={{ width: pct(thVal) }} title={`思考 Token：${fmtTokens(thVal)}`} /> : null}
+                      {regularOut > 0 ? <span className="seg-out" style={{ width: pct(regularOut) }} title={`输出 Token：${fmtTokens(regularOut)}`} /> : null}
+                    </div>
+                    <div className="hb-token-legend small tabular">
+                      <span><i className="sw seg-in" />常规输入 {fmtTokens(regularIn)}</span>
+                      <span><i className="sw seg-cache-read" />缓存读取 {cacheRead === null ? '未上报' : fmtTokens(cacheRead)}</span>
+                      <span><i className="sw seg-cache-write" />缓存写入 {cacheWrite === null ? '未上报' : fmtTokens(cacheWrite)}</span>
+                      <span><i className="sw seg-thought" />思考 {thought === null ? '未上报' : fmtTokens(thought)}</span>
+                      <span><i className="sw seg-out" />输出 {fmtTokens(regularOut)}</span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="small muted" data-testid="usage-cache-empty">
+                    未开启 M1.5 审计或适配器未上报缓存细分（不会伪造 0 或估算比例）。
+                  </div>
+                )}
               </div>
               <div className="small muted" style={{ marginBottom: 10 }} data-testid="usage-totals">
                 合计 {d.totals.turns} 个轮次 · 输入 {fmtTokens(d.totals.inputTokens)} / 输出 {fmtTokens(d.totals.outputTokens)} Token · {fmtCost(d.totals)} · 耗时 {fmtDuration(d.totals.durationMs)}

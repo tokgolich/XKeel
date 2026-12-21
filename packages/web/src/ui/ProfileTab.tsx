@@ -10,6 +10,7 @@ import { CanWrite, ErrorBox, fmtTime, Loadable } from './common.tsx';
 import type { PersonaCatalog } from './HireEmployeeModal.tsx';
 import { useAction, useCache, useQuery } from './hooks.tsx';
 import { RichText } from './RichText.tsx';
+import '../styles/harbor-chat-settings.css';
 
 type Kind = 'persona' | 'memory';
 interface ProfileView {

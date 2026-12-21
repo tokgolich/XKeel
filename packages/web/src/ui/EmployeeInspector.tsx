@@ -2,7 +2,7 @@
  * 右栏检查器（多 Bot 聊天工作台设计 §2、§4.1）：围绕当前员工的 4 Tab（概览 / 能力 / 会话 / 文件），
  * 数据全部来自 /api/employees/:id/workspace 与线程接口；URL 带 ?task= 时切到任务详情（可返回 4 Tab）。
  */
-import { useContext, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 
 import { adapterLabel, CLI_ADAPTER_OPTIONS, IDE_MCP_OPTIONS, isMcpAdapter } from '../lib/adapters.ts';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../lib/api.ts';
@@ -15,9 +15,10 @@ import { avatarTone } from './Icons.tsx';
 import { TaskDetail } from './TaskDetail.tsx';
 import { fmtCost, fmtTokens } from './Usage.tsx';
 import { ProfileTab } from './ProfileTab.tsx';
+import '../styles/harbor-chat-settings.css';
 
-type Tab = 'overview' | 'capability' | 'threads' | 'files' | 'profile';
-const TABS: ReadonlyArray<[Tab, string]> = [
+export type InspectorTab = 'overview' | 'capability' | 'threads' | 'files' | 'profile';
+const TABS: ReadonlyArray<[InspectorTab, string]> = [
   ['overview', '概览'],
   ['capability', '能力'],
   ['threads', '会话'],
@@ -43,8 +44,25 @@ export function Inspector(props: { route: Route; employeeId: string | null; thre
   );
 }
 
-function EmployeeTabs(props: { employeeId: string; threadId: string | null }) {
-  const [tab, setTab] = useState<Tab>('overview');
+export function EmployeeTabs(props: {
+  employeeId: string;
+  threadId: string | null;
+  initialTab?: InspectorTab;
+  activeTab?: InspectorTab;
+  onTabChange?: (tab: InspectorTab) => void;
+  hideTabs?: boolean;
+  onOpenFullProfile?: () => void;
+  onArchived?: () => void;
+}) {
+  const [internalTab, setInternalTab] = useState<InspectorTab>(props.initialTab ?? 'overview');
+  useEffect(() => {
+    if (props.initialTab) setInternalTab(props.initialTab);
+  }, [props.initialTab, props.employeeId]);
+  const tab = props.activeTab ?? internalTab;
+  const setTab = (next: InspectorTab) => {
+    setInternalTab(next);
+    props.onTabChange?.(next);
+  };
   const threads = useThreads(props.employeeId);
   const list = threads.status === 'ok' ? threads.data.threads : [];
   const current = list.find((t) => t.id === props.threadId) ?? list.find((t) => t.isPrimary) ?? null;
@@ -54,13 +72,23 @@ function EmployeeTabs(props: { employeeId: string; threadId: string | null }) {
   const cache = useCache();
   return (
     <>
-      <div className="inspector-tabs" role="tablist" aria-label="员工检查器">
-        {TABS.map(([k, label]) => (
-          <button key={k} type="button" role="tab" aria-selected={tab === k} className={`tab ${tab === k ? 'active' : ''}`} data-testid={`inspector-tab-${k}`} onClick={() => setTab(k)}>
-            {label}
+      {!props.hideTabs ? (
+        <div className="inspector-tabs" role="tablist" aria-label="员工检查器">
+          {TABS.map(([k, label]) => (
+            <button key={k} type="button" role="tab" aria-selected={tab === k} className={`tab ${tab === k ? 'active' : ''}`} data-testid={`inspector-tab-${k}`} onClick={() => setTab(k)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {props.onOpenFullProfile ? (
+        <div className="hb-inspector-profile-bar">
+          <span className="hb-fine">右侧快捷检查器</span>
+          <button type="button" className="hb-btn hb-btn-link" data-testid="inspector-open-profile" onClick={props.onOpenFullProfile}>
+            查看完整档案 →
           </button>
-        ))}
-      </div>
+        </div>
+      ) : null}
       <div className="inspector-body" data-testid={`inspector-panel-${tab}`}>
         {tab === 'profile' ? (
           <ProfileTab employeeId={props.employeeId} name={ws.status === 'ok' ? ws.data.employee.name : props.employeeId} />
@@ -70,7 +98,15 @@ function EmployeeTabs(props: { employeeId: string; threadId: string | null }) {
           </Loadable>
         ) : (
           <Loadable entry={ws} label="员工信息" retry={() => cache.invalidate(key)}>
-            {(w) => (tab === 'overview' ? <OverviewTab w={w} /> : tab === 'capability' ? <CapabilityTab w={w} /> : <FilesTab w={w} projectId={projectId} />)}
+            {(w) =>
+              tab === 'overview' ? (
+                <OverviewTab w={w} {...(props.onArchived ? { onArchived: props.onArchived } : {})} />
+              ) : tab === 'capability' ? (
+                <CapabilityTab w={w} />
+              ) : (
+                <FilesTab w={w} projectId={projectId} />
+              )
+            }
           </Loadable>
         )}
       </div>
@@ -96,7 +132,7 @@ function UsageLine(props: { label: string; u: UsageTotals }) {
   );
 }
 
-function OverviewTab(props: { w: EmployeeWorkspace }) {
+export function OverviewTab(props: { w: EmployeeWorkspace; onArchived?: () => void }) {
   const { employee: e, attention: a, tasks } = props.w;
   const canWrite = useContext(CanWrite);
   const cache = useCache();
@@ -230,7 +266,8 @@ function OverviewTab(props: { w: EmployeeWorkspace }) {
                     void run(() => apiPatch(`/api/employees/${encodeURIComponent(e.id)}`, { archived: true }), ['overview']).then((res) => {
                       if (res) {
                         cache.invalidate('overview');
-                        go({ view: 'chat' });
+                        if (props.onArchived) props.onArchived();
+                        else go({ view: 'chat' });
                       }
                     })
                   }
@@ -294,7 +331,7 @@ function OverviewTab(props: { w: EmployeeWorkspace }) {
   );
 }
 
-function CapabilityTab(props: { w: EmployeeWorkspace }) {
+export function CapabilityTab(props: { w: EmployeeWorkspace }) {
   const { role, mcpTools, sandboxSummary, employee } = props.w;
   const mcp = isMcpAdapter(employee.adapter);
   const toolList = (list: readonly string[]) => (list.length ? list.map((t) => <code key={t}>{t}</code>) : <span className="muted small">不挂 XKeel 工具</span>);
@@ -334,7 +371,7 @@ function CapabilityTab(props: { w: EmployeeWorkspace }) {
   );
 }
 
-function ThreadsTab(props: { employeeId: string; threads: readonly ThreadView[]; current: string | null }) {
+export function ThreadsTab(props: { employeeId: string; threads: readonly ThreadView[]; current: string | null }) {
   const canWrite = useContext(CanWrite);
   const { run, pending, error } = useAction();
   const [editing, setEditing] = useState<string | null>(null);
@@ -413,7 +450,7 @@ function ThreadsTab(props: { employeeId: string; threads: readonly ThreadView[];
   );
 }
 
-function FilesTab(props: { w: EmployeeWorkspace; projectId: string | null }) {
+export function FilesTab(props: { w: EmployeeWorkspace; projectId: string | null }) {
   const { tasks, knowledge } = props.w;
   return (
     <>

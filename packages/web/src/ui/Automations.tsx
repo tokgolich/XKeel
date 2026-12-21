@@ -11,6 +11,7 @@ import type { Overview } from '../lib/types.ts';
 import { CanWrite, ErrorBox, fmtTime, Loadable } from './common.tsx';
 import { go, useAction, useCache, useQuery } from './hooks.tsx';
 import { IconClock, IconShieldCheck, IconZap } from './Icons.tsx';
+import '../styles/harbor-chat-settings.css';
 
 type Preset = 'hourly' | 'daily' | 'weekdays' | 'weekly';
 type Weekday = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';

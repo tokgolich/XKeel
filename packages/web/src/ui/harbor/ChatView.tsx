@@ -1,0 +1,57 @@
+/**
+ * Harbor 多员工对话页（T019 / AC-7）：
+ * - 无损复用 BotChatPane 全套能力（多专题会话 Tab、粘贴/拖拽最多 6 张图上传、步骤折叠条、模型与 effort、
+ *   IDE/MCP 挂载、只读咨询与派发项目校验、消息转任务/存知识/记记忆、IME 防误发送与发送键偏好）；
+ * - 右侧提供可开关的员工/上下文信息栏（复用 EmployeeTabs 与快捷跳转完整员工档案 #/profile/:id）。
+ */
+import '../../styles/harbor-chat-settings.css';
+
+import type { Overview } from '../../lib/types.ts';
+import { BotChatPane } from '../BotChatPane.tsx';
+import { EmployeeTabs } from '../EmployeeInspector.tsx';
+import { go, useStoredFlag } from '../hooks.tsx';
+
+export interface ChatViewProps {
+  readonly overview: Overview;
+  readonly employeeId: string;
+  readonly threadId?: string | null;
+}
+
+export function ChatView(props: ChatViewProps) {
+  const { overview: o } = props;
+  const effectiveEmployeeId = props.employeeId || o.chief?.id || o.employees[0]?.id || '';
+  const threadId = props.threadId ?? null;
+  const [inspectorOpen, setInspectorOpen] = useStoredFlag('xkeel_harbor_chat_inspector', true);
+  const employeeExists = o.employees.some((e) => e.id === effectiveEmployeeId);
+
+  return (
+    <div className={`hb-chat-view ${inspectorOpen && employeeExists ? 'with-aside' : ''}`.trim()} data-testid="harbor-chat-view">
+      <div className="hb-chat-main">
+        <BotChatPane
+          overview={o}
+          employeeId={effectiveEmployeeId}
+          threadId={threadId}
+          inspectorOpen={inspectorOpen && employeeExists}
+          onToggleInspector={() => setInspectorOpen(!inspectorOpen)}
+          sidebarCollapsed={false}
+          onExpandSidebar={() => undefined}
+          harborMode
+          onOpenProfile={() => {
+            if (effectiveEmployeeId) go({ view: 'profile', id: effectiveEmployeeId });
+          }}
+        />
+      </div>
+      {inspectorOpen && employeeExists ? (
+        <aside className="hb-chat-aside inspector" aria-label="员工上下文信息栏" data-testid="harbor-chat-aside">
+          <EmployeeTabs
+            key={effectiveEmployeeId}
+            employeeId={effectiveEmployeeId}
+            threadId={threadId}
+            onOpenFullProfile={() => go({ view: 'profile', id: effectiveEmployeeId })}
+            onArchived={() => go({ view: 'team' })}
+          />
+        </aside>
+      ) : null}
+    </div>
+  );
+}

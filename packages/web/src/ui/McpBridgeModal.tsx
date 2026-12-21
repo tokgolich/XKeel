@@ -8,6 +8,8 @@ import { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPost } from '../lib/api.ts';
 import { ErrorBox } from './common.tsx';
 import { IconPlug, IconShieldCheck } from './Icons.tsx';
+import { captureFocus, restoreFocus, useOptionalHarborShell, type CapturedFocus } from './harbor/shell-context.tsx';
+import '../styles/harbor-chat-settings.css';
 
 interface McpClientConfig {
   readonly endpoint: string;
@@ -20,16 +22,27 @@ const DESKTOP_CLIENTS = ['腾讯 WorkBuddy.app', '华为云码道 IDE', '字节 
 
 export function McpBridgeModal(props: { open: boolean; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const focusRef = useRef<CapturedFocus | null>(null);
+  const harborShell = useOptionalHarborShell();
   const [data, setData] = useState<McpClientConfig | null>(null);
   const [loading, setLoading] = useState(false);
   const [rotating, setRotating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'idle' | 'ok' | 'fail'>('idle');
+
+  const closeWithFocus = () => {
+    if (ref.current?.open) ref.current.close();
+    props.onClose();
+    const saved = focusRef.current;
+    focusRef.current = null;
+    if (saved) requestAnimationFrame(() => restoreFocus(saved));
+  };
 
   useEffect(() => {
     const dlg = ref.current;
     if (!dlg) return;
     if (props.open && !dlg.open) {
+      focusRef.current = captureFocus();
       dlg.showModal();
       setLoading(true);
       setError(null);
@@ -42,16 +55,28 @@ export function McpBridgeModal(props: { open: boolean; onClose: () => void }) {
     }
   }, [props.open]);
 
-  if (!props.open) return <dialog ref={ref} className="palette mcp-modal" />;
+  const dialogClass = harborShell ? 'palette mcp-modal xkharbor-modal hb-mcp-modal' : 'palette mcp-modal';
+  if (!props.open) return <dialog ref={ref} className={dialogClass} />;
 
   const snippet = data ? JSON.stringify(data.configSnippet, null, 2) : '';
 
   const copyConfig = () => {
     if (!snippet) return;
-    void navigator.clipboard?.writeText(snippet).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    });
+    if (!navigator.clipboard?.writeText) {
+      setCopied('fail');
+      setTimeout(() => setCopied('idle'), 2000);
+      return;
+    }
+    void navigator.clipboard.writeText(snippet).then(
+      () => {
+        setCopied('ok');
+        setTimeout(() => setCopied('idle'), 1800);
+      },
+      () => {
+        setCopied('fail');
+        setTimeout(() => setCopied('idle'), 2000);
+      },
+    );
   };
 
   const rotate = () => {
@@ -66,14 +91,14 @@ export function McpBridgeModal(props: { open: boolean; onClose: () => void }) {
   return (
     <dialog
       ref={ref}
-      className="palette mcp-modal"
+      className={dialogClass}
       data-testid="mcp-bridge-modal"
       onCancel={(e) => {
         e.preventDefault();
-        props.onClose();
+        closeWithFocus();
       }}
       onClick={(e) => {
-        if (e.target === ref.current) props.onClose();
+        if (e.target === ref.current) closeWithFocus();
       }}
     >
       <div className="mcp-modal-head">
@@ -81,7 +106,7 @@ export function McpBridgeModal(props: { open: boolean; onClose: () => void }) {
           <IconPlug size={17} />
           <strong>桌面客户端 MCP 接入（零命令行）</strong>
         </div>
-        <button type="button" className="ghost small" onClick={props.onClose}>关闭</button>
+        <button type="button" className="ghost small" onClick={closeWithFocus}>关闭</button>
       </div>
       <div className="mcp-modal-body">
         <div className="small muted">不习惯用命令行？把下方配置粘贴到任意支持 HTTP MCP 的桌面客户端，即可在聊天里直接协同 XKeel 一人公司：</div>
@@ -104,7 +129,7 @@ export function McpBridgeModal(props: { open: boolean; onClose: () => void }) {
                     {rotating ? '轮换中…' : '轮换凭据'}
                   </button>
                   <button type="button" className="primary small" onClick={copyConfig}>
-                    {copied ? '已复制 ✓' : '一键复制配置'}
+                    {copied === 'ok' ? '已复制 ✓' : copied === 'fail' ? '复制失败' : '一键复制配置'}
                   </button>
                 </div>
               </div>

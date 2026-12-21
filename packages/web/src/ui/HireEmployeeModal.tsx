@@ -13,6 +13,8 @@ import { CanWrite, ErrorBox } from './common.tsx';
 import { setDraft } from './draft.ts';
 import { go, useAction, useCache } from './hooks.tsx';
 import { IconCpu, IconPlug, IconPlus, IconShieldCheck, IconSparkles } from './Icons.tsx';
+import { captureFocus, restoreFocus, useOptionalHarborShell, type CapturedFocus } from './harbor/shell-context.tsx';
+import '../styles/harbor-chat-settings.css';
 
 export interface PersonaPresetItem {
   readonly id: string;
@@ -52,8 +54,10 @@ function uniqueId(base: string, taken: ReadonlySet<string>): string {
   return `${base}-${Date.now().toString(36).slice(-4)}`;
 }
 
-export function HireEmployeeModal(props: { open: boolean; overview: Overview; onClose: () => void }) {
+export function HireEmployeeModal(props: { open: boolean; overview: Overview; onClose: () => void; onHired?: (employeeId: string) => void }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const focusRef = useRef<CapturedFocus | null>(null);
+  const harborShell = useOptionalHarborShell();
   const canWrite = useContext(CanWrite);
   const cache = useCache();
   const { run, pending, error } = useAction();
@@ -100,10 +104,19 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
     setPersona('');
   };
 
+  const closeWithFocus = () => {
+    if (ref.current?.open) ref.current.close();
+    props.onClose();
+    const saved = focusRef.current;
+    focusRef.current = null;
+    if (saved) requestAnimationFrame(() => restoreFocus(saved));
+  };
+
   useEffect(() => {
     const dlg = ref.current;
     if (!dlg) return;
     if (props.open && !dlg.open) {
+      focusRef.current = captureFocus();
       dlg.showModal();
       setLoadErr(null);
       setMountMode('cli');
@@ -133,7 +146,8 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
       });
   }, [props.open, mountMode, mcpInfo]);
 
-  if (!props.open) return <dialog ref={ref} className="palette hire-modal" />;
+  const dialogClass = harborShell ? 'palette hire-modal xkharbor-modal hb-hire-modal' : 'palette hire-modal';
+  if (!props.open) return <dialog ref={ref} className={dialogClass} />;
 
   const presets = catalog?.presets ?? [];
   const filtered = cat === 'all' ? presets : presets.filter((p) => p.category === cat);
@@ -173,8 +187,11 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
     ).then((res) => {
       if (res) {
         cache.invalidate('overview');
+        if (ref.current?.open) ref.current.close();
+        focusRef.current = null;
         props.onClose();
-        go({ view: 'bot', id: res.employeeId });
+        if (props.onHired) props.onHired(res.employeeId);
+        else go({ view: 'bot', id: res.employeeId });
       }
     });
   };
@@ -182,14 +199,14 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
   return (
     <dialog
       ref={ref}
-      className="palette hire-modal"
+      className={dialogClass}
       data-testid="hire-employee-modal"
       onCancel={(e) => {
         e.preventDefault();
-        props.onClose();
+        closeWithFocus();
       }}
       onClick={(e) => {
-        if (e.target === ref.current) props.onClose();
+        if (e.target === ref.current) closeWithFocus();
       }}
     >
       <div className="mcp-modal-head">
@@ -198,7 +215,7 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
           <strong>招募 AI 员工 · 内置身份库与 Agent 挂载</strong>
           <span className="tag-mini accent">{presets.length} 套即用身份 · CLI + IDE/MCP</span>
         </div>
-        <button type="button" className="ghost small" onClick={props.onClose}>关闭</button>
+        <button type="button" className="ghost small" onClick={closeWithFocus}>关闭</button>
       </div>
 
       <div className="hire-modal-body">
@@ -433,7 +450,7 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
                 </button>
               ) : <span />}
               <div className="row" style={{ margin: 0 }}>
-                <button type="button" onClick={props.onClose}>取消</button>
+                <button type="button" onClick={closeWithFocus}>取消</button>
                 <button type="submit" className="primary" data-testid="hire-submit" disabled={!canWrite || pending || overLimit || !name.trim() || !employeeId.trim()}>
                   {pending ? '入职中…' : mountMode === 'ide-mcp' ? '招募并挂载 IDE / MCP' : '确认招募入职'}
                 </button>
