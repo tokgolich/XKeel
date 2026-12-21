@@ -195,7 +195,7 @@ function RiskConsentApproveModal(props: ConsentModalProps) {
       }}
     >
       {props.open ? (
-        <div className="hb-stack" style={{ gap: 0 }}>
+        <>
           <div className="hb-modal-head">
             <div className="hb-row" style={{ gap: 8 }}>
               <IconAlertTriangle size={16} style={{ color: 'var(--hb-hot)' }} />
@@ -264,7 +264,7 @@ function RiskConsentApproveModal(props: ConsentModalProps) {
               {props.pending ? '提交中…' : '确认验收通过'}
             </button>
           </div>
-        </div>
+        </>
       ) : null}
     </dialog>
   );
@@ -748,7 +748,9 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                         </>
                       ) : (
                         <div className="hb-evidence-alert-item tone-gold">
-                          未运行基线验证：{parsedVerify.note ?? (project?.verifyCmd ? '尚无本次任务的 verify 执行记录。' : '项目未配置 verify_cmd，验收前请人工核对改动。')}
+                          未运行基线验证：
+                          {parsedVerify.note ??
+                            '尚无本次任务的 verify 执行记录（若项目未配置 verify_cmd，验收前请人工核对改动）。'}
                         </div>
                       )}
                     </div>
@@ -778,8 +780,8 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                         </div>
                         {task.ownedPaths.length > 0 ? (
                           <div className="hb-owned-chips">
-                            {task.ownedPaths.map((p) => (
-                              <code key={p} className="hb-owned-chip">
+                            {task.ownedPaths.map((p, i) => (
+                              <code key={`${i}-${p}`} className="hb-owned-chip">
                                 {p}
                               </code>
                             ))}
@@ -791,8 +793,8 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
 
                       {boundarySuspicions.length > 0 ? (
                         <ul className="hb-evidence-alert-list">
-                          {boundarySuspicions.map((s) => (
-                            <li key={s} className="hb-evidence-alert-item">
+                          {boundarySuspicions.map((s, i) => (
+                            <li key={`${i}-${s}`} className="hb-evidence-alert-item">
                               {s}
                             </li>
                           ))}
@@ -856,8 +858,8 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                                 Daemon 核对疑点（{suspicions.length}）：
                               </div>
                               <ul className="hb-evidence-alert-list">
-                                {suspicions.map((s) => (
-                                  <li key={s} className="hb-evidence-alert-item">
+                                {suspicions.map((s, i) => (
+                                  <li key={`${i}-${s}`} className="hb-evidence-alert-item">
                                     {s}
                                   </li>
                                 ))}
@@ -941,8 +943,8 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                                 自述改动文件
                               </div>
                               <ul className="hb-untrusted-list">
-                                {selfReport.changed_files.map((f) => (
-                                  <li key={f}>
+                                {selfReport.changed_files.map((f, i) => (
+                                  <li key={`${i}-${f}`}>
                                     <code className="hb-file-code">{f}</code>
                                   </li>
                                 ))}
