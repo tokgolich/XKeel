@@ -1,6 +1,6 @@
 {
   "name": "@xkeel/daemon",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "XKeel Local Daemon：HTTP API + SSE 事件流 + node:sqlite 运行态（仅监听 127.0.0.1）",
@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@xkeel/core": "0.1.0",
+    "@xkeel/core": "0.1.1",
     "hono": "4.13.23",
     "js-yaml": "5.5.0",
     "zod": "4.6.7"
