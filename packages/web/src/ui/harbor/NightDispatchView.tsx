@@ -99,23 +99,94 @@ function renderChecksSummary(checks: Readonly<Record<string, unknown>>): Array<{
     });
   }
 
-  const verify = checks.verify as
-    | { configured?: boolean; skipped?: boolean; ok?: boolean; command?: string; detail?: string }
-    | undefined;
-  if (verify) {
-    const text = !verify.configured
-      ? '未配置 verify_cmd（跳过基线验证）'
-      : verify.skipped
-        ? `已按选项跳过探测（${verify.command ?? ''}）`
-        : verify.ok
-          ? `探测通过（${verify.command ?? ''}）`
-          : `探测失败：${verify.detail ?? verify.command ?? ''}`;
+  if (typeof checks.osSandboxAvailable === 'boolean') {
     rows.push({
-      key: 'verify',
-      label: '基线验证命令',
-      value: text,
-      tone: !verify.configured || verify.skipped ? 'dim' : verify.ok ? 'green' : 'gold',
+      key: 'osSandbox',
+      label: 'OS 进程沙箱',
+      value: checks.osSandboxAvailable ? '本机 OS 沙箱可用' : 'OS 沙箱不可用（或 XKEEL_AGENT_SANDBOX=off）',
+      tone: checks.osSandboxAvailable ? 'green' : 'gold',
     });
+  }
+
+  const trustGrant = checks.trustGrant as
+    | { enabled?: boolean; valid?: boolean; effectiveMode?: string; reason?: string; detail?: string; effectiveExpiresAt?: string }
+    | undefined;
+  if (trustGrant) {
+    if (trustGrant.enabled === false) {
+      rows.push({
+        key: 'trustGrant',
+        label: '无沙箱租期',
+        value: '未启用无沙箱授权（按项目沙箱模式运行）',
+        tone: 'dim',
+      });
+    } else if (trustGrant.valid) {
+      rows.push({
+        key: 'trustGrant',
+        label: '无沙箱租期',
+        value: `无沙箱授权有效${trustGrant.effectiveExpiresAt ? `（有效至 ${trustGrant.effectiveExpiresAt}）` : ''}`,
+        tone: 'gold',
+      });
+    } else {
+      rows.push({
+        key: 'trustGrant',
+        label: '无沙箱租期',
+        value: trustGrant.detail ?? `无沙箱授权失效或租期不足（${trustGrant.reason ?? 'invalid'}）`,
+        tone: trustGrant.reason === 'lease_insufficient_for_overnight' ? 'hot' : 'gold',
+      });
+    }
+  }
+
+  const verifyProbe = checks.verifyProbe as
+    | {
+        skipped?: boolean;
+        reason?: string;
+        sandboxMode?: string;
+        ref?: string;
+        command?: string;
+        ok?: boolean;
+        exitCode?: number | null;
+        timedOut?: boolean;
+        durationMs?: number;
+        output?: string;
+        error?: string;
+      }
+    | undefined;
+  if (verifyProbe) {
+    if (verifyProbe.skipped) {
+      const reasonText =
+        verifyProbe.reason === 'no_verify_cmd'
+          ? '未配置 verify_cmd，跳过基线探测'
+          : verifyProbe.reason === 'skip_requested'
+            ? '已按选项跳过基线 verify_cmd 探活'
+            : verifyProbe.reason === 'repo_or_branch_invalid'
+              ? '因仓库或目标分支异常未执行基线探测'
+              : `已跳过探测（${verifyProbe.reason ?? 'skipped'}）`;
+      rows.push({
+        key: 'verifyProbe',
+        label: '基线验证探活',
+        value: reasonText,
+        tone: verifyProbe.reason === 'repo_or_branch_invalid' ? 'hot' : 'dim',
+      });
+    } else {
+      const cmdPart = verifyProbe.command ? `命令：${verifyProbe.command}` : 'verify_cmd';
+      const refPart = verifyProbe.ref ? ` · 分支 ${verifyProbe.ref}` : '';
+      const durPart = typeof verifyProbe.durationMs === 'number' ? ` · ${(verifyProbe.durationMs / 1000).toFixed(1)}s` : '';
+      const statusPart = verifyProbe.ok
+        ? `探活通过（${verifyProbe.sandboxMode ?? 'guarded'} 沙箱）`
+        : verifyProbe.error
+          ? `探活异常：${verifyProbe.error}`
+          : `探活失败（exit=${verifyProbe.exitCode ?? 'null'}${verifyProbe.timedOut ? '，超时' : ''}）`;
+      const outSnippet =
+        !verifyProbe.ok && verifyProbe.output && verifyProbe.output.trim()
+          ? ` · 输出：${verifyProbe.output.trim().slice(0, 140)}`
+          : '';
+      rows.push({
+        key: 'verifyProbe',
+        label: '基线验证探活',
+        value: `${statusPart} · ${cmdPart}${refPart}${durPart}${outSnippet}`,
+        tone: verifyProbe.ok ? 'green' : 'hot',
+      });
+    }
   }
 
   if (typeof checks.frozenPlansCount === 'number' && checks.frozenPlansCount > 0) {
@@ -538,8 +609,8 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
                   ) : null}
                 </div>
 
-                {readiness.blockers.map((b) => (
-                  <div key={b.code} className="hb-readiness-item is-blocker" role="alert" data-testid={`readiness-blocker-${b.code}`}>
+                {readiness.blockers.map((b, idx) => (
+                  <div key={`${b.code}-${idx}`} className="hb-readiness-item is-blocker" role="alert" data-testid={`readiness-blocker-${b.code}`}>
                     <IconCircleAlert size={16} />
                     <div>
                       <strong>{b.message}</strong>
@@ -548,8 +619,8 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
                   </div>
                 ))}
 
-                {readiness.warnings.map((w) => (
-                  <div key={w.code} className="hb-readiness-item is-warning" data-testid={`readiness-warning-${w.code}`}>
+                {readiness.warnings.map((w, idx) => (
+                  <div key={`${w.code}-${idx}`} className="hb-readiness-item is-warning" data-testid={`readiness-warning-${w.code}`}>
                     <IconAlertTriangle size={16} />
                     <div>
                       <strong>{w.message}</strong>

@@ -36,6 +36,7 @@ import {
   IconWorkflow,
   IconZap,
 } from '../Icons.tsx';
+import { useCachedProjectTrusts } from '../ProjectTrust.tsx';
 import { fmtCost, fmtTokens } from '../Usage.tsx';
 import { OrchestraCanvas } from './OrchestraCanvas.tsx';
 import { useOptionalHarborShell } from './shell-context.tsx';
@@ -346,6 +347,7 @@ export function HomeView({ overview: o }: { overview: Overview }) {
   const offline = shell?.offline ?? false;
 
   const inboxQuery = useQuery<InboxApiData>('inbox', () => apiGet<InboxApiData>('/api/inbox'));
+  const trustSummary = useCachedProjectTrusts(o);
   const [linkedTaskId, setLinkedTaskId] = useState<string | null>(null);
   const [quickText, setQuickText] = useState('');
   const { run: runChat, pending: sendingChat, error: chatError, clearError } = useAction();
@@ -541,7 +543,11 @@ export function HomeView({ overview: o }: { overview: Overview }) {
         </button>
       </div>
 
-      {inboxQuery.status === 'error' && inboxQuery.data === undefined ? (
+      {inboxQuery.status === 'loading' ? (
+        <div className="hb-info" aria-busy="true" data-testid="home-inbox-loading">
+          正在加载待处理事项…
+        </div>
+      ) : inboxQuery.status === 'error' && inboxQuery.data === undefined ? (
         <ErrorBox message={`收件箱加载失败：${inboxQuery.error}`} />
       ) : top3.length === 0 ? (
         <div className="hb-info hb-spread" data-testid="home-inbox-empty">
@@ -652,31 +658,47 @@ export function HomeView({ overview: o }: { overview: Overview }) {
             </div>
           ) : (
             <div className="hb-project-cards" data-testid="home-projects">
-              {projectCards.map(({ project: p, totalPlans, mergedPlans, activeTasks, running, pct }) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className="hb-btn hb-project-card"
-                  onClick={() => go({ view: 'project', id: p.id })}
-                >
-                  <div className="hb-row" style={{ gap: 8 }}>
-                    <span className="hb-tile" aria-hidden="true">
-                      <IconFolder size={15} />
-                    </span>
-                    <strong className="hb-clip hb-fill">{p.name}</strong>
-                    {p.executionMode === 'unsandboxed' ? <span className="hb-badge tone-hot">无沙箱</span> : null}
-                  </div>
-                  <div className="hb-meter">
-                    <div style={{ width: `${pct}%` }} />
-                  </div>
-                  <div className="hb-spread">
-                    <small className="hb-fine">
-                      已合并 {mergedPlans} / {totalPlans} 计划
-                    </small>
-                    <small className="hb-fine">{running > 0 ? `${running} 项执行中` : `${activeTasks} 项活动`}</small>
-                  </div>
-                </button>
-              ))}
+              {projectCards.map(({ project: p, totalPlans, mergedPlans, activeTasks, running, pct }) => {
+                const trustView = trustSummary.views.get(p.id);
+                const trustErr = trustSummary.errors.get(p.id);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="hb-btn hb-project-card"
+                    onClick={() => go({ view: 'project', id: p.id })}
+                  >
+                    <div className="hb-row" style={{ gap: 8 }}>
+                      <span className="hb-tile" aria-hidden="true">
+                        <IconFolder size={15} />
+                      </span>
+                      <strong className="hb-clip hb-fill">{p.name}</strong>
+                      {trustView?.isUnsandboxed ? (
+                        <span
+                          className="hb-badge tone-hot"
+                          data-testid={`home-project-unsandboxed-${p.id}`}
+                          title={`无沙箱模式生效中${trustView.remainingLabel ? ` · 剩 ${trustView.remainingLabel}` : ''}`}
+                        >
+                          无沙箱
+                        </span>
+                      ) : trustErr ? (
+                        <span className="hb-badge tone-gold" title={`权限状态未知：${trustErr}`}>
+                          权限未知
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="hb-meter">
+                      <div style={{ width: `${pct}%` }} />
+                    </div>
+                    <div className="hb-spread">
+                      <small className="hb-fine">
+                        已合并 {mergedPlans} / {totalPlans} 计划
+                      </small>
+                      <small className="hb-fine">{running > 0 ? `${running} 项执行中` : `${activeTasks} 项活动`}</small>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
