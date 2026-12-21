@@ -14,7 +14,7 @@ import { UnsandboxedProjectsStrip } from './ProjectTrust.tsx';
 import { questionOfBossAsk, questionsOfResult } from '../lib/questions.ts';
 import { QuestionForm } from './QuestionForm.tsx';
 
-interface InboxData {
+export interface InboxData {
   plans: PlanRow[];
   tasks: TaskRow[];
   proposals: ProposalRow[];
@@ -243,17 +243,34 @@ function PlanCard(props: { plan: PlanRow }) {
 }
 
 /** 计划操作：主管 ask_boss 的问题用结构化答复表单（选项 / 自己写），其余操作照旧 */
-export function PlanActionBar(props: { plan: PlanRow }) {
+export function PlanActionBar(props: { plan: PlanRow; onRequestMerge?: () => void; mergeLabel?: string; mergeTestId?: string }) {
   const plan = props.plan;
-  const invalidate = ['inbox', 'overview', `plan:${plan.id}`];
+  const invalidate = ['inbox', 'overview', `plan:${plan.id}`, `merge-preview:${plan.id}`, `timeline:${plan.id}`, 'deliverables'];
   const questions = plan.state === 'AWAITING_BOSS' ? questionOfBossAsk(plan.bossQuestion) : [];
+  const rawActions = planActions(plan.state).filter((a) => !(questions.length && a.event === 'BOSS_ANSWERED'));
+  const hasMergeIntercept = Boolean(props.onRequestMerge && plan.state === 'READY_FOR_BOSS');
+  const barActions = hasMergeIntercept ? rawActions.filter((a) => a.event !== 'BOSS_MERGE_CONFIRMED') : rawActions;
+  const canWrite = useContext(CanWrite);
   return (
     <>
       {questions.length ? (
         <QuestionForm key={plan.updatedAt} questions={questions} asker="主管" submit={(body) => apiPost(`/api/plans/${plan.id}/events`, body)} invalidate={invalidate} />
       ) : null}
+      {hasMergeIntercept ? (
+        <div className="row" style={{ marginBottom: barActions.length ? 8 : 0 }}>
+          <button
+            type="button"
+            className="primary"
+            data-testid={props.mergeTestId ?? 'open-merge-confirm-btn'}
+            disabled={!canWrite}
+            onClick={props.onRequestMerge}
+          >
+            {props.mergeLabel ?? '确认合并'}
+          </button>
+        </div>
+      ) : null}
       <ActionBar
-        actions={planActions(plan.state).filter((a) => !(questions.length && a.event === 'BOSS_ANSWERED'))}
+        actions={barActions}
         submit={(p) => apiPost(`/api/plans/${plan.id}/events`, { type: p.event, ...rest(p) })}
         invalidate={invalidate}
       />
@@ -284,7 +301,7 @@ function TaskCard(props: { task: TaskRow }) {
   );
 }
 
-function ApprovalDetail(props: { taskId: string }) {
+export function ApprovalDetail(props: { taskId: string }) {
   const cache = useCache();
   const detail = useQuery<TaskDetail>(`task:${props.taskId}`, () => apiGet<TaskDetail>(`/api/tasks/${props.taskId}`));
   return (
