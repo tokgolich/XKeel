@@ -1,36 +1,39 @@
 # @xkeel/web
 
-控制台前端开发与界面验收以 [2026-12-18 定稿原型](design/harbor/README.md) 为准。可直接打开 [离线交互版](design/harbor/index.html)。
+控制台前端开发与界面验收以 [2026-12-18 Harbor 定稿基线](design/harbor/README.md) 为准。可直接打开 [离线参考原型](design/harbor/index.html)。
 
-XKeel Web 控制台（React + Vite）。构建产物 `dist/` 由 Daemon 在 `http://127.0.0.1:3737/` 同源托管。设计见 [`docs/20261202-Web控制台设计.md`](../../docs/20261202-Web控制台设计.md)。
+XKeel Web 控制台（React + Vite，零第三方 UI / 状态 / 路由库）。构建产物 `dist/` 由 Daemon 在 `http://127.0.0.1:3737/` 同源托管；桌面端通过 Tauri WKWebView 同源加载并注入 `window.__XKEEL_HOST__`。系统架构见 [`docs/architecture-rfc.md`](../../docs/architecture-rfc.md)，后端 HTTP/SSE 契约见 [`@xkeel/daemon`](../daemon/README.md)。
 
 ## 使用
 
 ```bash
 npm run build                                   # 仓库根目录：构建控制台
 XKEEL_COMPANY_DIR=<公司目录> npm run daemon     # 启动 Daemon，打开终端打印的一次性登录链接
-npm run watch -w @xkeel/web                    # 开发：改代码自动重建，刷新页面即可（不用 Vite 开发服务器，见设计 §1）
+npm run watch -w @xkeel/web                    # 开发：改代码自动重建，刷新页面即可（不用 Vite 开发服务器）
 ```
 
 ## 结构
 
 | 路径 | 内容 |
 |---|---|
-| `src/lib/` | 纯逻辑（有单元测试）：`api.ts` 同源请求与错误映射、`cache.ts` 请求缓存、`sse.ts` 事件流读取与断线重连、`invalidate.ts` 事件 → 缓存失效（含 `plan.security_frozen`/`plan.security_unfrozen`/`trust.*`）、`inbox.ts` 收件箱排序（高危审批 → 安全冻结 `plan_frozen` → 问题 / 熔断 → 提议 → 计划审批 → 验收合并 → 其他）、`trust.ts` 项目执行权限视图模型、剩余租期/临期计算、回落原因映射与接口未开启优雅降级、`actions.ts` 状态 → 老板可执行操作、`route.ts` hash 路由、`theme.ts` 四档主题（默认 Clay 奶油 / 浅色 / 深色 / 跟随系统）、`markdown.ts` 安全 Markdown 解析、`types.ts` 与 Daemon 共用的类型 |
-| `src/ui/` | 多 Bot 聊天工作台（[设计](../../docs/20261203-多Bot聊天工作台与桌面端演进设计.md)）：`App.tsx` 三栏骨架；`BotSidebar` 左栏（⌘K 入口、收件箱含审批/冻结计数、计划与任务、自动化、用量；「员工 / 项目」视图切换记在 localStorage `xkeel_sidebar_mode`；处于无沙箱的项目行附醒目「无沙箱」标签）；`BotChatPane` 中栏（会话标签、消息流与「工作了 Xs · N 步」折叠条、业务卡片、回复操作、自由咨询 / 派发任务双模式输入舱）；`EmployeeInspector` 右栏（概览 / 能力 / 会话 / 文件 / 人设与记忆，`?task=` 时为 `TaskDetail` 任务详情）；`ProfileTab` 人设与记忆；`ProjectTrust` 项目执行权限与安全治理组件（项目页无沙箱警示与租期/续期/撤销面板、计划页无沙箱与安全冻结横幅、收件箱顶部无沙箱警示条、底部状态条权限速览弹出层）；`StatusBar` 底部状态条（SSE、零信任沙箱/无沙箱警示徽章、适配器、并发、今日用量、主题）；`CommandPalette` ⌘K 面板；`ReviewView` 审阅改动；`Automations` 定时自动化；`Inbox` 收件箱（高危审批之后、常规审批之前显式渲染 `frozenPlans` 安全冻结卡片，纯文本展示完整 `frozenReason` 并支持一键「确认核查并解冻」）；`RichText` 安全富文本；`Setup` / `Plans`（含 `#/plans` 总览与 `#/project/:id` 项目权限控制）/ `Usage`；`common.tsx` 加载 / 空 / 出错三态与操作按钮组 |
-| `test/` | `node --test` 单元测试（随根目录 `npm test` 运行） |
+| `src/lib/` | 纯逻辑（有单元测试）：`api.ts` 同源请求与错误映射、`cache.ts` 请求缓存、`sse.ts` 事件流读取与断线重连、`invalidate.ts` SSE 事件 → 缓存失效（含 `harborInvalidationsFor` 映射 `events-recent` / `timeline:*` / `merge-preview:*` / `knowledge` / `deliverables` / `diagnostics` / `audit-status`）、`inbox.ts` 风险优先级收件箱排序、`trust.ts` 项目执行权限与 30/14 天租期视图模型、`actions.ts` 状态 → 老板合法操作、`route.ts` Harbor 与历史 Hash 路由（`parseHarborHash` 默认 `home`，100% 向后兼容旧链接）、`theme.ts` 四档主题（默认 `system` 跟随系统，循环 `system → light → dark → clay`）、`harbor-prefs.ts` 界面偏好持久化、`harbor-timeline.ts` 真实事件时间线与回放快照、`markdown.ts` 安全 Markdown 解析、`host.ts` 桌面壳协议识别、`types.ts` 与 Daemon 共用契约类型 |
+| `src/styles/` | Harbor 作用域样式系统（`.xkharbor` / `.xkharbor-modal`），显式 `:root[data-theme='light'\|'dark'\|'clay']` 语义变量（零 `light-dark()` 兼容全部 macOS WKWebView）与 5 档响应式断点（320 / 375 / 736 / 1024 / 1440px）：`harbor-base.css`、`harbor-flow.css`、`harbor-work.css`、`harbor-review.css`、`harbor-chat-settings.css`；`src/styles.css` 统一桥接复用子组件色值并清理旧三栏壳死样式 |
+| `src/ui/harbor/` | Harbor 两列自适应壳与全量真实数据页面：`HarborShell`（可折叠侧栏 + 顶栏面包屑/`+ 新建` + 断线锁写条 + 只读横幅 + `.hb-headwarn` 安全警示条 + 窄屏抽屉）、`HarborSidebar`（6 主导航 + 可折叠资源组 + 常用对话/最近项目双切 + T013 `DesktopUpdate` 桌面端更新胶囊）、`HarborTopbar`（窄屏 `phoneStrip`、四档主题切换、`+ 新建` 菜单）、`HomeView`（海岸 Banner + 待办 Top3 与协作图双向悬停联动 + 今日费用 + 快速对话）、`OrchestraCanvas` / `FlowView`（拖拽/缩放/全屏/真实 `/timeline` 回放）、`ScheduleView`（按引擎并发槽位与限流队列）、`NightDispatchView`（`POST /api/projects/:id/readiness` 真实睡前预检）、`ActivityView`（实时事件流）、`InboxView`、`ProjectsView` / `ProjectDetailView`、`BoardView`（三泳道看板）、`PlanDetailView`、`MergeConfirmModal`（真实 `/merge-preview` 明确标注并排除已取消任务）、`TaskModal`（承接 `?task=` 与 `openTask`，物理区分员工自述与 Daemon 实测）、`TrustView`（集中管控受控沙箱 / 沙箱免打扰 / 无沙箱租期与安全冻结解冻）、`DeliverablesView`、`ReviewWorkspace`（左栏行级批注 + 右栏真实 Daemon 证据与知悉风险确认框）、`ChatView`、`TeamView`、`ProfileView`（5 Tab 完整员工档案）、`KnowledgeView`、`ToolsView`（本机引擎与 5 款国产 ACP 说明 + MCP 接入）、`SettingsModal`（`⌘,` 打开、关闭还原原页输入框焦点，支持真实写入公司配置、M1.5 审计状态与 T013 桌面端更新） |
+| `src/ui/` | 入口与跨页面复用核心组件：`App.tsx`（向导拦截 + 未登录提示 + Harbor 全视图路由与全局模态框挂载）、`BotChatPane`、`EmployeeInspector`、`ProfileTab`、`ReviewView`、`DiffFiles`、`Automations`、`Usage`、`QuestionForm`、`ProjectTrust`、`TaskDetail`、`CommandPalette`（`⌘K` 全站导航与设置直达）、`HireEmployeeModal`（14 套内置身份预设）、`McpBridgeModal`、`ContextMenu`、`Setup`（8 款工具初始化向导）、`RichText`、`HostActions`、`common.tsx`、`hooks.tsx`、`Icons.tsx` |
+| `test/` | `node --test` 单元测试（含 `harbor-shell.test.ts`、`harbor-timeline.test.ts`、`workbench-lib.test.ts`、`trust-and-frozen.test.ts`、`host.test.ts`、`lib.test.ts`） |
 | `e2e/` | 浏览器端到端：真实 Daemon + StubAdapter + 真实 Git，Playwright 驱动 Chromium |
 
-## 约定
+## 路由与向后兼容
 
-- **数据以接口为准**：SSE 只用来让缓存失效后重拉，不在前端推算状态；写操作不做乐观更新，失败如实显示服务端原因。
-- **不渲染 HTML**：Bot 回复经 `lib/markdown.ts` 解析为语法树、`RichText` 渲染为 React 节点（链接只认 http / https），零 `dangerouslySetInnerHTML`；员工自述、审批参数按纯文本展示，员工自述标注“未经核实”，Daemon 实测与疑点单独醒目显示。
-- **颜色只走语义变量**：`styles.css` 顶部的浅 / 深色 Token（`<html data-theme>`），组件里不硬编码色值；主题在 `main.tsx` 渲染前同步应用（CSP 不允许内联脚本）。
-- **只给合法操作**：按钮由 `lib/actions.ts` 按 FSM 转移表给出；时机不对时服务端返回 409，页面显示原因。
-- **无沙箱警示与安全冻结闭环（M1）**：
-  - 项目处于 `unsandboxed` 有效模式时，在项目详情页、计划详情页、收件箱顶部、左栏项目列表与底部状态条均展示醒目的无沙箱警示徽章与剩余有效租期（30 天绝对租期与 14 天活跃窗口取较早者，≤3 天临期高亮），并提供一键续期（`POST /api/projects/:id/trust/unsandboxed`）与一键撤销回落受控沙箱（`DELETE /api/projects/:id/trust/unsandboxed`）；兼容后端暂未开启 `/trust` 接口时的优雅降级不报错。
-  - 当无沙箱运行后事后核对触发计划冻结时，收件箱在顶部高优先级区（高危审批之后、常规审批之前）显式渲染 `frozenPlans` 卡片（计划详情页顶部同步展示冻结横幅），以纯文本展示完整 `frozenReason` 与核查提示，提供「确认核查并解冻」按钮（调用 `POST /api/plans/:id/unfreeze`，成功后刷新相关缓存）。
-- 不引入 UI 组件库、状态库、路由库、`@vitejs/plugin-react`（设计 §4）。
+- 空 Hash `#/` 默认进入 `#/home`（工作台）；支持全部 Harbor 路由：`#/home`、`#/inbox`、`#/projects`、`#/project/:id`、`#/board`、`#/plan/:id`、`#/flow/:id?`、`#/schedule`、`#/night`、`#/files`、`#/review/:id`、`#/chat`、`#/bot/:id`、`#/team`、`#/profile/:id`、`#/kb`、`#/auto`、`#/usage`、`#/tools`、`#/trust/:id?`、`#/activity`。
+- 100% 兼容历史书签与桌面通知深链：`#/chat`、`#/bot/:id?thread=`、`#/inbox?task=`、`#/plans`、`#/plan/:id`、`#/project/:id`、`#/usage`、`#/review/:id`、`#/automations`，任意路由携带 `?task=<id>` 均自动拉起 `TaskModal`，关闭时清除 `?task=` 并还原焦点。
+
+## 主题与交互约定
+
+- **四档主题（默认跟随系统）**：默认模式为 `system`（跟随操作系统 `prefers-color-scheme` 实时切换 `light` / `dark`），顶栏与 `⌘,` 设置弹窗均支持在 `system → light → dark → clay` 四档间切换，写入 `localStorage('xkeel_theme')` 并在 `main.tsx` 渲染前同步应用到 `<html data-theme>`（严格 CSP 零内联脚本）。
+- **数据以真实 Daemon 为唯一真相**：SSE 经 `harborInvalidationsFor` 触发对应缓存失效重拉；断线时顶部展示断线提示条并锁定全部写控件（保留草稿），只读访问（`access !== 'boss'`）同样锁写；严禁任何演练模式、静态假剧本或伪造审查记录。
+- **不渲染原始 HTML**：所有 Markdown 经 `lib/markdown.ts` 解析、由 `RichText` 渲染为 React 节点（链接仅放行 `http`/`https`），零 `dangerouslySetInnerHTML`；员工自述、冻结原因、代码 Diff 与审批输入一律按纯文本展示。
+- **安全治理与桌面端无损承接**：M1 无沙箱 30/14 天租期、安全冻结高优先级处置与接口故障「权限状态未知」防假安全态在侧栏、顶部 `.hb-headwarn`、收件箱、项目设置与 `#/trust` 全覆盖；T013 桌面端更新检查与无参 `openUpdatePage()` 在侧栏底脚与设置「连接与诊断」页可用，浏览器直连模式零露出。
 
 ## 浏览器端到端测试
 
@@ -39,6 +42,13 @@ npx playwright install chromium   # 首次：下载 Chromium 到用户缓存目�
 npm run build && npm run e2e      # 仓库根目录
 ```
 
-`console.e2e.ts` 覆盖：未登录提示、向导、空态、对话 → 提议 → 批准、Plan Gate、问题升级与答复存入知识库、高危审批先拒后允、验收合并、任务抽屉、加载态、报错态、SSE 断线重连、已处理提议的 409 原因、页面无脚本错误。`workbench.e2e.ts` 覆盖工作台 5 个场景：四档主题、员工自由咨询 + 折叠步骤条 + 存入知识库（含 XSS 载荷按文本展示）、专题会话管理、转为正式任务 + 直派 + 任务卡 + 右栏 4 Tab、⌘K 面板，以及 Diff 行级批注（`XKEEL_E2E_SHOTS=<目录>` 另存截图）。`automations.e2e.ts` 覆盖定时自动化全链路与熔断恢复。`profile.e2e.ts` 覆盖员工人设与记忆全链路。`trust-frozen.e2e.ts` 覆盖 M1 安全冻结卡片高优先级排序、XSS 纯文本展示与一键解冻，以及项目无沙箱警示徽章、剩余租期、续期/撤销、报错态与后端未开启接口优雅降级。全部零 Token。
+全套 7 组零 Token Playwright E2E（真实 Daemon + StubAdapter + 真实 Git）：
+- `console.e2e.ts`：未登录提示与严格 CSP、8 款工具向导、对话提议、Plan Gate、结构化提问与知识库沉淀、高危审批先拒后允、合并确认弹窗快进合并、用量台账、任务详情、加载/报错态、已处理提议 409 原因、SSE 断线锁写与重连自动刷新。
+- `workbench.e2e.ts`：默认 `system` 主题随系统配色实时联动与 4 档循环切换、员工自由咨询 + 折叠步骤条 + XSS 纯文本防注入 + 存入知识库、专题会话管理、转正式任务与直派、侧栏「常用对话 / 最近项目」双态切换、Diff 行级批注（Shift 多行、草稿持久化、返工过时标记）、`⌘K` 命令面板焦点归位。
+- `automations.e2e.ts`：定时自动化新建预览、间隔过短拦截、XSS 纯文本展示、试跑验收、启用额度确认、3 次失败熔断与收件箱恢复。
+- `profile.e2e.ts`：员工人设与工作记忆编辑、预览防 XSS、Git 历史查看与恢复、注入执行 Prompt、聊天与审阅「记进记忆」。
+- `trust-frozen.e2e.ts`：M1 无沙箱二次确认授权、30/14 天租期续期与撤销、顶部 `.hb-headwarn` 与侧栏红标、收件箱安全冻结排序与 XSS 防护及解冻、404 优雅降级与 500 报错态「权限状态未知」防假安全显示。
+- `host-bridge.e2e.ts`：假桌面壳 `window.__XKEEL_HOST__` 外链交壳、工作区 Finder/IDE 仅传 `taskId`、标题栏 28px 留白，以及 T013 侧栏底脚与设置「连接与诊断」页更新检查、升级指引弹窗、无参 `openUpdatePage()` 与浏览器模式零露出。
+- `harbor.e2e.ts`：工作台待办卡片与协作图双向联动、协作编排缩放/全屏/`Esc` 退出与真实 `/timeline` 回放、运行调度真实引擎槽位、活动记录、知识库新增与阅读、过夜派发预检、交付中心与审阅右栏真实 Daemon 证据及知悉风险勾选验收、合并确认排除取消任务、设置大弹窗（`⌘,`）修改公司配置持久化与焦点归还、**320 / 375 / 736 / 1024 / 1440px** 5 档宽度零横向溢出与零假壳文案验证。
 
-真实工具 + 真实浏览器验收（**消耗额度**，默认跳过；2026-12-02 实测约 79 秒、约 $0.71）：`XKEEL_LIVE_WEB=claude XKEEL_LIVE_HEADED=1 npm run e2e`，可用 `XKEEL_LIVE_BUDGET_USD` 调整费用上限（默认 2），截图目录由 `XKEEL_E2E_ARTIFACTS` 指定。
+真实工具 + 真实浏览器验收（**消耗额度**，默认跳过）：`XKEEL_LIVE_WEB=claude XKEEL_LIVE_HEADED=1 npm run e2e`，可用 `XKEEL_LIVE_BUDGET_USD` 调整费用上限（默认 2）。

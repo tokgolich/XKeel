@@ -77,6 +77,26 @@ interface PlanCanvasMemory {
 
 const PLAN_START_ID = '__plan_start__';
 const PLAN_FINISH_ID = '__plan_finish__';
+const EMPTY_TASKS: readonly TaskRow[] = [];
+
+function sameWires(a: readonly WirePath[], b: readonly WirePath[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (
+      x.key !== y.key ||
+      x.d !== y.d ||
+      x.stroke !== y.stroke ||
+      x.dashed !== y.dashed ||
+      x.flowing !== y.flowing
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 const MIN_SCALE = 0.6;
 const MAX_SCALE = 2.0;
 const SCALE_STEP = 0.15;
@@ -281,7 +301,7 @@ export function OrchestraCanvas(props: OrchestraCanvasProps) {
 
   const timelineData: PlanTimelineResponse | null = timelineEntry.status === 'ok' ? timelineEntry.data : null;
   const plan: PlanRow | null = timelineData?.plan ?? (planId ? (o.plans.find((p) => p.id === planId) ?? null) : null);
-  const tasks: readonly TaskRow[] = timelineData?.tasks ?? [];
+  const tasks: readonly TaskRow[] = timelineData?.tasks ?? EMPTY_TASKS;
 
   const timelineModel = useMemo(() => (timelineData ? buildPlanTimeline(timelineData) : null), [timelineData]);
   const totalPoints = timelineModel?.points.length ?? 0;
@@ -473,16 +493,16 @@ export function OrchestraCanvas(props: OrchestraCanvasProps) {
 
   const activeNode = activeNodeId ? (nodeMap.get(activeNodeId) ?? null) : null;
 
-  // 计算 SVG 贝塞尔连线（跟随容器尺寸、缩放与节点结构变化自动重排）
+  // 计算 SVG 贝塞尔连线（跟随容器尺寸、缩放与节点结构变化自动重排；值相等时短路避免同步渲染死循环）
   const recomputeWires = useCallback(() => {
     const board = boardRef.current;
     if (!board || lens !== 'graph' || edges.length === 0) {
-      setWires([]);
+      setWires((prev) => (prev.length === 0 ? prev : []));
       return;
     }
     const mobile = board.clientWidth <= 620;
     if (mobile) {
-      setWires([]);
+      setWires((prev) => (prev.length === 0 ? prev : []));
       return;
     }
     const rect = board.getBoundingClientRect();
@@ -521,7 +541,7 @@ export function OrchestraCanvas(props: OrchestraCanvasProps) {
         flowing: fromDone && toRunning && prefs.motion,
       });
     }
-    setWires(nextWires);
+    setWires((prev) => (sameWires(prev, nextWires) ? prev : nextWires));
   }, [edges, lens, nodeMap, prefs.motion, scale]);
 
   useLayoutEffect(() => {

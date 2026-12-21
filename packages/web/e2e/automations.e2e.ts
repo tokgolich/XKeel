@@ -146,16 +146,21 @@ async function run(): Promise<void> {
   assert.equal(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss ?? null), null, '名称按纯文本显示');
   assert.match(git(companyDir, 'log', '-1', '--format=%s'), /自动化：新建/);
 
-  // ── 试跑：任务进入待验收，左栏项目视图带 ⏱ ──
+  // ── 试跑：任务进入待验收，在运行记录与项目任务列表中可见并可打开任务详情验收 ──
   await item.getByTestId('automation-run').click();
-  await page.getByTestId('sidebar-mode-projects').click();
-  const autoTask = page.locator('[data-testid^="project-task-"]', { hasText: '⏱' });
+  await page.getByTestId('nav-projects').click();
+  await page.getByTestId('projects-tab-tasks').click();
+  const autoTask = page.locator('[data-testid^="project-task-row-"]', { hasText: '每日汇总' }).or(
+    page.locator('[data-testid^="project-task-row-"]', { hasText: '写手' }),
+  ).first();
   await autoTask.waitFor({ timeout: 15_000 });
-  await autoTask.getByText('待你').waitFor({ timeout: 15_000 });
-  await autoTask.click();
+  await autoTask.getByText('验收中').waitFor({ timeout: 15_000 });
+  await autoTask.getByRole('button', { name: '详情' }).click();
   const drawer = page.getByTestId('task-drawer');
-  await drawer.getByText('日报写好了').first().waitFor();
+  await drawer.getByText('日报写好了').first().waitFor({ timeout: 15_000 });
   await drawer.getByRole('button', { name: '验收通过' }).click();
+  await page.getByTestId('task-modal').getByRole('button', { name: '关闭任务详情' }).click();
+  await page.getByTestId('nav-automations').click();
   await item.getByText('最近：试跑 · 成功').waitFor({ timeout: 15_000 });
 
   // ── 启用：先确认额度说明 ──
@@ -175,7 +180,7 @@ async function run(): Promise<void> {
     await waitUntil(() => d.store.listAutomationRuns('daily', 1)[0]?.status === 'failed', `12-${day} 运行失败`);
   }
   await item.getByTestId('automation-tripped').waitFor({ timeout: 15_000 });
-  await page.getByTestId('nav-automations').getByText('1 熔断').waitFor();
+  await page.getByTestId('nav-automations').locator('.hb-count.is-hot', { hasText: '1' }).waitFor();
   await shot('automations');
   await item.getByRole('button', { name: '运行记录' }).click();
   const runs = item.getByTestId('automation-runs');

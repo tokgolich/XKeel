@@ -129,8 +129,9 @@ describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
     const all = (await calls()) as Array<[string, string]>;
     assert.deepEqual(all.slice(1), [['reveal', taskId], ['ide', taskId]], '只传 taskId，不传路径');
 
-    // 右栏「文件」页同样有这一行
-    await detail.getByRole('button', { name: '← 返回员工' }).click();
+    // 关闭任务详情弹窗后，右栏「文件」页同样有这一行
+    await page.getByTestId('task-modal').getByRole('button', { name: '关闭任务详情' }).click();
+    await page.getByTestId('task-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('inspector-tab-files').click();
     await page.getByTestId('inspector-panel-files').getByRole('button', { name: '在 Finder 显示' }).click();
     assert.deepEqual(((await calls()) as unknown[]).at(-1), ['reveal', taskId]);
@@ -252,10 +253,29 @@ describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
     assert.deepEqual(updateCalls.at(-1), ['openUpdatePage', 0], 'openUpdatePage 必须无参调用');
     await modal.getByRole('button', { name: '稍后' }).click();
     await modal.waitFor({ state: 'hidden' });
+
+    // 4b. 设置弹窗「连接与诊断」页同样展示桌面端更新入口并可打开升级指引弹窗及无参调用 openUpdatePage()
+    await page.keyboard.press('ControlOrMeta+,');
+    const settingsDialog = page.getByTestId('settings-modal');
+    await settingsDialog.waitFor({ state: 'visible' });
+    await settingsDialog.getByTestId('settings-tab-diagnostics').click();
+    const settingsUpdate = settingsDialog.getByTestId('settings-desktop-update');
+    await settingsUpdate.waitFor();
+    await settingsUpdate.getByTestId('settings-desktop-update-btn').filter({ hasText: '新版本 v0.2.0' }).click();
+    const settingsGuideModal = settingsUpdate.getByTestId('desktop-update-modal');
+    await settingsGuideModal.waitFor({ state: 'visible' });
+    await settingsGuideModal.getByRole('button', { name: '前往 GitHub 下载' }).click();
+    const callsAfterSettings = await page.evaluate(() => (window as unknown as { __updateCalls: unknown[] }).__updateCalls);
+    assert.deepEqual(callsAfterSettings.at(-1), ['openUpdatePage', 0], '设置页升级指引弹窗同样必须无参调用 openUpdatePage');
+    await settingsGuideModal.getByRole('button', { name: '稍后' }).click();
+    await settingsGuideModal.waitFor({ state: 'hidden' });
+    await settingsDialog.getByRole('button', { name: '关闭设置' }).click();
+    await settingsDialog.waitFor({ state: 'hidden' });
+
     assert.deepEqual(desktopErrors, []);
     await desktopCtx.close();
 
-    // 5. 浏览器直连模式：不注入 __XKEEL_HOST__，状态条完全不渲染更新控件且零报错
+    // 5. 浏览器直连模式：不注入 __XKEEL_HOST__，侧栏底脚与设置「连接与诊断」页完全不渲染更新控件且零报错
     const browserCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const browserPage = await browserCtx.newPage();
     const browserErrors: string[] = [];
@@ -264,6 +284,12 @@ describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
     await browserPage.getByTestId('sse-status').filter({ hasText: '实时' }).waitFor();
     assert.equal(await browserPage.getByTestId('desktop-update-btn').count(), 0);
     assert.equal(await browserPage.getByTestId('desktop-update').count(), 0);
+    await browserPage.keyboard.press('ControlOrMeta+,');
+    const browserSettings = browserPage.getByTestId('settings-modal');
+    await browserSettings.waitFor({ state: 'visible' });
+    await browserSettings.getByTestId('settings-tab-diagnostics').click();
+    assert.equal(await browserSettings.getByTestId('settings-desktop-update').count(), 0);
+    await browserSettings.getByRole('button', { name: '关闭设置' }).click();
     assert.deepEqual(browserErrors, []);
     await browserCtx.close();
   });

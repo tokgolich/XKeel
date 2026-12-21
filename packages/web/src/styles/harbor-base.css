@@ -826,11 +826,14 @@ dialog.xkharbor-modal {
   padding: 0;
 }
 
+:where(dialog.xkharbor-modal.hb-modal[open]) {
+  width: min(520px, 94vw);
+  max-height: min(86vh, 760px);
+}
+
 dialog.xkharbor-modal.hb-modal[open] {
   display: flex;
   flex-direction: column;
-  width: min(520px, 94vw);
-  max-height: min(86vh, 760px);
   margin: auto;
   border-radius: 18px;
   overflow: hidden;
@@ -1776,6 +1779,7 @@ dialog.palette.xkharbor-modal li.active {
 
 @container (max-width: 520px) {
   .xkharbor .hb-shell,
+  .xkharbor .hb-shell:not(.is-folded),
   .xkharbor .hb-shell.is-folded {
     grid-template-columns: minmax(0, 1fr);
   }
