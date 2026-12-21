@@ -1,0 +1,1289 @@
+/*
+ * Harbor 工作台、协作编排图、真实时间线回放、运行调度、过夜派发与活动记录样式（T016）：
+ * - 严格限定在 `.xkharbor` 作用域内，绝不污染旧壳；
+ * - 全部使用 harbor-base.css 定义在 `:root[data-theme='light'|'dark'|'clay']` 上的 `--hb-*` 变量，兼容全版本 WKWebView；
+ * - 覆盖 320 / 375 / 736 / 1024 / 1440px 5 档响应式断点，保证主容器零横向溢出。
+ */
+
+/* ── 早晨工作台 Banner 与海岸插画 ── */
+
+.xkharbor .hb-scene {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  container-type: inline-size;
+  border-radius: var(--hb-curve);
+  border: 1px solid color-mix(in srgb, var(--hb-green) 14%, var(--hb-line));
+  min-height: 118px;
+  display: flex;
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px 24px;
+  padding: 20px 24px;
+  color: var(--hb-scene-ink);
+  background: var(--hb-scene-bg);
+}
+
+.xkharbor .hb-scene .hb-vista {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: right 44%;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.xkharbor .hb-scene .hb-hello {
+  max-width: 66%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.xkharbor .hb-scene .hb-hello-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.xkharbor .hb-scene h1 {
+  font-size: 24px;
+  line-height: 1.28;
+  letter-spacing: -0.025em;
+  color: var(--hb-scene-ink);
+}
+
+.xkharbor .hb-scene p {
+  font-size: 13px;
+  color: var(--hb-scene-dim);
+  line-height: 1.5;
+}
+
+.xkharbor .hb-scene .hb-scene-date {
+  font-size: 11.5px;
+  color: var(--hb-scene-date);
+  font-weight: 500;
+}
+
+.xkharbor .hb-scene .hb-scene-pill {
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--hb-green);
+  background: var(--hb-scene-pill-bg);
+  border: 1px solid var(--hb-scene-pill-line);
+  border-radius: 999px;
+  backdrop-filter: blur(8px);
+}
+
+.xkharbor .hb-scene .hb-scene-pill:hover:not(:disabled) {
+  background: var(--hb-panel);
+  border-color: var(--hb-green);
+}
+
+.xkharbor .hb-scene-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.xkharbor .hb-scene-actions .hb-btn-primary {
+  border-radius: 10px;
+  padding: 9px 14px;
+  box-shadow: var(--hb-shadow);
+}
+
+/* ── 工作台分区头与待办 Top3 卡片（与协作图双向高亮联动） ── */
+
+.xkharbor .hb-deskhead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 0 8px;
+}
+
+.xkharbor .hb-deskhead h2 {
+  font-size: 15.5px;
+}
+
+.xkharbor .hb-deskhead-count {
+  font-size: 11px;
+  font-weight: 620;
+  color: var(--hb-green);
+  background: var(--hb-mint);
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.xkharbor .hb-decisions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.xkharbor .hb-decision {
+  --hb-signal: var(--hb-green);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 12px 14px;
+  gap: 5px;
+  border: 1px solid var(--hb-line);
+  background: var(--hb-panel);
+  border-radius: 12px;
+  box-shadow: 0 2px 6px rgba(18, 50, 37, 0.04);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+  text-align: left;
+  width: 100%;
+}
+
+.xkharbor .hb-decision.tone-hot { --hb-signal: var(--hb-hot); }
+.xkharbor .hb-decision.tone-gold { --hb-signal: var(--hb-gold); }
+.xkharbor .hb-decision.tone-cold { --hb-signal: var(--hb-cold); }
+.xkharbor .hb-decision.tone-green { --hb-signal: var(--hb-green); }
+
+.xkharbor .hb-decision:hover:not(:disabled) {
+  border-color: var(--hb-wire);
+  box-shadow: var(--hb-linkshadow);
+  background: var(--hb-glass);
+}
+
+.xkharbor .hb-decision.is-linked,
+.xkharbor .hb-station.is-linked,
+.xkharbor .hb-timekey.is-linked {
+  border-color: var(--hb-signal, var(--hb-green));
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--hb-signal, var(--hb-green)) 16%, transparent),
+    var(--hb-linkshadow);
+}
+
+.xkharbor .hb-decision-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--hb-faint);
+}
+
+.xkharbor .hb-decision-top .hb-tile {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+}
+
+.xkharbor .hb-decision-kind {
+  font-weight: 600;
+  color: var(--hb-signal);
+}
+
+.xkharbor .hb-decision-title {
+  font-size: 13.5px;
+  font-weight: 580;
+  color: var(--hb-ink);
+}
+
+.xkharbor .hb-decision-meta {
+  font-size: 11.5px;
+  color: var(--hb-dim);
+}
+
+/* ── 协作编排画布 & 真实时间线（OrchestraCanvas） ── */
+
+.xkharbor .hb-studio {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  isolation: isolate;
+  container-type: inline-size;
+  border: 1px solid var(--hb-line);
+  border-radius: var(--hb-curve);
+  background: var(--hb-panel);
+  box-shadow: 0 4px 13px rgba(12, 50, 38, 0.04);
+}
+
+.xkharbor .hb-studio.is-immersive {
+  position: fixed;
+  inset: 0;
+  z-index: 46;
+  border: 0;
+  border-radius: 0;
+  height: 100vh;
+  height: 100dvh;
+  background: var(--hb-panel);
+  box-shadow: none;
+}
+
+.xkharbor .hb-studiohead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  background: var(--hb-panel);
+  flex: none;
+}
+
+.xkharbor .hb-studio.is-immersive .hb-studiohead {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--hb-line);
+}
+
+.xkharbor .hb-studiohead-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.xkharbor .hb-studiohead-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.xkharbor .hb-studio-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--hb-sub);
+}
+
+.xkharbor .hb-studio-tabs .hb-btn {
+  font-size: 12px;
+  padding: 5px 10px;
+  color: var(--hb-dim);
+  border-radius: 7px;
+  white-space: nowrap;
+}
+
+.xkharbor .hb-studio-tabs .hb-btn.is-chosen {
+  background: var(--hb-panel);
+  color: var(--hb-green);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(24, 63, 52, 0.1);
+}
+
+.xkharbor .hb-graphfield {
+  position: relative;
+  background: var(--hb-glass);
+  border-top: 1px solid var(--hb-line);
+}
+
+.xkharbor .hb-studio.is-immersive .hb-graphfield {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+
+.xkharbor .hb-viewport {
+  height: 318px;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(ellipse at 10% 50%, color-mix(in srgb, var(--hb-green) 8%, transparent), transparent 58%),
+    radial-gradient(ellipse at 95% 15%, color-mix(in srgb, var(--hb-cold) 7%, transparent), transparent 55%),
+    radial-gradient(circle, color-mix(in srgb, var(--hb-dim) 22%, transparent) 0.85px, transparent 1px) 0 0 / 16px 16px,
+    var(--hb-glass);
+  touch-action: none;
+  cursor: grab;
+  overscroll-behavior-x: contain;
+}
+
+.xkharbor .hb-viewport:active {
+  cursor: grabbing;
+}
+
+.xkharbor .hb-studio.is-immersive .hb-viewport {
+  flex: 1;
+  height: auto;
+  min-height: 320px;
+  background-size: auto, auto, 19px 19px, auto;
+}
+
+.xkharbor .hb-boardarea {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 34px;
+  padding: 20px 28px;
+  min-width: 100%;
+  transform-origin: 50% 50%;
+  user-select: none;
+}
+
+.xkharbor .hb-stationcol {
+  flex: 1 1 176px;
+  max-width: 224px;
+  min-width: 152px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  position: relative;
+  z-index: 1;
+}
+
+.xkharbor .hb-studio.is-immersive .hb-stationcol {
+  gap: 24px;
+  max-width: 248px;
+}
+
+.xkharbor .hb-station {
+  --hb-signal: var(--hb-green);
+  position: relative;
+  width: 100%;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  border: 1px solid color-mix(in srgb, var(--hb-signal) 22%, var(--hb-line));
+  background: var(--hb-panel);
+  border-radius: 12px;
+  box-shadow: var(--hb-linkshadow);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+  text-align: left;
+  cursor: pointer;
+}
+
+.xkharbor .hb-station.tone-hot { --hb-signal: var(--hb-hot); }
+.xkharbor .hb-station.tone-gold { --hb-signal: var(--hb-gold); }
+.xkharbor .hb-station.tone-cold { --hb-signal: var(--hb-cold); }
+.xkharbor .hb-station.tone-dim { --hb-signal: var(--hb-dim); }
+.xkharbor .hb-station.tone-green { --hb-signal: var(--hb-green); }
+
+.xkharbor .hb-station:hover,
+.xkharbor .hb-station[aria-pressed='true'] {
+  background: var(--hb-panel);
+  border-color: var(--hb-signal);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--hb-signal) 12%, transparent),
+    0 6px 16px rgba(20, 43, 48, 0.08);
+}
+
+.xkharbor .hb-station[aria-pressed='true']::before {
+  content: '';
+  position: absolute;
+  top: 14px;
+  left: -1px;
+  width: 3px;
+  height: 18px;
+  border-radius: 0 4px 4px 0;
+  background: var(--hb-signal);
+}
+
+.xkharbor .hb-station-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.xkharbor .hb-station-head .hb-av {
+  width: 28px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.xkharbor .hb-station-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--hb-ink);
+  display: block;
+}
+
+.xkharbor .hb-station-sub {
+  font-size: 11px;
+  color: var(--hb-dim);
+  display: block;
+}
+
+.xkharbor .hb-execmark {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 9px;
+  background: var(--hb-green-soft);
+  color: var(--hb-hub);
+}
+
+.xkharbor .hb-station-ribbon {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.xkharbor .hb-statepin {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 540;
+  color: var(--hb-signal);
+  background: color-mix(in srgb, var(--hb-signal) 10%, transparent);
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.xkharbor .hb-statepin > i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.xkharbor .hb-station[aria-pressed='true'] .hb-statepin > i {
+  animation: hb-pulse-dot 1.9s ease-in-out infinite;
+}
+
+.xkharbor.no-motion .hb-station[aria-pressed='true'] .hb-statepin > i {
+  animation: none;
+}
+
+@keyframes hb-pulse-dot {
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 20%, transparent);
+  }
+}
+
+.xkharbor svg.hb-wirelayer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.xkharbor .hb-flowdash {
+  animation: hb-flow-pass 2s linear infinite;
+}
+
+.xkharbor.no-motion .hb-flowdash {
+  animation: none;
+}
+
+@keyframes hb-flow-pass {
+  to {
+    stroke-dashoffset: -36;
+  }
+}
+
+.xkharbor .hb-viewkeys {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--hb-line);
+  background: var(--hb-panel);
+  border-radius: 9px;
+  box-shadow: var(--hb-shadow);
+  padding: 2px;
+}
+
+.xkharbor .hb-viewkeys .hb-btn {
+  font-size: 11.5px;
+  padding: 5px 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 协作图底部节点检查器 ── */
+
+.xkharbor .hb-detailrow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 15px;
+  border-top: 1px solid var(--hb-line);
+  background: var(--hb-panel);
+  flex: none;
+}
+
+.xkharbor .hb-inspector {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 14px 16px;
+}
+
+.xkharbor .hb-inshead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.xkharbor .hb-inshead-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.xkharbor .hb-ins-scope {
+  font-family: var(--hb-mono);
+  font-size: 11px;
+  color: var(--hb-dim);
+  overflow-wrap: anywhere;
+}
+
+.xkharbor .hb-insfoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  border-top: 1px solid var(--hb-line);
+  padding-top: 10px;
+}
+
+.xkharbor .hb-depends {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.xkharbor .hb-depgroup {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.xkharbor .hb-depjump {
+  font-size: 11.5px;
+  border-radius: 6px;
+  padding: 3px 8px;
+  color: var(--hb-ink);
+  background: var(--hb-sub);
+  border: 1px solid var(--hb-line);
+}
+
+.xkharbor .hb-depjump:hover:not(:disabled) {
+  background: var(--hb-tint);
+  border-color: var(--hb-green);
+  color: var(--hb-green);
+}
+
+.xkharbor .hb-insactions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-left: auto;
+}
+
+/* ── 真实时间线与回放游标 ── */
+
+.xkharbor .hb-timesheet {
+  display: grid;
+  grid-template-columns: 144px minmax(0, 1fr);
+  gap: 10px 12px;
+  align-items: center;
+  padding: 18px 16px 14px;
+  background: var(--hb-glass);
+}
+
+.xkharbor .hb-axislabels {
+  height: 18px;
+  position: relative;
+}
+
+.xkharbor .hb-axislabels small {
+  position: absolute;
+  top: 0;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--hb-dim);
+  transform: translateX(-50%);
+  font-variant-numeric: tabular-nums;
+}
+
+.xkharbor .hb-axislabels small:first-child {
+  transform: none;
+}
+
+.xkharbor .hb-axislabels small:last-child {
+  transform: translateX(-100%);
+}
+
+.xkharbor .hb-timekey {
+  width: 100%;
+  justify-content: flex-start;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+}
+
+.xkharbor .hb-timekey.is-chosen {
+  background: var(--hb-tint);
+  color: var(--hb-green);
+  font-weight: 600;
+}
+
+.xkharbor .hb-timebars {
+  height: 32px;
+  position: relative;
+  border-radius: 6px;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--hb-line) 0,
+    var(--hb-line) 1px,
+    transparent 1px,
+    transparent 33.333%
+  );
+}
+
+.xkharbor .hb-timeband {
+  --hb-segment: var(--hb-cold);
+  position: absolute;
+  top: 5px;
+  height: 22px;
+  border-radius: 5px;
+  border: 0;
+  padding: 0 5px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 10.5px;
+  color: var(--hb-ink);
+  background: color-mix(in srgb, var(--hb-segment) 30%, var(--hb-panel));
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.xkharbor .hb-timeband.kind-running { --hb-segment: var(--hb-cold); }
+.xkharbor .hb-timeband.kind-rate_limited { --hb-segment: var(--hb-gold); }
+.xkharbor .hb-timeband.kind-verifying { --hb-segment: var(--hb-purple); }
+.xkharbor .hb-timeband.kind-waiting { --hb-segment: var(--hb-dim); }
+.xkharbor .hb-timeband.kind-completed { --hb-segment: var(--hb-green); }
+.xkharbor .hb-timeband.kind-cancelled { --hb-segment: var(--hb-hot); }
+
+.xkharbor .hb-timeband:hover {
+  background: color-mix(in srgb, var(--hb-segment) 48%, var(--hb-panel));
+}
+
+.xkharbor .hb-timeband[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 1.5px var(--hb-segment);
+  font-weight: 600;
+}
+
+.xkharbor .hb-needle {
+  position: absolute;
+  top: -5px;
+  bottom: -5px;
+  width: 2px;
+  background: var(--hb-green);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--hb-panel) 64%, transparent);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.xkharbor .hb-needle.is-first::before {
+  content: '';
+  position: absolute;
+  left: -3px;
+  top: -2px;
+  border-top: 6px solid var(--hb-green);
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+}
+
+.xkharbor .hb-chartnote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 0 16px 12px;
+  background: var(--hb-glass);
+  font-size: 11.5px;
+  color: var(--hb-dim);
+}
+
+.xkharbor .hb-legend-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.xkharbor .hb-legend-dot > i {
+  width: 8px;
+  height: 8px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+.xkharbor .hb-scrub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 15px;
+  border-top: 1px solid var(--hb-line);
+  background: var(--hb-panel);
+}
+
+.xkharbor .hb-scrub-play {
+  background: var(--hb-mint);
+  color: var(--hb-green);
+  font-weight: 580;
+  border-radius: 9px;
+  flex: none;
+}
+
+.xkharbor .hb-steprail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 180px;
+  min-width: 140px;
+}
+
+.xkharbor .hb-steprail input[type='range'] {
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  accent-color: var(--hb-green);
+  cursor: pointer;
+}
+
+.xkharbor .hb-ticks {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.xkharbor .hb-ticks .hb-btn {
+  font-size: 10.5px;
+  color: var(--hb-dim);
+  padding: 2px 5px;
+  border-radius: 5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.xkharbor .hb-ticks .hb-btn.is-mark {
+  color: var(--hb-green);
+  background: var(--hb-mint);
+  font-weight: 620;
+}
+
+.xkharbor .hb-scrub-caption {
+  min-width: 170px;
+  max-width: 280px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.xkharbor .hb-scrub-caption b {
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 工作台下半部分：项目进度 / 团队现场 / 今日费用 / 快速对话 ── */
+
+.xkharbor .hb-homegrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.56fr) minmax(0, 1fr);
+  gap: 22px;
+  margin: 20px 0 18px;
+  align-items: start;
+}
+
+.xkharbor .hb-project-cards {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.xkharbor .hb-home .hb-project-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  width: 100%;
+  padding: 14px;
+  background: var(--hb-panel);
+  border: 1px solid var(--hb-line);
+  border-radius: var(--hb-curve);
+  font-size: 13px;
+  text-align: left;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.xkharbor .hb-home .hb-project-card:hover:not(:disabled) {
+  background: var(--hb-sub);
+  border-color: color-mix(in srgb, var(--hb-green) 40%, var(--hb-line));
+}
+
+.xkharbor .hb-home .hb-project-card .hb-tile {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+
+.xkharbor .hb-people-live {
+  display: flex;
+  flex-direction: column;
+  background: var(--hb-panel);
+  border: 1px solid var(--hb-line);
+  border-radius: var(--hb-curve);
+  overflow: hidden;
+}
+
+.xkharbor .hb-live-item {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 11px 14px;
+  gap: 11px;
+  border-radius: 0;
+  text-align: left;
+}
+
+.xkharbor .hb-live-item + .hb-live-item {
+  border-top: 1px solid var(--hb-line);
+}
+
+.xkharbor .hb-live-item strong {
+  display: block;
+  font-weight: 580;
+  font-size: 13px;
+}
+
+.xkharbor .hb-live-item small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--hb-dim);
+}
+
+.xkharbor .hb-utility {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--hb-sub);
+  border: 1px solid var(--hb-line);
+  font-size: 12.5px;
+  color: var(--hb-dim);
+}
+
+.xkharbor .hb-utility strong {
+  font-size: 15px;
+  color: var(--hb-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.xkharbor .hb-quick-composer {
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--hb-green) 22%, var(--hb-line));
+  border-radius: 16px;
+  background: linear-gradient(172deg, var(--hb-panel) 64%, var(--hb-sub));
+  box-shadow: 0 3px 15px rgba(7, 70, 63, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.xkharbor .hb-quick-composer:focus-within {
+  border-color: var(--hb-green);
+}
+
+.xkharbor .hb-quick-composer textarea {
+  resize: none;
+  min-height: 44px;
+  width: 100%;
+  border: 0;
+  padding: 2px;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  font-size: 13.5px;
+  color: var(--hb-ink);
+}
+
+.xkharbor .hb-quick-composer textarea:focus-visible {
+  outline: 0;
+}
+
+/* ── 协作编排多计划切换条 ── */
+
+.xkharbor .hb-planbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  border-bottom: 1px solid var(--hb-line);
+  margin-bottom: 14px;
+}
+
+.xkharbor .hb-planbar .hb-btn {
+  color: var(--hb-dim);
+  padding: 9px 4px;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  font-weight: 500;
+  font-size: 13px;
+}
+
+.xkharbor .hb-planbar .hb-btn.is-chosen {
+  background: transparent;
+  color: var(--hb-green);
+  border-bottom-color: var(--hb-green);
+  font-weight: 620;
+}
+
+.xkharbor .hb-planbar .hb-btn:hover:not(:disabled) {
+  background: transparent;
+  color: var(--hb-green);
+}
+
+/* ── 运行调度（ScheduleView） ── */
+
+.xkharbor .hb-dispatch-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.xkharbor .hb-dispatch-stats .hb-stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 15px;
+  border: 1px solid var(--hb-line);
+  background: var(--hb-glass);
+  border-radius: var(--hb-curve);
+}
+
+.xkharbor .hb-dispatch-stats .hb-stat-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--hb-dim);
+}
+
+.xkharbor .hb-dispatch-stats .hb-stat-card-head svg {
+  color: var(--hb-green);
+  flex: none;
+}
+
+.xkharbor .hb-dispatch-stats .hb-stat-card-val {
+  font-size: 22px;
+  font-weight: 660;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.xkharbor .hb-engine {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 15px 16px;
+}
+
+.xkharbor .hb-engine + .hb-engine {
+  border-top: 1px solid var(--hb-line);
+}
+
+.xkharbor .hb-engine-info {
+  flex: 1 1 150px;
+  min-width: 120px;
+}
+
+.xkharbor .hb-slots {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 120px;
+  flex: none;
+}
+
+.xkharbor .hb-slots i {
+  flex: 1;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--hb-line);
+}
+
+.xkharbor .hb-slots i.is-busy {
+  background: var(--hb-green);
+}
+
+.xkharbor .hb-slots i.is-full {
+  background: var(--hb-gold);
+}
+
+.xkharbor .hb-slots i.is-offline {
+  background: var(--hb-hot);
+}
+
+.xkharbor .hb-engine-tasks {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+/* ── 过夜派发（NightDispatchView） ── */
+
+.xkharbor .hb-night .hb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 560;
+}
+
+.xkharbor .hb-night .hb-field > small {
+  font-weight: 400;
+}
+
+.xkharbor .hb-night-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.xkharbor .hb-readiness-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.xkharbor .hb-readiness-item.is-blocker {
+  background: var(--hb-hot-soft);
+  color: var(--hb-hot);
+  border: 1px solid color-mix(in srgb, var(--hb-hot) 28%, var(--hb-line));
+}
+
+.xkharbor .hb-readiness-item.is-warning {
+  background: var(--hb-gold-soft);
+  color: var(--hb-gold);
+  border: 1px solid color-mix(in srgb, var(--hb-gold) 28%, var(--hb-line));
+}
+
+.xkharbor .hb-readiness-item.is-ok {
+  background: var(--hb-green-soft);
+  color: var(--hb-green);
+  border: 1px solid color-mix(in srgb, var(--hb-green) 24%, var(--hb-line));
+}
+
+.xkharbor .hb-readiness-item svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+/* ── 活动记录（ActivityView） ── */
+
+.xkharbor .hb-activity-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.xkharbor .hb-activity-search {
+  min-width: 180px;
+  max-width: 260px;
+  flex: 1 1 180px;
+}
+
+.xkharbor .hb-activity-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 15px;
+  font-size: 13px;
+}
+
+.xkharbor .hb-activity-item + .hb-activity-item {
+  border-top: 1px solid var(--hb-line);
+}
+
+.xkharbor .hb-activity-time {
+  font-size: 11.5px;
+  color: var(--hb-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.xkharbor .hb-activity-seq {
+  font-family: var(--hb-mono);
+  font-size: 11px;
+  color: var(--hb-dim);
+}
+
+/* ── 5 档响应式断点（对齐 320 / 375 / 736 / 1024 / 1440px，零横向溢出） ── */
+
+@container (max-width: 930px) {
+  .xkharbor .hb-dispatch-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .xkharbor .hb-homegrid {
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    gap: 16px;
+  }
+  .xkharbor .hb-decisions {
+    gap: 9px;
+  }
+}
+
+@container (max-width: 720px) {
+  .xkharbor .hb-homegrid {
+    grid-template-columns: 1fr;
+  }
+  .xkharbor .hb-decisions {
+    grid-template-columns: 1fr;
+  }
+  .xkharbor .hb-night-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .xkharbor .hb-scene .hb-hello {
+    max-width: 100%;
+  }
+}
+
+@container (max-width: 620px) {
+  .xkharbor .hb-viewport {
+    height: auto;
+    display: block;
+    overflow: auto;
+    touch-action: auto;
+    cursor: auto;
+  }
+  .xkharbor .hb-boardarea {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 16px;
+    padding: 14px 12px;
+    min-width: 0;
+    transform: none !important;
+  }
+  .xkharbor .hb-stationcol {
+    max-width: none;
+    min-width: 0;
+    width: 100%;
+  }
+  .xkharbor svg.hb-wirelayer {
+    display: none;
+  }
+  .xkharbor .hb-viewkeys {
+    display: none;
+  }
+  .xkharbor .hb-timesheet {
+    grid-template-columns: 88px minmax(0, 1fr);
+    gap: 8px 8px;
+    padding: 12px 10px;
+  }
+  .xkharbor .hb-timekey {
+    font-size: 11px;
+    padding: 5px 6px;
+  }
+  .xkharbor .hb-insactions {
+    margin-left: 0;
+  }
+  .xkharbor .hb-scrub-caption {
+    min-width: 0;
+    max-width: none;
+    width: 100%;
+  }
+}
+
+@container (max-width: 520px) {
+  .xkharbor .hb-scene {
+    padding: 15px 13px;
+    gap: 12px;
+  }
+  .xkharbor .hb-scene::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: linear-gradient(
+      90deg,
+      var(--hb-scene-veil) 8%,
+      color-mix(in srgb, var(--hb-scene-veil) 86%, transparent) 58%,
+      transparent 96%
+    );
+  }
+  .xkharbor .hb-scene h1 {
+    font-size: 20px;
+  }
+  .xkharbor .hb-project-cards {
+    grid-template-columns: 1fr;
+  }
+  .xkharbor .hb-dispatch-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .xkharbor .hb-dispatch-stats .hb-stat-card {
+    padding: 11px;
+  }
+  .xkharbor .hb-dispatch-stats .hb-stat-card-val {
+    font-size: 18px;
+  }
+  .xkharbor .hb-slots {
+    width: 100%;
+  }
+}
+
+@container (max-width: 390px) {
+  .xkharbor .hb-dispatch-stats {
+    grid-template-columns: 1fr;
+  }
+  .xkharbor .hb-axislabels small:nth-child(2),
+  .xkharbor .hb-axislabels small:nth-child(3) {
+    display: none;
+  }
+  .xkharbor .hb-activity-item {
+    flex-direction: column;
+    gap: 6px;
+  }
+}
