@@ -1,0 +1,1076 @@
+/*
+ * Harbor 交付中心与交付审阅工作区样式（T018）：
+ * - 作用域严格限定在 `.xkharbor` 与 `.xkharbor-modal`，绝不污染旧壳样式；
+ * - 仅基于 harbor-base.css 定义的显式 `:root[data-theme]` 语义变量（兼容全部 macOS WKWebView）；
+ * - 桌面严格 2 栏审阅（1.45fr 1fr），窄屏（≤925px）自动堆叠且全宽度零横向溢出。
+ */
+
+/* ── 共享 Diff 增删着色 ── */
+
+.xkharbor .hb-diff-add,
+.xkharbor-modal .hb-diff-add {
+  color: var(--hb-green);
+  font-weight: 600;
+}
+
+.xkharbor .hb-diff-del,
+.xkharbor-modal .hb-diff-del {
+  color: var(--hb-hot);
+  font-weight: 600;
+}
+
+.xkharbor .hb-file-code,
+.xkharbor-modal .hb-file-code {
+  font-family: var(--hb-mono);
+  font-size: 12px;
+  color: var(--hb-ink);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* ── 交付中心（DeliverablesView） ── */
+
+.xkharbor .hb-deliv-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.xkharbor .hb-deliv-ready-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.xkharbor .hb-deliv-ready-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--hb-mint);
+  border: 1px solid color-mix(in srgb, var(--hb-green) 26%, var(--hb-line));
+  color: var(--hb-ink);
+}
+
+.xkharbor .hb-deliv-ready-bar.is-frozen {
+  background: var(--hb-hot-soft);
+  border-color: color-mix(in srgb, var(--hb-hot) 32%, var(--hb-line));
+}
+
+.xkharbor .hb-deliv-ready-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.xkharbor .hb-deliv-ready-main strong {
+  display: block;
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.xkharbor .hb-deliv-ready-main small {
+  display: block;
+  margin-top: 2px;
+}
+
+.xkharbor .hb-deliv-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.xkharbor .hb-deliv-toolbar .hb-tabs {
+  margin: 0;
+}
+
+.xkharbor .hb-deliv-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.xkharbor .hb-deliv-filter select {
+  min-width: 148px;
+  max-width: 240px;
+  padding: 6px 10px;
+}
+
+.xkharbor .hb-deliv-stats {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--hb-dim);
+}
+
+.xkharbor .hb-deliv-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 15px 16px;
+  flex-wrap: wrap;
+  transition: background 0.14s ease;
+}
+
+.xkharbor .hb-deliv-item + .hb-deliv-item {
+  border-top: 1px solid var(--hb-line);
+}
+
+.xkharbor .hb-deliv-item:hover {
+  background: color-mix(in srgb, var(--hb-sub) 60%, var(--hb-panel));
+}
+
+.xkharbor .hb-deliv-item-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.xkharbor .hb-deliv-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.xkharbor .hb-deliv-item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.xkharbor .hb-deliv-item-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--hb-ink);
+  overflow-wrap: anywhere;
+}
+
+.xkharbor .hb-deliv-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--hb-dim);
+}
+
+.xkharbor .hb-deliv-item-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.xkharbor .hb-deliv-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: none;
+  margin-left: auto;
+}
+
+/* ── 交付审阅工作区（ReviewWorkspace） ── */
+
+.xkharbor .hb-review-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.xkharbor .hb-review-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.xkharbor .hb-review-title-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.xkharbor .hb-review-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.xkharbor .hb-review-title-row h1 {
+  font-size: 22px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.xkharbor .hb-review-sha {
+  font-family: var(--hb-mono);
+  font-size: 12px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--hb-sub);
+  border: 1px solid var(--hb-line);
+  color: var(--hb-dim);
+}
+
+.xkharbor .hb-review-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--hb-dim);
+}
+
+.xkharbor .hb-review-nav-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: none;
+}
+
+/* 顶部客观验证摘要条（对齐 Harbor proofstrip 视觉，全部来自 Daemon 实测） */
+
+.xkharbor .hb-proofstrip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  border: 1px solid var(--hb-line);
+  background: var(--hb-sub);
+  color: var(--hb-ink);
+}
+
+.xkharbor .hb-proofstrip.tone-green {
+  background: var(--hb-mint);
+  border-color: color-mix(in srgb, var(--hb-green) 26%, var(--hb-line));
+  color: var(--hb-green);
+}
+
+.xkharbor .hb-proofstrip.tone-hot {
+  background: var(--hb-hot-soft);
+  border-color: color-mix(in srgb, var(--hb-hot) 28%, var(--hb-line));
+  color: var(--hb-hot);
+}
+
+.xkharbor .hb-proofstrip.tone-gold {
+  background: var(--hb-gold-soft);
+  border-color: color-mix(in srgb, var(--hb-gold) 28%, var(--hb-line));
+  color: var(--hb-gold);
+}
+
+.xkharbor .hb-proofstrip-cmd {
+  font-family: var(--hb-mono);
+  font-size: 12px;
+  opacity: 0.9;
+  overflow-wrap: anywhere;
+}
+
+.xkharbor .hb-proofstrip-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.xkharbor .hb-review-readonly-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 13px;
+  border-radius: 10px;
+  background: var(--hb-sub);
+  border: 1px solid var(--hb-line);
+  font-size: 12.5px;
+  color: var(--hb-dim);
+}
+
+.xkharbor .hb-review-flash {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-radius: 11px;
+  background: var(--hb-mint);
+  border: 1px solid color-mix(in srgb, var(--hb-green) 28%, var(--hb-line));
+  color: var(--hb-green);
+  font-size: 13px;
+}
+
+/* ── 严格 2 栏 Harbor 审阅布局（桌面 1.45fr 1fr，窄屏单栏堆叠） ── */
+
+.xkharbor .hb-review-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 18px;
+}
+
+.xkharbor .hb-review-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.xkharbor .hb-review-aside {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* ── 左栏：多文件 Diff 与行级批注 ── */
+
+.xkharbor .hb-diff-card {
+  background: var(--hb-panel);
+  border: 1px solid var(--hb-line);
+  border-radius: var(--hb-curve);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.xkharbor .hb-diff-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--hb-line);
+  background: var(--hb-sub);
+}
+
+.xkharbor .hb-diff-split {
+  display: grid;
+  grid-template-columns: minmax(160px, 215px) minmax(0, 1fr);
+  min-height: 220px;
+}
+
+.xkharbor .hb-diff-files {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px;
+  border-right: 1px solid var(--hb-line);
+  background: var(--hb-glass);
+  max-height: 620px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.xkharbor .hb-diff-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 7px 8px;
+  border-radius: 8px;
+  font-family: var(--hb-mono);
+  font-size: 12px;
+  color: var(--hb-dim);
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.xkharbor .hb-diff-file:hover {
+  background: var(--hb-hover);
+  color: var(--hb-ink);
+}
+
+.xkharbor .hb-diff-file.is-active {
+  background: var(--hb-panel);
+  border-color: color-mix(in srgb, var(--hb-green) 45%, var(--hb-line));
+  color: var(--hb-ink);
+  font-weight: 600;
+}
+
+.xkharbor .hb-diff-file.is-outside {
+  border-color: color-mix(in srgb, var(--hb-hot) 35%, transparent);
+}
+
+.xkharbor .hb-diff-file-path {
+  flex: 1;
+  min-width: 0;
+}
+
+.xkharbor .hb-diff-file-meta {
+  flex: none;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.xkharbor .hb-diff-out-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--hb-hot);
+  flex: none;
+}
+
+.xkharbor .hb-diff-count {
+  flex: none;
+  font-family: var(--hb-font);
+  font-size: 11px;
+  font-weight: 620;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--hb-tint);
+  color: var(--hb-green);
+  line-height: 17px;
+}
+
+.xkharbor .hb-diff-pane {
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: auto;
+  max-height: 620px;
+  background: var(--hb-panel);
+}
+
+.xkharbor .hb-diff-notice {
+  padding: 20px 16px;
+  font-size: 13px;
+  color: var(--hb-dim);
+}
+
+.xkharbor .hb-diff-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-family: var(--hb-mono);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.xkharbor .hb-diff-table td {
+  padding: 1px 7px;
+  vertical-align: top;
+}
+
+.xkharbor .hb-diff-table .ln {
+  width: 1%;
+  text-align: right;
+  color: var(--hb-dim);
+  user-select: none;
+  white-space: nowrap;
+  padding: 1px 5px;
+  opacity: 0.78;
+}
+
+.xkharbor .hb-diff-table .sign {
+  width: 1%;
+  color: var(--hb-dim);
+  user-select: none;
+  text-align: center;
+}
+
+.xkharbor .hb-diff-table .code {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  color: var(--hb-ink);
+}
+
+.xkharbor .hb-diff-table .diff-hunk td {
+  background: var(--hb-sub);
+  color: var(--hb-dim);
+  padding: 5px 10px;
+  font-size: 11.5px;
+  border-top: 1px solid var(--hb-line);
+  border-bottom: 1px solid var(--hb-line);
+}
+
+.xkharbor .hb-diff-table .diff-line.add {
+  background: color-mix(in srgb, var(--hb-green) 11%, var(--hb-panel));
+}
+
+.xkharbor .hb-diff-table .diff-line.del {
+  background: color-mix(in srgb, var(--hb-hot) 10%, var(--hb-panel));
+}
+
+.xkharbor .hb-diff-table .diff-line.selected {
+  background: var(--hb-cold-soft);
+  box-shadow: inset 3px 0 0 var(--hb-cold);
+}
+
+.xkharbor .hb-diff-table .ln-btn {
+  border: 0;
+  background: transparent;
+  padding: 0 3px;
+  min-width: 2.3em;
+  text-align: right;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.xkharbor .hb-diff-table .ln-btn:hover {
+  color: var(--hb-green);
+  background: var(--hb-tint);
+}
+
+.xkharbor .hb-diff-table .diff-comment-row td {
+  padding: 8px 12px;
+  background: var(--hb-glass);
+  border-top: 1px solid var(--hb-line);
+  border-bottom: 1px solid var(--hb-line);
+}
+
+.xkharbor .hb-diff-comment {
+  border: 1px solid var(--hb-line);
+  border-left: 3px solid var(--hb-green);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--hb-panel);
+  font-family: var(--hb-font);
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.xkharbor .hb-diff-comment.editing {
+  border-left-color: var(--hb-cold);
+}
+
+.xkharbor .hb-diff-comment textarea {
+  width: 100%;
+  min-height: 60px;
+  resize: vertical;
+}
+
+.xkharbor .hb-pre-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+/* ── 左栏底部：审阅操作与提交区 ── */
+
+.xkharbor .hb-review-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 15px 16px;
+  background: var(--hb-panel);
+  border: 1px solid var(--hb-line);
+  border-radius: var(--hb-curve);
+  box-shadow: var(--hb-shadow);
+}
+
+.xkharbor .hb-review-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.xkharbor .hb-review-bar textarea {
+  width: 100%;
+  min-height: 64px;
+  resize: vertical;
+}
+
+.xkharbor .hb-review-bar-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
+.xkharbor .hb-review-reason-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--hb-dim);
+  flex-wrap: wrap;
+}
+
+.xkharbor .hb-review-reason-wrap select {
+  padding: 5px 9px;
+  font-size: 12.5px;
+}
+
+.xkharbor .hb-review-remember {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--hb-ink);
+  cursor: pointer;
+}
+
+.xkharbor .hb-review-bar-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.xkharbor .hb-review-conflict {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--hb-hot-soft);
+  border: 1px solid color-mix(in srgb, var(--hb-hot) 28%, var(--hb-line));
+  color: var(--hb-hot);
+  font-size: 12.5px;
+}
+
+.xkharbor .hb-worktree-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  border-top: 1px solid var(--hb-line);
+  background: var(--hb-sub);
+  font-size: 12px;
+  color: var(--hb-dim);
+}
+
+/* ── 历次审阅批注记录 ── */
+
+.xkharbor .hb-review-history {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.xkharbor .hb-review-round {
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.xkharbor .hb-review-round + .hb-review-round {
+  border-top: 1px solid var(--hb-line);
+}
+
+.xkharbor .hb-review-round-list {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.xkharbor .hb-review-history-item {
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--hb-sub);
+  border: 1px solid var(--hb-line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.xkharbor .hb-review-history-item.outdated {
+  opacity: 0.62;
+  border-style: dashed;
+}
+
+.xkharbor .hb-review-quote {
+  font-family: var(--hb-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--hb-panel);
+  border: 1px solid var(--hb-line);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  color: var(--hb-dim);
+}
+
+/* ── 右栏：真实 Daemon 客观证据栏 ── */
+
+.xkharbor .hb-evidence-card {
+  background: var(--hb-panel);
+  border: 1px solid var(--hb-line);
+  border-radius: var(--hb-curve);
+  overflow: hidden;
+}
+
+.xkharbor .hb-evidence-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 15px;
+  border-bottom: 1px solid var(--hb-line);
+  background: var(--hb-sub);
+}
+
+.xkharbor .hb-evidence-head h2 {
+  font-size: 13.5px;
+  font-weight: 620;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.xkharbor .hb-evidence-body {
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.xkharbor .hb-evidence-pre {
+  font-family: var(--hb-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--hb-sub);
+  border: 1px solid var(--hb-line);
+  color: var(--hb-ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  max-height: 280px;
+  overflow: auto;
+}
+
+.xkharbor .hb-owned-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.xkharbor .hb-owned-chip {
+  font-family: var(--hb-mono);
+  font-size: 11.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--hb-sub);
+  border: 1px solid var(--hb-line);
+  color: var(--hb-ink);
+  overflow-wrap: anywhere;
+}
+
+.xkharbor .hb-diff-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.xkharbor .hb-evidence-files {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.xkharbor .hb-evidence-file-row {
+  border: 1px solid var(--hb-line);
+  border-radius: 9px;
+  background: var(--hb-glass);
+  overflow: hidden;
+}
+
+.xkharbor .hb-evidence-file-row.is-active {
+  border-color: color-mix(in srgb, var(--hb-green) 45%, var(--hb-line));
+  background: var(--hb-mint);
+}
+
+.xkharbor .hb-evidence-file-row.is-outside {
+  border-color: color-mix(in srgb, var(--hb-hot) 45%, var(--hb-line));
+  background: var(--hb-hot-soft);
+}
+
+.xkharbor .hb-evidence-file-btn,
+.xkharbor .hb-evidence-file-static {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  background: transparent;
+  border: 0;
+  text-align: left;
+}
+
+.xkharbor .hb-evidence-file-btn {
+  cursor: pointer;
+}
+
+.xkharbor .hb-evidence-file-btn:hover {
+  background: var(--hb-hover);
+}
+
+.xkharbor .hb-evidence-file-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.xkharbor .hb-evidence-file-stat {
+  flex: none;
+  white-space: nowrap;
+  padding-top: 1px;
+}
+
+.xkharbor .hb-evidence-alert-list {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.xkharbor .hb-evidence-alert-item {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  background: var(--hb-hot-soft);
+  border: 1px solid color-mix(in srgb, var(--hb-hot) 25%, var(--hb-line));
+  color: var(--hb-hot);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.xkharbor .hb-evidence-alert-item.tone-gold {
+  background: var(--hb-gold-soft);
+  border-color: color-mix(in srgb, var(--hb-gold) 28%, var(--hb-line));
+  color: var(--hb-gold);
+}
+
+.xkharbor .hb-evidence-ok {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--hb-mint);
+  color: var(--hb-green);
+  font-size: 12.5px;
+}
+
+.xkharbor .hb-path-hints-box {
+  padding-top: 8px;
+  border-top: 1px dashed var(--hb-line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* ── 员工自述（物理分隔、未经核实） ── */
+
+.xkharbor .hb-untrusted-card {
+  background: var(--hb-panel);
+  border: 1px dashed color-mix(in srgb, var(--hb-gold) 48%, var(--hb-line));
+  border-radius: var(--hb-curve);
+  overflow: hidden;
+}
+
+.xkharbor .hb-untrusted-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 15px;
+  background: var(--hb-gold-soft);
+  border-bottom: 1px dashed color-mix(in srgb, var(--hb-gold) 36%, var(--hb-line));
+  color: var(--hb-gold);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.xkharbor .hb-untrusted-body {
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.xkharbor .hb-untrusted-list {
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+}
+
+.xkharbor .hb-m2-note {
+  font-size: 12px;
+  color: var(--hb-dim);
+  padding: 2px 4px;
+  line-height: 1.55;
+}
+
+/* ── 知悉风险二次确认弹窗（原生 <dialog className="xkharbor-modal hb-modal">） ── */
+
+.xkharbor-modal .hb-consent-list {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.xkharbor-modal .hb-consent-reason {
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--hb-hot-soft);
+  border: 1px solid color-mix(in srgb, var(--hb-hot) 26%, var(--hb-line));
+  color: var(--hb-hot);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.xkharbor-modal .hb-consent-reason.tone-gold {
+  background: var(--hb-gold-soft);
+  border-color: color-mix(in srgb, var(--hb-gold) 28%, var(--hb-line));
+  color: var(--hb-gold);
+}
+
+.xkharbor-modal .hb-consent-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: var(--hb-sub);
+  border: 1px solid var(--hb-line);
+  font-size: 13px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.xkharbor-modal .hb-consent-check input[type='checkbox'] {
+  margin-top: 3px;
+  flex: none;
+}
+
+/* ── 响应式断点（兼容 320 / 375 / 736 / 1024 / 1440px，零横向溢出） ── */
+
+@container (max-width: 1120px) {
+  .xkharbor .hb-diff-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .xkharbor .hb-diff-files {
+    flex-direction: row;
+    flex-wrap: wrap;
+    border-right: 0;
+    border-bottom: 1px solid var(--hb-line);
+    max-height: 168px;
+    gap: 5px;
+  }
+  .xkharbor .hb-diff-file {
+    width: auto;
+    max-width: 100%;
+  }
+}
+
+@container (max-width: 925px) {
+  .xkharbor .hb-review-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 925px) {
+  .xkharbor .hb-review-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 675px) {
+  .xkharbor .hb-deliv-item {
+    padding: 13px 12px;
+  }
+  .xkharbor .hb-deliv-item-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+  .xkharbor .hb-review-title-row h1 {
+    font-size: 19px;
+  }
+  .xkharbor .hb-proofstrip-right {
+    margin-left: 0;
+    width: 100%;
+  }
+  .xkharbor .hb-review-bar-actions {
+    justify-content: stretch;
+  }
+  .xkharbor .hb-review-bar-actions .hb-btn {
+    flex: 1 1 auto;
+  }
+}
+
+@container (max-width: 520px) {
+  .xkharbor .hb-deliv-filter {
+    width: 100%;
+  }
+  .xkharbor .hb-deliv-filter select {
+    flex: 1;
+    min-width: 0;
+    max-width: none;
+  }
+  .xkharbor .hb-diff-table {
+    font-size: 11.5px;
+  }
+  .xkharbor .hb-diff-table td {
+    padding: 1px 4px;
+  }
+  .xkharbor .hb-diff-table .ln {
+    padding: 1px 3px;
+  }
+  .xkharbor .hb-diff-table .diff-comment-row td {
+    padding: 6px 8px;
+  }
+}
