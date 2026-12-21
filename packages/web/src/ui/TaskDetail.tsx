@@ -7,7 +7,7 @@ import { WorktreeActions } from './HostActions.tsx';
 import { DiffFileList } from './DiffFiles.tsx';
 import { questionsOfResult } from '../lib/questions.ts';
 
-interface TaskDetailData {
+export interface TaskDetailData {
   task: TaskRow;
   pendingApproval: ApprovalRow | null;
   bossOverrides: BossOverride[];
@@ -15,7 +15,7 @@ interface TaskDetailData {
   events: StoredEvent[];
 }
 
-interface Result {
+export interface TaskResult {
   status?: string;
   summary?: string;
   changed_files?: string[];
@@ -39,7 +39,7 @@ export function TaskDetail(props: { id: string; onClose: () => void; backLabel?:
       <Loadable entry={detail} label="任务详情" retry={() => cache.invalidate(`task:${props.id}`)}>
         {(d) => {
           const t = d.task;
-          const r = (t.result ?? null) as Result | null;
+          const r = (t.result ?? null) as TaskResult | null;
           return (
             <>
               <h2>
@@ -161,7 +161,7 @@ export function TaskDetail(props: { id: string; onClose: () => void; backLabel?:
                 <ol className="events small">
                   {d.events.map((e) => (
                     <li key={e.seq}>
-                      <span className="muted">{fmtTime(e.ts)}</span> <code>{e.type}</code> {summarize(e.payload)}
+                      <span className="muted">{fmtTime(e.ts)}</span> <code>{e.type}</code> {summarizeTaskEvent(e.payload)}
                     </li>
                   ))}
                 </ol>
@@ -174,7 +174,7 @@ export function TaskDetail(props: { id: string; onClose: () => void; backLabel?:
   );
 }
 
-function summarize(payload: unknown): string {
+export function summarizeTaskEvent(payload: unknown): string {
   if (!payload || typeof payload !== 'object') return '';
   const p = payload as Record<string, unknown>;
   if (typeof p.from === 'string' && typeof p.to === 'string') {
@@ -196,7 +196,7 @@ interface ReviewRound {
 }
 
 /** 历次审阅批注（Diff 行级批注设计 §5）：按轮次列出；返工后被改动的行标「已过时」 */
-function ReviewHistory(props: { taskId: string }) {
+export function ReviewHistory(props: { taskId: string }) {
   const cache = useCache();
   const key = `task:${props.taskId}:review`;
   const data = useQuery<{ rounds: ReviewRound[] }>(key, () => apiGet<{ rounds: ReviewRound[] }>(`/api/tasks/${props.taskId}/review-comments`));

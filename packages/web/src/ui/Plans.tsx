@@ -12,7 +12,7 @@ import { PlanDagGraph } from './PlanDagGraph.tsx';
 import { PlanFrozenBanner, ProjectTrustBanner, ProjectTrustPanel } from './ProjectTrust.tsx';
 import { fmtCost, fmtDuration, fmtTokens } from './Usage.tsx';
 
-interface PathConflictWarning {
+export interface PathConflictWarning {
   readonly taskAId: string;
   readonly taskATitle: string;
   readonly taskAEmployee: string | null;
@@ -23,7 +23,7 @@ interface PathConflictWarning {
   readonly suggestion: string;
 }
 
-interface PlanData {
+export interface PlanData {
   plan: PlanRow;
   tasks: TaskRow[];
   pathConflicts?: PathConflictWarning[];

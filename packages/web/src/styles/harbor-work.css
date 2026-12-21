@@ -1,0 +1,1323 @@
+/*
+ * Harbor 业务工作区样式（T017：收件箱 / 项目与任务 / 三泳道看板 / 计划详情 / 合并确认弹窗 / 任务详情弹窗 / 执行权限与安全治理）：
+ * - 作用域严格限定 `.xkharbor` 与 `.xkharbor-modal`，不依赖 CSS 混合主题函数；
+ * - 全部使用 harbor-base.css 的 `--hb-*` 语义变量，天然适配 Clay / 浅色 / 深色 / 跟随系统；
+ * - 覆盖 320 / 375 / 736 / 1024 / 1440px 5 档响应式断点，确保主容器与模态框零横向溢出。
+ */
+
+/* ── 公共语义辅助（复用旧组件在 Harbor 作用域内的和谐样式） ── */
+
+.xkharbor .hb-work-page,
+.xkharbor-modal .hb-work-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.xkharbor .hb-work-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.xkharbor .hb-work-head h1 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+  font-size: 22px;
+  line-height: 1.3;
+  font-weight: 660;
+}
+
+.xkharbor .hb-work-head p {
+  margin-top: 4px;
+  color: var(--hb-dim);
+  font-size: 13px;
+}
+
+.xkharbor .hb-xbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.xkharbor .hb-stats-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.xkharbor .hb-stat-card {
+  background: var(--hb-panel);
+  border: 1px solid var(--hb-line);
+  border-radius: var(--hb-curve);
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.xkharbor .hb-stat-card.is-hot {
+  background: var(--hb-hot-soft);
+  border-color: color-mix(in srgb, var(--hb-hot) 32%, var(--hb-line));
+}
+
+.xkharbor .hb-stat-card.is-gold {
+  background: var(--hb-gold-soft);
+  border-color: color-mix(in srgb, var(--hb-gold) 32%, var(--hb-line));
+}
+
+.xkharbor .hb-stat-card.is-green {
+  background: var(--hb-mint);
+  border-color: color-mix(in srgb, var(--hb-green) 26%, var(--hb-line));
+}
+
+.xkharbor .hb-stat-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--hb-dim);
+}
+
+.xkharbor .hb-stat-val {
+  font-size: 24px;
+  line-height: 1.2;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+}
+
+.xkharbor .hb-stat-note {
+  font-size: 11.5px;
+  color: var(--hb-dim);
+}
+
+.xkharbor .hb-pre,
+.xkharbor-modal .hb-pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.xkharbor .hb-codeblock,
+.xkharbor-modal .hb-codeblock {
+  font-family: var(--hb-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  background: var(--hb-sub);
+  border: 1px solid var(--hb-line);
+  border-radius: 9px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+.xkharbor code,
+.xkharbor-modal code {
+  font-family: var(--hb-mono);
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--hb-sub);
+  border: 1px solid color-mix(in srgb, var(--hb-line) 80%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.xkharbor pre code,
+.xkharbor-modal pre code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.xkharbor .hb-field,
+.xkharbor-modal .hb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--hb-ink);
+}
+
+.xkharbor .hb-field small,
+.xkharbor-modal .hb-field small {
+  font-weight: 400;
+}
+
+.xkharbor .hb-notice,
+.xkharbor-modal .hb-notice {
+  background: var(--hb-gold-soft);
+  border: 1px solid color-mix(in srgb, var(--hb-gold) 30%, var(--hb-line));
+  color: var(--hb-ink);
+  border-radius: 11px;
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.xkharbor .hb-notice-title,
+.xkharbor-modal .hb-notice-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--hb-gold);
+  font-weight: 620;
+}
+
+.xkharbor .hb-danger-box,
+.xkharbor-modal .hb-danger-box {
+  background: var(--hb-hot-soft);
+  border: 1px solid color-mix(in srgb, var(--hb-hot) 32%, var(--hb-line));
+  color: var(--hb-ink);
+  border-radius: 11px;
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.xkharbor .hb-danger-title,
+.xkharbor-modal .hb-danger-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--hb-hot);
+  font-weight: 640;
+}
+
+.xkharbor .hb-ok-box,
+.xkharbor-modal .hb-ok-box {
+  background: var(--hb-mint);
+  border: 1px solid color-mix(in srgb, var(--hb-green) 26%, var(--hb-line));
+  color: var(--hb-ink);
+  border-radius: 11px;
+  padding: 11px 14px;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.xkharbor .hb-ok-title,
+.xkharbor-modal .hb-ok-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--hb-green);
+  font-weight: 620;
+}
+
+/* 兼容复用的 common/QuestionForm/ActionBar/DiffFiles/ProjectTrust 类在 Harbor 中的视觉表现 */
+
+.xkharbor .error,
+.xkharbor-modal .error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--hb-hot-soft);
+  border: 1px solid color-mix(in srgb, var(--hb-hot) 32%, var(--hb-line));
+  color: var(--hb-hot);
+  font-size: 12.5px;
+}
+
+.xkharbor .warn,
+.xkharbor-modal .warn {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--hb-gold-soft);
+  border: 1px solid color-mix(in srgb, var(--hb-gold) 30%, var(--hb-line));
+  color: var(--hb-gold);
+  font-size: 12.5px;
+}
+
+.xkharbor .muted,
+.xkharbor-modal .muted {
+  color: var(--hb-dim);
+}
+
+.xkharbor .small,
+.xkharbor-modal .small {
+  font-size: 12px;
+}
+
+.xkharbor .row,
+.xkharbor-modal .row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.xkharbor .badge,
+.xkharbor-modal .badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-weight: 580;
+  white-space: nowrap;
+  background: var(--hb-sub);
+  color: var(--hb-dim);
+}
+
+.xkharbor .badge.tone-done,
+.xkharbor-modal .badge.tone-done {
+  background: var(--hb-mint);
+  color: var(--hb-green);
+}
+
+.xkharbor .badge.tone-active,
+.xkharbor-modal .badge.tone-active {
+  background: var(--hb-cold-soft);
+  color: var(--hb-cold);
+}
+
+.xkharbor .badge.tone-attention,
+.xkharbor-modal .badge.tone-attention {
+  background: var(--hb-gold-soft);
+  color: var(--hb-gold);
+}
+
+.xkharbor .badge.tone-bad,
+.xkharbor-modal .badge.tone-bad {
+  background: var(--hb-hot-soft);
+  color: var(--hb-hot);
+}
+
+.xkharbor .tag-mini,
+.xkharbor-modal .tag-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--hb-sub);
+  color: var(--hb-dim);
+  border: 1px solid var(--hb-line);
+}
+
+.xkharbor .tag-mini.accent,
+.xkharbor-modal .tag-mini.accent {
+  background: var(--hb-tint);
+  color: var(--hb-green);
+  border-color: color-mix(in srgb, var(--hb-green) 26%, var(--hb-line));
+}
+
+.xkharbor .tag-mini.danger,
+.xkharbor-modal .tag-mini.danger {
+  background: var(--hb-hot-soft);
+  color: var(--hb-hot);
+  border-color: color-mix(in srgb, var(--hb-hot) 28%, var(--hb-line));
+}
+
+.xkharbor .actions,
+.xkharbor-modal .actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.xkharbor .actions button,
+.xkharbor-modal .actions button,
+.xkharbor .question-form button,
+.xkharbor-modal .question-form button,
+.xkharbor .frozen-box button,
+.xkharbor-modal .frozen-box button,
+.xkharbor .trust-panel-wrap button,
+.xkharbor-modal .trust-panel-wrap button,
+.xkharbor .trust-banner button {
+  border: 1px solid var(--hb-line);
+  background: var(--hb-panel);
+  color: var(--hb-ink);
+  border-radius: 8px;
+  padding: 6px 11px;
+  font-size: 12.5px;
+  font-weight: 540;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.xkharbor .actions button:hover:not(:disabled),
+.xkharbor-modal .actions button:hover:not(:disabled),
+.xkharbor .question-form button:hover:not(:disabled),
+.xkharbor-modal .question-form button:hover:not(:disabled),
+.xkharbor .trust-panel-wrap button:hover:not(:disabled),
+.xkharbor .trust-banner button:hover:not(:disabled) {
+  border-color: var(--hb-green);
+  color: var(--hb-green);
+}
+
+.xkharbor .actions button.primary,
+.xkharbor-modal .actions button.primary,
+.xkharbor .question-form button.primary,
+.xkharbor-modal .question-form button.primary {
+  background: var(--hb-green);
+  border-color: var(--hb-green);
+  color: var(--hb-bg);
+}
+
+.xkharbor .actions button.primary:hover:not(:disabled),
+.xkharbor-modal .actions button.primary:hover:not(:disabled),
+.xkharbor .question-form button.primary:hover:not(:disabled),
+.xkharbor-modal .question-form button.primary:hover:not(:disabled) {
+  color: var(--hb-bg);
+  filter: brightness(1.08);
+}
+
+.xkharbor .actions button.danger,
+.xkharbor-modal .actions button.danger,
+.xkharbor .frozen-box button.danger,
+.xkharbor-modal .frozen-box button.danger,
+.xkharbor .trust-panel-wrap button.danger,
+.xkharbor .trust-banner button.danger {
+  background: var(--hb-hot);
+  border-color: var(--hb-hot);
+  color: var(--hb-bg);
+}
+
+.xkharbor .actions button.danger:hover:not(:disabled),
+.xkharbor-modal .actions button.danger:hover:not(:disabled),
+.xkharbor .frozen-box button.danger:hover:not(:disabled),
+.xkharbor .trust-panel-wrap button.danger:hover:not(:disabled),
+.xkharbor .trust-banner button.danger:hover:not(:disabled) {
+  color: var(--hb-bg);
+  filter: brightness(1.08);
+}
+
+.xkharbor button.link,
+.xkharbor-modal button.link {
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--hb-green) !important;
+  padding: 2px 4px !important;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.xkharbor button.ghost,
+.xkharbor-modal button.ghost {
+  border-color: transparent !important;
+  background: transparent !important;
+  color: var(--hb-dim) !important;
+}
+
+.xkharbor button.ghost:hover:not(:disabled),
+.xkharbor-modal button.ghost:hover:not(:disabled) {
+  background: var(--hb-hover) !important;
+  color: var(--hb-ink) !important;
+}
+
+.xkharbor .actions button:disabled,
+.xkharbor-modal .actions button:disabled,
+.xkharbor .question-form button:disabled,
+.xkharbor-modal .question-form button:disabled,
+.xkharbor .frozen-box button:disabled,
+.xkharbor .trust-panel-wrap button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.xkharbor .note-form,
+.xkharbor-modal .note-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: var(--hb-sub);
+  border: 1px solid var(--hb-line);
+}
+
+.xkharbor .question-form,
+.xkharbor-modal .question-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 11px;
+  background: var(--hb-sub);
+  border: 1px dashed color-mix(in srgb, var(--hb-gold) 45%, var(--hb-line));
+}
+
+.xkharbor .question-form .tag,
+.xkharbor-modal .question-form .tag {
+  display: inline-flex;
+  align-self: flex-start;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--hb-gold-soft);
+  color: var(--hb-gold);
+}
+
+.xkharbor .question-item,
+.xkharbor-modal .question-item {
+  border: 1px solid var(--hb-line);
+  border-radius: 9px;
+  background: var(--hb-panel);
+  padding: 10px 12px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.xkharbor .question-item legend,
+.xkharbor-modal .question-item legend {
+  font-weight: 600;
+  font-size: 13px;
+  padding: 0 4px;
+}
+
+.xkharbor .question-options,
+.xkharbor-modal .question-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.xkharbor .question-option,
+.xkharbor-modal .question-option {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 11px !important;
+  text-align: left;
+}
+
+.xkharbor .question-option.selected,
+.xkharbor-modal .question-option.selected {
+  border-color: var(--hb-green) !important;
+  background: var(--hb-tint) !important;
+  color: var(--hb-green) !important;
+}
+
+.xkharbor .json,
+.xkharbor-modal .json {
+  font-family: var(--hb-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  background: var(--hb-sub);
+  border: 1px solid var(--hb-line);
+  border-radius: 8px;
+  padding: 9px 11px;
+  overflow-x: auto;
+  max-height: 240px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.xkharbor .diff-add,
+.xkharbor-modal .diff-add {
+  color: var(--hb-green);
+  font-weight: 600;
+}
+
+.xkharbor .diff-del,
+.xkharbor-modal .diff-del {
+  color: var(--hb-hot);
+  font-weight: 600;
+}
+
+.xkharbor .diff-files ul,
+.xkharbor-modal .diff-files ul {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.xkharbor .diff-files li,
+.xkharbor-modal .diff-files li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--hb-sub);
+}
+
+/* 复用 ProjectTrustPanel / PlanFrozenBanner 在 Harbor 下的样式适配 */
+
+.xkharbor .trust-panel-wrap {
+  background: var(--hb-panel);
+  border: 1px solid var(--hb-line);
+  border-radius: var(--hb-curve);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.xkharbor .trust-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.xkharbor .trust-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.xkharbor .trust-alert-box,
+.xkharbor .frozen-box {
+  background: var(--hb-hot-soft);
+  border: 1px solid color-mix(in srgb, var(--hb-hot) 32%, var(--hb-line));
+  border-radius: 11px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.xkharbor .trust-alert-title,
+.xkharbor .frozen-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--hb-hot);
+  font-weight: 630;
+  font-size: 13px;
+}
+
+.xkharbor .frozen-reason {
+  font-family: var(--hb-mono);
+  font-size: 12px;
+  background: var(--hb-panel);
+  border: 1px solid color-mix(in srgb, var(--hb-hot) 25%, var(--hb-line));
+  border-radius: 8px;
+  padding: 9px 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.xkharbor .trust-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--hb-hot-soft);
+  color: var(--hb-hot);
+  border: 1px solid color-mix(in srgb, var(--hb-hot) 30%, var(--hb-line));
+}
+
+.xkharbor .trust-badge.expiring {
+  background: var(--hb-hot);
+  color: var(--hb-bg);
+}
+
+.xkharbor .trust-badge-lease {
+  font-weight: 500;
+  opacity: 0.92;
+}
+
+.xkharbor .confirm-box {
+  background: var(--hb-sub);
+  border: 1px solid color-mix(in srgb, var(--hb-hot) 30%, var(--hb-line));
+  border-radius: 11px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.xkharbor .trust-guard-list {
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--hb-dim);
+  line-height: 1.55;
+}
+
+.xkharbor .trust-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-radius: 11px;
+  background: var(--hb-hot-soft);
+  border: 1px solid color-mix(in srgb, var(--hb-hot) 30%, var(--hb-line));
+}
+
+.xkharbor .trust-banner-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ── 1. 收件箱（InboxView） ── */
+
+.xkharbor .hb-inbox-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.xkharbor .hb-inbox-card {
+  background: var(--hb-panel);
+  border: 1px solid var(--hb-line);
+  border-left: 3.5px solid var(--hb-green);
+  border-radius: var(--hb-curve);
+  padding: 15px 17px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  box-shadow: 0 2px 6px rgba(16, 28, 37, 0.025);
+}
+
+.xkharbor .hb-inbox-card.kind-approval,
+.xkharbor .hb-inbox-card.kind-plan_frozen {
+  border-left-color: var(--hb-hot);
+}
+
+.xkharbor .hb-inbox-card.kind-question,
+.xkharbor .hb-inbox-card.kind-automation {
+  border-left-color: var(--hb-gold);
+}
+
+.xkharbor .hb-inbox-card.kind-proposal {
+  border-left-color: var(--hb-cold);
+}
+
+.xkharbor .hb-inbox-card.kind-plan_gate,
+.xkharbor .hb-inbox-card.kind-acceptance {
+  border-left-color: var(--hb-green);
+}
+
+.xkharbor .hb-inbox-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.xkharbor .hb-inbox-card-title {
+  font-size: 14.5px;
+  font-weight: 620;
+  color: var(--hb-ink);
+  flex: 1;
+  min-width: 140px;
+}
+
+.xkharbor .hb-approval-box {
+  background: var(--hb-hot-soft);
+  border: 1px solid color-mix(in srgb, var(--hb-hot) 28%, var(--hb-line));
+  border-radius: 10px;
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.xkharbor .hb-trust-strip {
+  background: var(--hb-hot-soft);
+  border: 1px solid color-mix(in srgb, var(--hb-hot) 32%, var(--hb-line));
+  border-radius: var(--hb-curve);
+  padding: 13px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.xkharbor .hb-trust-strip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: var(--hb-panel);
+  border: 1px solid color-mix(in srgb, var(--hb-hot) 22%, var(--hb-line));
+}
+
+/* ── 2. 项目与详情（ProjectsView & ProjectDetailView） ── */
+
+.xkharbor .hb-projects-grid {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.xkharbor .hb-project-card {
+  background: var(--hb-panel);
+  border: 1px solid var(--hb-line);
+  border-radius: var(--hb-curve);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.xkharbor .hb-project-card:hover {
+  border-color: color-mix(in srgb, var(--hb-green) 42%, var(--hb-line));
+  box-shadow: var(--hb-shadow);
+}
+
+.xkharbor .hb-project-card.is-unsandboxed {
+  border-color: color-mix(in srgb, var(--hb-hot) 44%, var(--hb-line));
+  background: color-mix(in srgb, var(--hb-hot) 3%, var(--hb-panel));
+}
+
+.xkharbor .hb-project-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.xkharbor .hb-project-card-title {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.xkharbor .hb-project-card-title strong {
+  font-size: 15px;
+  font-weight: 640;
+  color: var(--hb-ink);
+}
+
+.xkharbor .hb-project-card-title:hover strong {
+  color: var(--hb-green);
+}
+
+.xkharbor .hb-task-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 15px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.xkharbor .hb-task-row:hover {
+  background: var(--hb-hover);
+}
+
+.xkharbor .hb-task-row + .hb-task-row {
+  border-top: 1px solid var(--hb-line);
+}
+
+.xkharbor .hb-form-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.xkharbor .hb-form-span {
+  grid-column: 1 / -1;
+}
+
+/* ── 3. 三泳道任务看板（BoardView） ── */
+
+.xkharbor .hb-board-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.xkharbor .hb-board-matrix {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+}
+
+.xkharbor .hb-lane {
+  background: var(--hb-sub);
+  border: 1px solid var(--hb-line);
+  border-radius: var(--hb-curve);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-height: 180px;
+}
+
+.xkharbor .hb-lane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 6px;
+}
+
+.xkharbor .hb-lane-head strong {
+  font-size: 13.5px;
+  font-weight: 640;
+}
+
+.xkharbor .hb-board-card {
+  background: var(--hb-panel);
+  border: 1px solid var(--hb-line);
+  border-radius: 11px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.xkharbor .hb-board-card:hover {
+  border-color: color-mix(in srgb, var(--hb-green) 45%, var(--hb-line));
+  box-shadow: var(--hb-shadow);
+}
+
+.xkharbor .hb-board-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--hb-ink);
+  line-height: 1.4;
+}
+
+/* ── 4. 计划详情（PlanDetailView） ── */
+
+.xkharbor .hb-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--hb-dim);
+}
+
+.xkharbor .hb-plan-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 13px 16px;
+  background: var(--hb-sub);
+  border: 1px solid var(--hb-line);
+  border-radius: var(--hb-curve);
+}
+
+.xkharbor .hb-plan-summary .hb-meter {
+  min-width: 96px;
+  flex: 1;
+}
+
+.xkharbor .hb-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--hb-line);
+  border-radius: var(--hb-curve);
+  background: var(--hb-panel);
+}
+
+.xkharbor .hb-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.xkharbor .hb-table th,
+.xkharbor .hb-table td {
+  padding: 10px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--hb-line);
+  vertical-align: top;
+}
+
+.xkharbor .hb-table th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--hb-dim);
+  background: var(--hb-sub);
+  white-space: nowrap;
+}
+
+.xkharbor .hb-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.xkharbor .hb-table tbody tr.is-clickable:hover {
+  background: var(--hb-hover);
+}
+
+.xkharbor .hb-owned-paths {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.xkharbor .hb-dag-wrap {
+  background: var(--hb-panel);
+  border: 1px solid var(--hb-line);
+  border-radius: var(--hb-curve);
+  padding: 14px 16px;
+  --ok: var(--hb-green);
+  --accent: var(--hb-cold);
+  --accent-soft: var(--hb-cold-soft);
+  --accent-ring: color-mix(in srgb, var(--hb-cold) 35%, var(--hb-line));
+  --danger: var(--hb-hot);
+  --warn: var(--hb-gold);
+  --text-primary: var(--hb-ink);
+  --text-secondary: var(--hb-dim);
+  --text-muted: var(--hb-faint);
+  --bg-surface: var(--hb-panel);
+  --bg-canvas: var(--hb-sub);
+  --border-subtle: var(--hb-line);
+  --border-strong: var(--hb-wire);
+}
+
+.xkharbor .hb-dag-wrap .dag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.xkharbor .hb-dag-wrap .dag-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.xkharbor .hb-dag-wrap .dag-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 4px;
+}
+
+.xkharbor .hb-dag-wrap .dag-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.xkharbor .hb-dag-wrap .dag-node {
+  cursor: pointer;
+}
+
+/* ── 5. 合并确认弹窗（MergeConfirmModal） ── */
+
+dialog.xkharbor-modal.hb-modal.hb-merge-modal[open] {
+  width: min(680px, 94vw);
+  max-height: min(88vh, 820px);
+}
+
+.xkharbor-modal .hb-excluded-notice {
+  background: var(--hb-gold-soft);
+  border: 1px solid color-mix(in srgb, var(--hb-gold) 38%, var(--hb-line));
+  border-radius: 11px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.xkharbor-modal .hb-excluded-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--hb-gold);
+  font-weight: 640;
+  font-size: 13.5px;
+}
+
+.xkharbor-modal .hb-consent-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--hb-gold-soft);
+  border: 1px solid color-mix(in srgb, var(--hb-gold) 34%, var(--hb-line));
+  font-size: 13px;
+  font-weight: 560;
+  cursor: pointer;
+}
+
+.xkharbor-modal .hb-consent-row input[type='checkbox'] {
+  margin-top: 3px;
+  flex: none;
+}
+
+.xkharbor-modal .hb-merge-file-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.xkharbor-modal .hb-merge-file-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--hb-sub);
+  font-size: 12.5px;
+}
+
+/* ── 6. 任务详情模态框（TaskModal） ── */
+
+dialog.xkharbor-modal.hb-modal.hb-task-modal[open] {
+  width: min(740px, 94vw);
+  max-height: min(88vh, 840px);
+}
+
+.xkharbor-modal .hb-untrusted-box {
+  background: var(--hb-sub);
+  border: 1px dashed color-mix(in srgb, var(--hb-gold) 48%, var(--hb-line));
+  border-radius: 11px;
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.xkharbor-modal .hb-untrusted-tag {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 620;
+  background: var(--hb-gold-soft);
+  color: var(--hb-gold);
+}
+
+.xkharbor-modal .hb-verified-box {
+  background: var(--hb-mint);
+  border: 1px solid color-mix(in srgb, var(--hb-green) 28%, var(--hb-line));
+  border-radius: 11px;
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.xkharbor-modal .hb-verified-tag {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 620;
+  background: var(--hb-tint);
+  color: var(--hb-green);
+}
+
+.xkharbor-modal .hb-events-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+}
+
+.xkharbor-modal .hb-events-list li {
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--hb-sub);
+  overflow-wrap: anywhere;
+}
+
+.xkharbor-modal .review-round {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--hb-sub);
+  border: 1px solid var(--hb-line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.xkharbor-modal .review-round + .review-round {
+  margin-top: 8px;
+}
+
+.xkharbor-modal .review-round .quote {
+  font-family: var(--hb-mono);
+  font-size: 11.5px;
+  background: var(--hb-panel);
+  border: 1px solid var(--hb-line);
+  border-radius: 6px;
+  padding: 6px 8px;
+  margin: 4px 0;
+  overflow-x: auto;
+}
+
+.xkharbor-modal .review-round li.outdated {
+  opacity: 0.68;
+}
+
+/* ── 7. 执行权限与安全治理（TrustView） ── */
+
+.xkharbor .hb-trust-project-card {
+  background: var(--hb-panel);
+  border: 1px solid var(--hb-line);
+  border-radius: var(--hb-curve);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.xkharbor .hb-trust-project-card.is-unsandboxed {
+  border-color: color-mix(in srgb, var(--hb-hot) 44%, var(--hb-line));
+}
+
+.xkharbor .hb-trust-project-card.is-unknown {
+  border-color: color-mix(in srgb, var(--hb-gold) 44%, var(--hb-line));
+}
+
+.xkharbor .hb-mode-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.xkharbor .hb-mode-option {
+  border: 1px solid var(--hb-line);
+  background: var(--hb-sub);
+  border-radius: 11px;
+  padding: 12px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.xkharbor .hb-mode-option:hover:not(:disabled) {
+  border-color: var(--hb-green);
+}
+
+.xkharbor .hb-mode-option.is-active {
+  border-color: var(--hb-green);
+  background: var(--hb-tint);
+}
+
+.xkharbor .hb-mode-option.is-danger:hover:not(:disabled),
+.xkharbor .hb-mode-option.is-danger.is-active {
+  border-color: var(--hb-hot);
+  background: var(--hb-hot-soft);
+}
+
+.xkharbor .hb-mode-option:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ── 响应式断点（320 / 375 / 736 / 1024 / 1440px 零横向溢出） ── */
+
+@container (max-width: 930px) {
+  .xkharbor .hb-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .xkharbor .hb-board-matrix {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .xkharbor .hb-mode-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@container (max-width: 675px) {
+  .xkharbor .hb-projects-grid,
+  .xkharbor .hb-board-matrix,
+  .xkharbor .hb-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@container (max-width: 520px) {
+  .xkharbor .hb-stats-grid {
+    grid-template-columns: 1fr;
+  }
+  .xkharbor .hb-work-head h1 {
+    font-size: 19px;
+  }
+  .xkharbor .hb-inbox-card,
+  .xkharbor .hb-project-card,
+  .xkharbor .hb-trust-project-card {
+    padding: 13px;
+  }
+}
+
+@media (max-width: 635px) {
+  .xkharbor-modal .hb-form-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -19,7 +19,7 @@ import {
   type ProjectTrustFetchResult,
   type ProjectsTrustSummary,
 } from '../lib/trust.ts';
-import type { Overview, PlanRow } from '../lib/types.ts';
+import type { FreezeVerdict, Overview, PlanRow } from '../lib/types.ts';
 import { CanWrite, ErrorBox, fmtTime, Loadable } from './common.tsx';
 import { go, useAction, useCache, useQuery } from './hooks.tsx';
 import { IconAlertTriangle, IconLock, IconShieldAlert, IconShieldCheck } from './Icons.tsx';
@@ -99,13 +99,23 @@ export function UnsandboxedBadge(props: { remainingLabel?: string | null; expiri
   );
 }
 
+/** M1.5 安全冻结人工核查裁决选项（可选） */
+export const FREEZE_VERDICT_OPTIONS: ReadonlyArray<{ readonly value: '' | FreezeVerdict; readonly label: string }> = [
+  { value: '', label: '不标注核查结论（可选）' },
+  { value: 'true_positive', label: '真实异常变更（true_positive）' },
+  { value: 'false_positive', label: '误报 / 预期内变更（false_positive）' },
+  { value: 'unknown', label: '暂难判定（unknown）' },
+];
+
 /** 计划安全冻结警示横幅（供 PlanView 顶部与复用） */
-export function PlanFrozenBanner(props: { plan: Pick<PlanRow, 'id' | 'title' | 'state' | 'frozenReason'> }) {
+export function PlanFrozenBanner(props: { plan: Pick<PlanRow, 'id' | 'title' | 'state' | 'frozenReason'>; allowVerdict?: boolean }) {
   const canWrite = useContext(CanWrite);
   const { run, pending, error } = useAction();
+  const [verdict, setVerdict] = useState<'' | FreezeVerdict>('');
   if (!props.plan.frozenReason) return null;
   const unfreeze = () => {
-    void run(() => apiPost(`/api/plans/${encodeURIComponent(props.plan.id)}/unfreeze`, {}), ['inbox', 'overview', `plan:${props.plan.id}`]);
+    const body = props.allowVerdict && verdict ? { verdict } : {};
+    void run(() => apiPost(`/api/plans/${encodeURIComponent(props.plan.id)}/unfreeze`, body), ['inbox', 'overview', `plan:${props.plan.id}`, `merge-preview:${props.plan.id}`]);
   };
   return (
     <div className="frozen-box" role="alert" data-testid="plan-frozen-banner">
@@ -116,6 +126,19 @@ export function PlanFrozenBanner(props: { plan: Pick<PlanRow, 'id' | 'title' | '
       <div className="pre frozen-reason" data-testid="frozen-reason">{props.plan.frozenReason}</div>
       <div className="small muted">检测到主仓关键配置、钩子或受保护分支异常变更；请先在本地仓库核查 `git status` / `.git/config` / `.git/hooks` 与分支引用无误后，再手动解冻。</div>
       <div className="row">
+        {props.allowVerdict ? (
+          <select
+            aria-label="安全冻结人工核查结论"
+            data-testid="unfreeze-verdict-select"
+            value={verdict}
+            disabled={!canWrite || pending}
+            onChange={(e) => setVerdict(e.target.value as '' | FreezeVerdict)}
+          >
+            {FREEZE_VERDICT_OPTIONS.map((opt) => (
+              <option key={opt.value || 'none'} value={opt.value}>{opt.label}</option>
+            ))}
+          </select>
+        ) : null}
         <button type="button" className="danger" data-testid="unfreeze-plan-btn" disabled={!canWrite || pending} onClick={unfreeze}>
           <IconShieldCheck size={14} />
           {pending ? '解冻中…' : '确认核查并解冻'}
