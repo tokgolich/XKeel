@@ -19,6 +19,8 @@ import { go, useAction, useCache, useQuery } from './hooks.tsx';
 import { avatarTone, IconCheck, IconChevronDown, IconChevronRight, IconClock, IconCpu, IconImage, IconLock, IconMessage, IconPanelRight, IconPlug, IconPlus, IconRefresh, IconRocket, IconSend, IconSparkles, IconX } from './Icons.tsx';
 import { CopyButton, RichText } from './RichText.tsx';
 import { fmtDuration, fmtTokens } from './Usage.tsx';
+import { useOptionalHarborShell } from './harbor/shell-context.tsx';
+import '../styles/harbor-chat-settings.css';
 
 type Mode = 'consult' | 'dispatch';
 
@@ -26,7 +28,17 @@ export function useThreads(employeeId: string) {
   return useQuery<ThreadList>(`threads:${employeeId}`, () => apiGet<ThreadList>(`/api/employees/${encodeURIComponent(employeeId)}/threads`));
 }
 
-export function BotChatPane(props: { overview: Overview; employeeId: string; threadId: string | null; inspectorOpen: boolean; onToggleInspector: () => void; sidebarCollapsed: boolean; onExpandSidebar: () => void }) {
+export function BotChatPane(props: {
+  overview: Overview;
+  employeeId: string;
+  threadId: string | null;
+  inspectorOpen: boolean;
+  onToggleInspector: () => void;
+  sidebarCollapsed: boolean;
+  onExpandSidebar: () => void;
+  harborMode?: boolean;
+  onOpenProfile?: () => void;
+}) {
   const o = props.overview;
   const emp = o.employees.find((e) => e.id === props.employeeId);
   const cache = useCache();
@@ -41,7 +53,7 @@ export function BotChatPane(props: { overview: Overview; employeeId: string; thr
   const threadId = props.threadId ?? emp.primaryThreadId;
   const isChief = emp.id === o.chief?.id;
   return (
-    <div className="chat-pane">
+    <div className={`chat-pane ${props.harborMode ? 'hb-chat-pane' : ''}`.trim()}>
       <div className="tabbar" role="tablist" aria-label="会话" data-tauri-drag-region="">
         {props.sidebarCollapsed ? (
           <button type="button" className="icon-btn" aria-label="展开左栏" onClick={props.onExpandSidebar}>
@@ -57,6 +69,17 @@ export function BotChatPane(props: { overview: Overview; employeeId: string; thr
         <Loadable entry={threads} label="会话" retry={() => cache.invalidate(`threads:${emp.id}`)}>
           {(d) => <ThreadTabs threads={d.threads} current={threadId} employeeId={emp.id} />}
         </Loadable>
+        {props.harborMode && props.onOpenProfile ? (
+          <button
+            type="button"
+            className="hb-btn hb-btn-quiet hb-chat-profile-btn"
+            data-testid="chat-open-profile"
+            title="打开完整员工档案"
+            onClick={props.onOpenProfile}
+          >
+            员工档案
+          </button>
+        ) : null}
         <button
           type="button"
           className={`icon-btn inspector-toggle ${props.inspectorOpen ? 'on' : ''}`}
@@ -571,6 +594,8 @@ function Composer(props: {
   setTask: (t: { title: string; brief: string; ownedPaths: string }) => void;
 }) {
   const canWrite = useContext(CanWrite);
+  const harborShell = useOptionalHarborShell();
+  const sendKey = harborShell?.prefs.sendKey ?? 'cmd_enter';
   const [text, setText] = useState(() => takeDraft(props.employeeId) ?? '');
   const [images, setImages] = useState<ChatImageAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -594,7 +619,14 @@ function Composer(props: {
   const dispatch = useAction();
   const empPatch = useAction();
   const projects = props.overview.projects;
-  const [dispatchProject, setDispatchProject] = useState(props.projectId ?? projects[0]?.id ?? '');
+  const [dispatchProject, setDispatchProject] = useState(props.projectId ?? '');
+  const [dispatchGuardError, setDispatchGuardError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (props.projectId && !dispatchProject) {
+      setDispatchProject(props.projectId);
+    }
+  }, [props.projectId, dispatchProject]);
 
   useEffect(() => onDraft(() => {
     const d = takeDraft(props.employeeId);
@@ -811,6 +843,11 @@ function Composer(props: {
         onSubmit={(e) => {
           e.preventDefault();
           if (dispatching) {
+            if (!dispatchProject) {
+              setDispatchGuardError(projects.length === 0 ? '当前公司还没有项目，请先立项后再派发任务。' : '请先选定目标项目后再派发任务。');
+              return;
+            }
+            setDispatchGuardError(null);
             const ownedPaths = props.task.ownedPaths
               .split(/[,，\n]+/)
               .map((s) => s.trim())
@@ -870,6 +907,11 @@ function Composer(props: {
               onChange={(e) => props.setTask({ ...props.task, ownedPaths: e.target.value })}
               maxLength={500}
             />
+            {!dispatchProject ? (
+              <div className="warn-box hb-dispatch-warn small" role="status" data-testid="dispatch-project-required">
+                {projects.length === 0 ? '当前公司还没有项目：请先立项后再派发任务。' : '派发任务前必须先在下方选定目标项目。'}
+              </div>
+            ) : null}
           </div>
         ) : props.isMcp ? (
           <div className="mcp-consult-hint" data-testid="mcp-consult-hint">
@@ -908,10 +950,24 @@ function Composer(props: {
               onChange={(e) => setText(e.target.value)}
               onPaste={onPaste}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit();
+                if (e.nativeEvent.isComposing || e.key === 'Process' || e.keyCode === 229) return;
+                if (e.key !== 'Enter') return;
+                if (sendKey === 'enter') {
+                  if (!e.shiftKey) {
+                    e.preventDefault();
+                    e.currentTarget.form?.requestSubmit();
+                  }
+                } else if (e.metaKey || e.ctrlKey) {
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
+                }
               }}
               rows={2}
-              placeholder={props.isChief ? '说说你想做什么（支持粘贴/拖入图片，⌘/Ctrl + Enter 发送）' : `问问${props.name}（只读咨询，支持粘贴/拖入图片，⌘/Ctrl + Enter 发送）`}
+              placeholder={
+                props.isChief
+                  ? `说说你想做什么（支持粘贴/拖入图片，${sendKey === 'enter' ? 'Enter 发送，Shift + Enter 换行' : '⌘/Ctrl + Enter 发送'}）`
+                  : `问问${props.name}（只读咨询，支持粘贴/拖入图片，${sendKey === 'enter' ? 'Enter 发送，Shift + Enter 换行' : '⌘/Ctrl + Enter 发送'}）`
+              }
               maxLength={20_000}
             />
           </>
@@ -1213,8 +1269,16 @@ function Composer(props: {
             </select>
           ) : null}
           {dispatching ? (
-            <select aria-label="派活项目" className="compact-select" value={dispatchProject} onChange={(e) => setDispatchProject(e.target.value)}>
-              {projects.length === 0 ? <option value="">（先立项才能派活）</option> : null}
+            <select
+              aria-label="派活项目"
+              className="compact-select"
+              value={dispatchProject}
+              onChange={(e) => {
+                setDispatchProject(e.target.value);
+                if (e.target.value) setDispatchGuardError(null);
+              }}
+            >
+              <option value="">{projects.length === 0 ? '（先立项才能派活）' : '请选择目标项目…'}</option>
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
@@ -1236,6 +1300,7 @@ function Composer(props: {
         </div>
       </form>
       {uploadError ? <ErrorBox message={uploadError} /> : null}
+      {dispatchGuardError ? <ErrorBox message={dispatchGuardError} /> : null}
       {send.error ? <ErrorBox message={send.error} /> : null}
       {patch.error ? <ErrorBox message={patch.error} /> : null}
       {empPatch.error ? <ErrorBox message={empPatch.error} /> : null}
