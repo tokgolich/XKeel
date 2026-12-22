@@ -6,7 +6,7 @@ import { chmodSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 
-import { isCliSocketRouteAllowed, markCliSocketRequest } from './cli-socket.ts';
+import { isCliSocketRouteAllowed, isWindowsNamedPipePath, markCliSocketRequest } from './cli-socket.ts';
 
 export type FetchHandler = (req: Request) => Response | Promise<Response>;
 
@@ -98,14 +98,34 @@ export function serve(handler: FetchHandler, options: { host: string; port: numb
   });
 }
 
-/** 监听本地 Unix Domain Socket（权限严格 0600），仅接受本地 cli.sock 白名单请求 */
-export function serveUnix(handler: FetchHandler, options: { socketPath: string }): Promise<Server> {
+export interface ServeUnixOptions {
+  readonly socketPath: string;
+  readonly platform?: NodeJS.Platform;
+  /** 可注入 chmod 实现（单测验证 Unix 0600 设权与 Windows Named Pipe 跳过 chmod） */
+  readonly chmodFn?: (socketPath: string, mode: number) => void;
+}
+
+/**
+ * 监听本地 CLI IPC 通道，仅接受白名单路由并打上不可伪造 WeakSet<Request> 标记：
+ * - Unix Domain Socket：监听后严格设权 0600；
+ * - Windows Named Pipe（`\\.\pipe\...`）：由 libuv 以 `PIPE_ACCESS_DUPLEX` + `PIPE_REJECT_REMOTE_CLIENTS`
+ *   在当前用户安全上下文下创建，跳过会导致 ENOENT/EINVAL 的 POSIX `chmodSync`。
+ */
+export function serveUnix(handler: FetchHandler, options: ServeUnixOptions): Promise<Server> {
   const server = createFetchServer(handler, { cliSocket: true });
+  const targetPlatform = options.platform ?? process.platform;
+  const skipChmod = targetPlatform === 'win32' || isWindowsNamedPipePath(options.socketPath);
+  const doChmod = options.chmodFn ?? chmodSync;
+
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(options.socketPath, () => {
+      if (skipChmod) {
+        resolve(server);
+        return;
+      }
       try {
-        chmodSync(options.socketPath, 0o600);
+        doChmod(options.socketPath, 0o600);
         resolve(server);
       } catch (err) {
         server.close(() => reject(err));
@@ -113,3 +133,6 @@ export function serveUnix(handler: FetchHandler, options: { socketPath: string }
     });
   });
 }
+
+/** 跨平台兼容别名（同时支持 Unix Domain Socket 与 Windows Named Pipe） */
+export const serveCliIpc = serveUnix;

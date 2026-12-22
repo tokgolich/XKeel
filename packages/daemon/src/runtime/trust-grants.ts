@@ -19,7 +19,7 @@ import { arch, homedir, hostname, platform } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { runGit as defaultRunGit, stricterMode, type ExecutionMode, type GitResult, type InputTrust, type RunGitOptions } from '@xkeel/core';
+import { runGit as defaultRunGit, splitGitLines, stricterMode, type ExecutionMode, type GitResult, type InputTrust, type RunGitOptions } from '@xkeel/core';
 
 import type { DaemonGitWrite, ProjectTrustGrant } from '../db/store.ts';
 
@@ -44,36 +44,100 @@ function expandHome(raw: string, homeDir = homedir()): string {
   return raw;
 }
 
-async function readNativeMachineId(): Promise<string> {
-  if (process.platform === 'darwin') {
+export interface ReadNativeMachineIdOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly execFile?: (
+    file: string,
+    args: readonly string[],
+    options: { readonly timeout: number; readonly windowsHide?: boolean },
+  ) => Promise<{ readonly stdout: string }>;
+  readonly readFile?: (filePath: string) => string | null;
+  readonly fallbackHost?: () => string;
+}
+
+/** 解析 Windows `reg query HKLM\SOFTWARE\Microsoft\Cryptography /v MachineGuid` 输出中的 REG_SZ 值 */
+export function parseWindowsMachineGuid(stdout: string): string | null {
+  const m = /^\s*MachineGuid\s+REG_SZ\s+([^\r\n]+?)\s*$/im.exec(stdout);
+  const val = m?.[1]?.trim() ?? '';
+  if (!val || /[\u0000-\u001f\u007f]/.test(val)) return null;
+  return val;
+}
+
+const defaultExecFileForMachineId = (
+  file: string,
+  args: readonly string[],
+  options: { readonly timeout: number; readonly windowsHide?: boolean },
+): Promise<{ readonly stdout: string }> => execFileAsync(file, [...args], options);
+
+const defaultReadFileForMachineId = (filePath: string): string | null => {
+  if (!existsSync(filePath)) return null;
+  return readFileSync(filePath, 'utf8');
+};
+
+/**
+ * 跨平台读取本机稳定硬件/系统指纹：
+ * - macOS：`ioreg -rd1 -c IOPlatformExpertDevice`（IOPlatformUUID）；
+ * - Windows：`reg query HKLM\SOFTWARE\Microsoft\Cryptography /v MachineGuid`（REG_SZ，参数数组 + `windowsHide: true`）；
+ * - Linux：`/etc/machine-id` 或 `/var/lib/dbus/machine-id`；
+ * - 全部读取失败时安全回落至 `host:<hostname>:<platform>:<arch>`。
+ */
+export async function readNativeMachineId(opts?: ReadNativeMachineIdOptions): Promise<string> {
+  const targetPlatform = opts?.platform ?? process.platform;
+  const execFn = opts?.execFile ?? defaultExecFileForMachineId;
+  const readFileFn = opts?.readFile ?? defaultReadFileForMachineId;
+
+  if (targetPlatform === 'darwin') {
     try {
-      const { stdout } = await execFileAsync('ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], { timeout: 5_000 });
+      const { stdout } = await execFn('ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], { timeout: 5_000 });
       const m = /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(stdout);
       if (m?.[1]?.trim()) return m[1].trim();
     } catch {
       // 回落到其他本机标识
     }
+  } else if (targetPlatform === 'win32') {
+    try {
+      const { stdout } = await execFn(
+        'reg',
+        ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'],
+        { timeout: 5_000, windowsHide: true },
+      );
+      const guid = parseWindowsMachineGuid(stdout);
+      if (guid) return guid;
+    } catch {
+      // 注册表不可访问时安全回落
+    }
+    return opts?.fallbackHost?.() ?? `host:${hostname()}:${targetPlatform}:${arch()}`;
   }
+
   for (const file of ['/etc/machine-id', '/var/lib/dbus/machine-id']) {
     try {
-      if (existsSync(file)) {
-        const v = readFileSync(file, 'utf8').trim();
-        if (v) return v;
-      }
+      const raw = readFileFn(file);
+      const v = raw?.trim();
+      if (v) return v;
     } catch {
       // 忽略读取异常
     }
   }
-  return `host:${hostname()}:${platform()}:${arch()}`;
+  return opts?.fallbackHost?.() ?? `host:${hostname()}:${platform()}:${arch()}`;
+}
+
+export interface GetMachineIdHashOptions extends ReadNativeMachineIdOptions {
+  readonly readRawMachineId?: () => Promise<string> | string;
 }
 
 /**
  * 计算本机硬件标识 SHA-256 哈希（不随 dataDir 跨机拷贝）。
- * 可传入 `readRawMachineId` 供测试注入确定性指纹。
+ * 可传入 `readRawMachineId` 或平台/执行器依赖注入供测试验证跨平台指纹。
  */
-export async function getMachineIdHash(opts?: { readonly readRawMachineId?: () => Promise<string> | string }): Promise<string> {
+export async function getMachineIdHash(opts?: GetMachineIdHashOptions): Promise<string> {
   if (opts?.readRawMachineId) {
     const raw = (await opts.readRawMachineId()).trim();
+    if (!raw) throw new Error('无法获取有效的硬件标识');
+    return sha256Hex(raw);
+  }
+  const hasCustomOverrides = Boolean(opts?.platform || opts?.execFile || opts?.readFile || opts?.fallbackHost);
+  if (hasCustomOverrides) {
+    const raw = (await readNativeMachineId(opts)).trim();
     if (!raw) throw new Error('无法获取有效的硬件标识');
     return sha256Hex(raw);
   }
@@ -250,8 +314,7 @@ export function computeDeployFilesHash(repoRoot: string): string {
 export async function getLatestTagSnapshot(repoRoot: string, opts?: { readonly runGit?: RunGitFn }): Promise<string> {
   const git = opts?.runGit ?? defaultRunGit;
   const { stdout } = await git(['for-each-ref', '--sort=refname', '--format=%(refname) %(objectname)', 'refs/tags'], { cwd: repoRoot });
-  const lines = stdout
-    .split('\n')
+  const lines = splitGitLines(stdout)
     .map((l) => l.trim())
     .filter(Boolean);
   if (!lines.length) return '';
@@ -925,7 +988,7 @@ async function readProtectedRefs(repoRoot: string, targetBranch: string, taskBra
   const { stdout } = await git(['for-each-ref', '--sort=refname', '--format=%(refname) %(objectname)', ...patterns], { cwd: repoRoot });
   const pairs: Array<[string, string]> = [];
   const seen = new Set<string>();
-  for (const rawLine of stdout.split('\n')) {
+  for (const rawLine of splitGitLines(stdout)) {
     const line = rawLine.trim();
     if (!line) continue;
     const sp = line.indexOf(' ');

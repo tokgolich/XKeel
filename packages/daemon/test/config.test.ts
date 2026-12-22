@@ -7,7 +7,17 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 
-import { ConfigError, ConfigStore, loadCompanyConfig, permissionsOf } from '../src/config/company-config.ts';
+import { isFilesystemRoot } from '@xkeel/core';
+
+import {
+  ConfigError,
+  ConfigStore,
+  foldPathCase,
+  isSafeWorktreeCopyPath,
+  isSecurityPathInside,
+  loadCompanyConfig,
+  permissionsOf,
+} from '../src/config/company-config.ts';
 import { createCompany, createManagedWorkspace, writeCompanyFiles } from '../src/config/company-repo.ts';
 import { SlotPool } from '../src/runtime/slots.ts';
 import { git, makeCompany } from './helpers.ts';
@@ -56,13 +66,51 @@ describe('公司配置加载', () => {
     assert.throws(() => loadCompanyConfig(companyDir), ConfigError);
   });
 
-  it('worktree.copy 只允许仓库内相对路径', () => {
-    const { companyDir, cfg, repo } = fixture();
-    writeFileSync(
-      path.join(cfg, 'projects', 'demo.yaml'),
-      `id: demo\nname: x\nrepo: ${JSON.stringify(repo)}\nmanager: mgr\nworktree:\n  copy:\n    - ../../.ssh/id_rsa\n`,
-    );
-    assert.throws(() => loadCompanyConfig(companyDir), /必须是仓库内相对路径/);
+  it('worktree.copy 只允许仓库内相对路径（AC-5：严防反斜杠穿越 ..\\.env、Windows 盘符与 UNC 绝对路径）', () => {
+    for (const ok of ['.env.local', 'config/dev.env', 'nested/sub/file.json']) {
+      assert.equal(isSafeWorktreeCopyPath(ok), true, `合法相对路径应放行：${ok}`);
+    }
+    const badEntries = [
+      '../../.ssh/id_rsa',
+      '..\\.env',
+      'a\\..\\.env',
+      'subdir\\.env.local',
+      'C:\\Windows\\System32\\drivers\\etc\\hosts',
+      'C:/secret/.env',
+      'C:.env',
+      '\\\\server\\share\\.env',
+      '/etc/passwd',
+      '.env\u0000.txt',
+    ];
+    for (const bad of badEntries) {
+      assert.equal(isSafeWorktreeCopyPath(bad), false, `危险路径必须拒绝：${bad}`);
+      const { companyDir, cfg, repo } = fixture();
+      writeFileSync(
+        path.join(cfg, 'projects', 'demo.yaml'),
+        `id: demo\nname: x\nrepo: ${JSON.stringify(repo)}\nmanager: mgr\nworktree:\n  copy:\n    - ${JSON.stringify(bad)}\n`,
+      );
+      assert.throws(() => loadCompanyConfig(companyDir), /必须是仓库内相对路径/, `YAML worktree.copy 必须拦截：${bad}`);
+    }
+  });
+
+  it('AC-5 跨平台大小写折叠（darwin/win32）、安全路径包含与驱动器根判定（isFilesystemRoot）', () => {
+    assert.equal(foldPathCase('C:\\Users\\Boss\\.SSH', 'win32'), 'c:\\users\\boss\\.ssh');
+    assert.equal(foldPathCase('/Users/Boss/.SSH', 'darwin'), '/users/boss/.ssh');
+    assert.equal(foldPathCase('/home/Boss/.SSH', 'linux'), '/home/Boss/.SSH');
+
+    // Windows 大小写不敏感与 verbatim 前缀归一化、盘符隔离
+    assert.equal(isSecurityPathInside('C:\\Users\\Boss\\.SSH\\id_rsa', 'c:\\users\\boss\\.ssh', 'win32'), true);
+    assert.equal(isSecurityPathInside('\\\\?\\C:\\Users\\Boss\\.xkeel\\daemon.token', 'c:\\users\\boss\\.xkeel', 'win32'), true);
+    assert.equal(isSecurityPathInside('C:\\Users\\Boss\\.ssh2', 'C:\\Users\\Boss\\.ssh', 'win32'), false);
+    assert.equal(isSecurityPathInside('D:\\Users\\Boss\\.ssh', 'C:\\Users\\Boss\\.ssh', 'win32'), false);
+
+    // 驱动器根与 UNC 根判定
+    for (const rootPath of ['/', '///', 'C:\\', 'C:/', '\\\\?\\C:\\', '\\\\server\\share', '\\\\server\\share\\']) {
+      assert.equal(isFilesystemRoot(rootPath), true, `应识别为文件系统根：${rootPath}`);
+    }
+    for (const nonRoot of ['/tmp', 'C:\\Users', 'C:/repo', '\\\\server\\share\\dir']) {
+      assert.equal(isFilesystemRoot(nonRoot), false, `不应误判为根路径：${nonRoot}`);
+    }
   });
 
   it('热加载：改坏了保留旧配置并上报，改好了立即生效', () => {

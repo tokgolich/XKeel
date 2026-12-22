@@ -19,10 +19,19 @@ import { after, describe, it } from 'node:test';
 import { runSandboxedShell, SANDBOX_EXEC } from '@xkeel/core';
 
 import { SESSION_COOKIE } from '../src/auth/sessions.ts';
-import { requestUnixSocket } from '../src/cli/client.ts';
+import { CliSocketClient, requestUnixSocket } from '../src/cli/client.ts';
 import { runCli } from '../src/cli/commands.ts';
 import { ConfigError } from '../src/config/company-config.ts';
-import { resolveCliSocketPath } from '../src/http/cli-socket.ts';
+import {
+  cleanupCliSocketFile,
+  createCliSocketFetchHandler,
+  isCliSocketRequest,
+  isCliSocketRouteAllowed,
+  isWindowsNamedPipePath,
+  prepareCliSocketPath,
+  resolveCliSocketPath,
+} from '../src/http/cli-socket.ts';
+import { serveUnix } from '../src/http/node-server.ts';
 import { startDaemon, type RunningDaemon } from '../src/index.ts';
 import { Workflow } from '../src/domain/workflow.ts';
 import { makeCompany } from './helpers.ts';
@@ -441,5 +450,129 @@ describe('AC-12 macOS Seatbelt 沙箱直连 cli.sock 与 /tmp/xkeel-* 回落路�
       assert.ok(!res.stdout.includes('CONNECTED'), `沙箱内严禁连通 ${label}`);
       assert.match(res.stderr, /EPERM/, `沙箱内直连 ${label} 必须返回 EPERM，实际 stderr: ${res.stderr}`);
     }
+  });
+});
+
+describe('AC-5 Windows Named Pipe 本地 CLI IPC：路径解析、防误调 POSIX fs、白名单与不可伪造标记', () => {
+  it('resolveCliSocketPath 在 win32 下生成确定性 \\\\.\\pipe\\xkeel-<sha8(user)>-<sha8(absDataDir)> 且大小写一致', () => {
+    const p1 = resolveCliSocketPath('C:\\Users\\Alice\\.xkeel', { platform: 'win32', username: 'Alice' });
+    const p2 = resolveCliSocketPath('c:\\users\\alice\\.xkeel\\', { platform: 'win32', username: 'ALICE' });
+    const pVerbatim = resolveCliSocketPath('\\\\?\\C:\\Users\\Alice\\.xkeel', { platform: 'win32', username: 'alice' });
+    const pOtherUser = resolveCliSocketPath('C:\\Users\\Alice\\.xkeel', { platform: 'win32', username: 'Bob' });
+    const pOtherDir = resolveCliSocketPath('D:\\Work\\xkeel-data', { platform: 'win32', username: 'Alice' });
+
+    assert.equal(p1.isNamedPipe, true);
+    assert.equal(p1.isFallback, false);
+    assert.equal(p1.fallbackDir, null);
+    assert.match(p1.socketPath, /^\\\\\.\\pipe\\xkeel-[0-9a-f]{8}-[0-9a-f]{8}$/);
+    assert.equal(isWindowsNamedPipePath(p1.socketPath), true);
+    assert.equal(p1.socketPath, p2.socketPath, 'Windows 用户名与目录路径应大小写不敏感且去尾斜杠');
+    assert.equal(p1.socketPath, pVerbatim.socketPath, '带 \\\\?\\ 前缀的路径应映射到同一 Named Pipe');
+    assert.notEqual(p1.socketPath, pOtherUser.socketPath, '不同用户必须隔离 Named Pipe 名称');
+    assert.notEqual(p1.socketPath, pOtherDir.socketPath, '不同 dataDir 必须隔离 Named Pipe 名称');
+
+    // Unix 保持既有行为且 isNamedPipe === false
+    const unixShort = resolveCliSocketPath('/tmp/xk-u', { platform: 'darwin' });
+    assert.equal(unixShort.isNamedPipe, false);
+    assert.equal(unixShort.isFallback, false);
+    assert.equal(isWindowsNamedPipePath(unixShort.socketPath), false);
+
+    // CliSocketClient 正确识别 Named Pipe
+    const pipeClient = new CliSocketClient(p1.socketPath);
+    assert.equal(pipeClient.isNamedPipe, true);
+    assert.equal(pipeClient.socketPath, p1.socketPath);
+  });
+
+  it('prepareCliSocketPath / cleanupCliSocketFile / serveUnix 对 Windows Named Pipe 跳过 mkdir/lstat/unlink/chmod 且仍防重听活 Daemon', async () => {
+    const resolved = resolveCliSocketPath('C:\\Users\\Alice\\.xkeel', { platform: 'win32', username: 'Alice' });
+    let fsCalls = 0;
+    const failFs = (): never => {
+      fsCalls += 1;
+      throw new Error('Windows Named Pipe 绝不能调用 POSIX 文件系统操作');
+    };
+
+    // 1. 无活跃 Daemon 时直接通过，不调用任何 mkdir/lstat/unlink/chmod
+    let probedPath: string | null = null;
+    await prepareCliSocketPath(resolved, {
+      probeAlive: async (sp) => {
+        probedPath = sp;
+        return false;
+      },
+      mkdir: failFs as any,
+      lstat: failFs as any,
+      unlink: failFs as any,
+      chmod: failFs as any,
+    });
+    assert.equal(probedPath, resolved.socketPath);
+    assert.equal(fsCalls, 0);
+
+    // 2. 已有活跃 Daemon 时仍探测存活并报 EADDRINUSE
+    await assert.rejects(
+      prepareCliSocketPath(resolved, {
+        probeAlive: async () => true,
+        mkdir: failFs as any,
+        lstat: failFs as any,
+        unlink: failFs as any,
+        chmod: failFs as any,
+      }),
+      (err: unknown) => {
+        assert.equal((err as NodeJS.ErrnoException).code, 'EADDRINUSE');
+        return true;
+      },
+    );
+    assert.equal(fsCalls, 0);
+
+    // 3. cleanupCliSocketFile 对 Named Pipe 跳过 lstat/unlink
+    cleanupCliSocketFile(resolved.socketPath, { lstat: failFs as any, unlink: failFs as any });
+    assert.equal(fsCalls, 0);
+
+    // 4. serveUnix 在 win32 下跳过 chmodSync（用本地临时 UDS 路径 + platform:'win32' 验证监听成功且 chmodFn 0 次调用）
+    const tmpDir = makeTmp('xkeel-serve-win-');
+    const fakeSock = path.join(tmpDir, 's.sock');
+    let chmodCalled = 0;
+    const srv = await serveUnix(
+      createCliSocketFetchHandler((req) => Response.json({ marked: isCliSocketRequest(req) })),
+      {
+        socketPath: fakeSock,
+        platform: 'win32',
+        chmodFn: () => {
+          chmodCalled += 1;
+        },
+      },
+    );
+    try {
+      assert.equal(chmodCalled, 0, 'Windows Named Pipe / win32 监听绝不能调用 chmodSync');
+      const okRes = await requestUnixSocket<{ marked: boolean }>(fakeSock, '/api/health');
+      assert.equal(okRes.status, 200);
+      assert.equal(okRes.json.marked, true, '经 CLI IPC 通道的请求必须带不可伪造 WeakSet 标记');
+
+      const deniedRes = await requestUnixSocket(fakeSock, '/api/projects/demo/trust/unsandboxed', { method: 'POST', body: {} });
+      assert.equal(deniedRes.status, 403, '高危路由必须继续被 403 硬隔离');
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
+  it('路由白名单与不可伪造 WeakSet<Request> 标记在跨平台下保持零放宽', async () => {
+    assert.equal(isCliSocketRouteAllowed('GET', '/api/health').allowed, true);
+    assert.equal(isCliSocketRouteAllowed('POST', '/api/cli/bootstrap-project').allowed, true);
+    assert.equal(isCliSocketRouteAllowed('POST', '/api/projects/demo/trust/unsandboxed').allowed, false);
+    assert.equal(isCliSocketRouteAllowed('GET', '/api/plans/..\\auth\\login').allowed, false);
+    assert.equal(isCliSocketRouteAllowed('GET', '/api/plans/%5cauth').allowed, false);
+
+    const forged = new Request('http://daemon.local/api/health', { headers: { 'x-xkeel-cli-socket': '1' } });
+    assert.equal(isCliSocketRequest(forged), false, 'HTTP Header 绝不能伪造 WeakSet 标记');
+
+    let seenMarked = false;
+    const wrapped = createCliSocketFetchHandler((req) => {
+      seenMarked = isCliSocketRequest(req);
+      return Response.json({ ok: true });
+    });
+    const res = await wrapped(new Request('http://daemon.local/api/health'));
+    assert.equal(res.status, 200);
+    assert.equal(seenMarked, true);
+
+    const withOrigin = await wrapped(new Request('http://daemon.local/api/health', { headers: { origin: 'http://127.0.0.1:3737' } }));
+    assert.equal(withOrigin.status, 403);
   });
 });

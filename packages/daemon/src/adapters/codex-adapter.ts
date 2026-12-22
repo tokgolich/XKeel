@@ -138,15 +138,239 @@ function unquoteWord(s: string): string | null {
   return out;
 }
 
-/** Codex 把命令包成 `/bin/zsh -lc '<脚本>'`；风控按里面的脚本判定（否则 `git push` 等规则匹配不到段首） */
+/** 读取命令行首段可执行文件与剩余参数（支持双引号包裹含空格路径） */
+function splitLeadingToken(input: string): { readonly token: string; readonly rest: string } | null {
+  const s = input.trimStart();
+  if (!s) return null;
+  if (s[0] === '"') {
+    const end = s.indexOf('"', 1);
+    if (end < 0) return null;
+    return { token: s.slice(1, end), rest: s.slice(end + 1) };
+  }
+  let i = 0;
+  while (i < s.length && !/\s/.test(s[i] as string)) i++;
+  return { token: s.slice(0, i), rest: s.slice(i) };
+}
+
+function shellBasenameLower(bin: string): string {
+  const trimmed = bin.replace(/^['"]|['"]$/g, '');
+  const parts = trimmed.split(/[\\/]/);
+  return (parts[parts.length - 1] ?? '').toLowerCase();
+}
+
+/** 解包 cmd / cmd.exe 的 `/c` 或 `/k` 负载；未闭合引号或无法安全拆解时保留原文 */
+function unwrapCmdCommand(restAfterBin: string, original: string): string {
+  let cursor = restAfterBin;
+  let hasSlashS = false;
+  let foundExecFlag = false;
+
+  for (;;) {
+    const next = splitLeadingToken(cursor);
+    if (!next) break;
+    const lower = next.token.toLowerCase();
+    if (lower === '/c' || lower === '/k') {
+      cursor = next.rest;
+      foundExecFlag = true;
+      break;
+    }
+    if (/^\/(?:[daqsuef]|v:(?:on|off)|e:(?:on|off)|f:(?:on|off))$/i.test(lower)) {
+      if (lower === '/s') hasSlashS = true;
+      cursor = next.rest;
+      continue;
+    }
+    return original;
+  }
+
+  if (!foundExecFlag) return original;
+  const payload = cursor.trim();
+  if (!payload) return original;
+
+  if (!payload.startsWith('"')) return payload;
+
+  // 带 /s 时，cmd.exe 规范直接剥离最外层一对双引号（如 /d /s /c ""C:\Program Files\git.exe" push"）
+  if (hasSlashS) {
+    if (payload.length >= 2 && payload.endsWith('"')) {
+      return payload.slice(1, -1);
+    }
+    return original;
+  }
+
+  // 不带 /s：仅当最外层双引号严格覆盖整个 payload 时才剥离（避免误剥 `"echo hi" && rm -rf /`）
+  let i = 1;
+  while (i < payload.length) {
+    if (payload[i] === '"') {
+      if (i === payload.length - 1) {
+        return payload.slice(1, -1);
+      }
+      // 引号在中间闭合，后方还有链式命令或额外参数：直接保留整个 payload 原文供风控全量审阅
+      return payload;
+    }
+    i++;
+  }
+  // 未闭合双引号：保留原文
+  return original;
+}
+
+const PS_FLAG_ONLY = new Set([
+  'noprofile',
+  'nop',
+  'noninteractive',
+  'noni',
+  'nologo',
+  'nol',
+  'noexit',
+  'noe',
+  'sta',
+  'mta',
+  'login',
+  'l',
+]);
+
+const PS_VALUE_OPTIONS = new Set([
+  'executionpolicy',
+  'ep',
+  'ex',
+  'windowstyle',
+  'w',
+  'inputformat',
+  'if',
+  'outputformat',
+  'of',
+  'workingdirectory',
+  'wd',
+  'configurationname',
+  'settingsfile',
+  'version',
+  'v',
+]);
+
+/** 反引用 PowerShell 单/双引号整串参数（仅当整串为单一闭合引号串时解包；中间闭合后仍有内容时返回原 payload；未闭合返回 null） */
+function unquotePowerShellPayload(payload: string): string | null {
+  if (!payload) return null;
+  const first = payload[0];
+  if (first === "'") {
+    let out = '';
+    let i = 1;
+    while (i < payload.length) {
+      if (payload[i] === "'") {
+        if (payload[i + 1] === "'") {
+          out += "'";
+          i += 2;
+          continue;
+        }
+        if (i === payload.length - 1) return out;
+        // 中间闭合后仍有后续脚本（如 'echo a'; rm -rf /），保留整个 payload 不丢后段
+        return payload;
+      }
+      out += payload[i];
+      i++;
+    }
+    return null;
+  }
+  if (first === '"') {
+    let out = '';
+    let i = 1;
+    while (i < payload.length) {
+      const ch = payload[i] as string;
+      if (ch === '`' && i + 1 < payload.length) {
+        const next = payload[i + 1] as string;
+        if (next === '"' || next === '`' || next === '$') {
+          out += next;
+          i += 2;
+          continue;
+        }
+      }
+      if (ch === '\\' && payload[i + 1] === '"') {
+        // 识别 Windows 盘符根结尾（如 "Remove-Item -Recurse C:\"），避免把闭合双引号误当成转义
+        if (i + 1 === payload.length - 1 && /(?:^|[\s':])[A-Za-z]:$/.test(out)) {
+          out += '\\';
+          return out;
+        }
+        out += '"';
+        i += 2;
+        continue;
+      }
+      if (ch === '"') {
+        if (i === payload.length - 1) return out;
+        // 中间闭合后仍有后续语句（如 "echo a"; Remove-Item ...），保留整个 payload 不丢后段
+        return payload;
+      }
+      out += ch;
+      i++;
+    }
+    return null;
+  }
+  return payload;
+}
+
+/** 解包 powershell / powershell.exe / pwsh / pwsh.exe 的 `-Command` / `-c` 包装（不解包 `-EncodedCommand`，留给风控拦截） */
+function unwrapPowerShellCommand(restAfterBin: string, original: string): string {
+  let cursor = restAfterBin;
+  let foundCommandFlag = false;
+
+  for (;;) {
+    const next = splitLeadingToken(cursor);
+    if (!next) break;
+    const rawTok = next.token;
+    if (!rawTok.startsWith('-') && !rawTok.startsWith('/')) {
+      return original;
+    }
+    const stripped = rawTok.slice(1);
+    const sepIdx = stripped.search(/[:=]/);
+    const name = (sepIdx >= 0 ? stripped.slice(0, sepIdx) : stripped).toLowerCase();
+    const inlineVal = sepIdx >= 0 ? stripped.slice(sepIdx + 1) : null;
+
+    if (name === 'command' || name === 'c') {
+      cursor = inlineVal !== null ? `${inlineVal}${next.rest}` : next.rest;
+      foundCommandFlag = true;
+      break;
+    }
+    if (PS_FLAG_ONLY.has(name)) {
+      cursor = next.rest;
+      continue;
+    }
+    if (PS_VALUE_OPTIONS.has(name)) {
+      cursor = next.rest;
+      if (inlineVal === null) {
+        const val = splitLeadingToken(cursor);
+        if (!val) return original;
+        cursor = val.rest;
+      }
+      continue;
+    }
+    // 遇到 -EncodedCommand / -enc / -File / 未知参数时保留原文交给风控规则处理
+    return original;
+  }
+
+  if (!foundCommandFlag) return original;
+  const payload = cursor.trim();
+  if (!payload || payload === '-') return original;
+  return unquotePowerShellPayload(payload) ?? original;
+}
+
+/**
+ * Codex 会把命令包成 `/bin/zsh -lc '<脚本>'`、`cmd.exe /d /s /c "..."` 或 `powershell -NoProfile -Command "..."`；
+ * 风控按解包后的内部脚本判定（否则 `git push` 等规则匹配不到段首）。无法安全解包或遇到 `-EncodedCommand` 时保留原文。
+ */
 export function unwrapShellCommand(command: string): string {
   const m = /^\s*(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh\s+-l?c\s+([\s\S]+?)\s*$/.exec(command);
-  if (!m) return command;
-  return unquoteWord(m[1] as string) ?? command;
+  if (m) return unquoteWord(m[1] as string) ?? command;
+
+  const head = splitLeadingToken(command);
+  if (!head) return command;
+  const base = shellBasenameLower(head.token);
+  if (base === 'cmd' || base === 'cmd.exe') {
+    return unwrapCmdCommand(head.rest, command);
+  }
+  if (base === 'powershell' || base === 'powershell.exe' || base === 'pwsh' || base === 'pwsh.exe') {
+    return unwrapPowerShellCommand(head.rest, command);
+  }
+  return command;
 }
 
 /** 这些写法可能执行任意代码或外发数据：即使 Codex 解析为“读取”，也按 Bash 整体判定 */
-const NOT_PURE_READ_RE = /[>`]|\$\(|<\(|\b(?:curl|wget|nc|ncat|ssh|scp|rsync|ftp|telnet|python3?|node|deno|bun|perl|ruby|php|osascript|open|xargs|eval|source|sudo)\b|\s-(?:exec|execdir|delete|ok|fprint)\b/;
+const NOT_PURE_READ_RE =
+  /[>`]|\$\(|<\(|\b(?:curl|wget|nc|ncat|ssh|scp|rsync|ftp|telnet|python3?|node|deno|bun|perl|ruby|php|osascript|open|xargs|eval|source|sudo|iwr|irm|invoke-webrequest|invoke-restmethod|certutil|bitsadmin|start-process|powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?)\b|\s-(?:exec|execdir|delete|ok|fprint)\b/i;
 
 export interface CodexCommandAction {
   readonly type?: unknown;

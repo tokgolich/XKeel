@@ -9,7 +9,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { GitError, disablePushForWorktree, runGit, type GitResult, type RunGitOptions } from '@xkeel/core';
+import { GitError, disablePushForWorktree, normalizePathForComparison, runGit, splitGitLines, type GitResult, type RunGitOptions } from '@xkeel/core';
 
 export const planBranch = (planId: string): string => `xkeel/plan-${planId}`;
 export const taskBranch = (taskId: string): string => `xkeel/task-${taskId}`;
@@ -57,7 +57,7 @@ function recordRefWrite(writeCtx: GitWriteContext | undefined, refName: string, 
 
 async function isCleanSafe(worktreePath: string): Promise<boolean> {
   const { stdout } = await runSafeGit(['status', '--porcelain'], { cwd: worktreePath });
-  return stdout.trim() === '';
+  return splitGitLines(stdout).length === 0;
 }
 
 /** 基于目标分支最新提交创建集成分支与专用集成 Worktree */
@@ -158,21 +158,21 @@ export async function getWorktreeChangeSummary(
   let gitStatus = '';
   let gitDiffStat = '';
   try {
-    gitStatus = (await runSafeGit(['status', '--short'], { cwd: worktreePath })).stdout.trim();
+    gitStatus = splitGitLines((await runSafeGit(['status', '--short'], { cwd: worktreePath })).stdout).join('\n');
   } catch {
     gitStatus = '';
   }
   const statParts: string[] = [];
   if (baseRef) {
     try {
-      const committed = (await runSafeGit(['diff', '--stat', `${baseRef}...HEAD`], { cwd: worktreePath })).stdout.trim();
+      const committed = splitGitLines((await runSafeGit(['diff', '--stat', `${baseRef}...HEAD`], { cwd: worktreePath })).stdout).join('\n');
       if (committed) statParts.push(committed);
     } catch {
       // 基线不存在时忽略
     }
   }
   try {
-    const unstaged = (await runSafeGit(['diff', '--stat'], { cwd: worktreePath })).stdout.trim();
+    const unstaged = splitGitLines((await runSafeGit(['diff', '--stat'], { cwd: worktreePath })).stdout).join('\n');
     if (unstaged) statParts.push(`（未提交改动）\n${unstaged}`);
   } catch {
     // 忽略
@@ -241,10 +241,10 @@ export async function mergeTaskIntoIntegration(
     return { ok: true, commit };
   } catch (e) {
     if (!(e instanceof GitError)) throw e;
-    const unmerged = (await runSafeGit(['diff', '--name-only', '--diff-filter=U'], { cwd: integrationPath })).stdout.trim();
+    const conflictFiles = splitGitLines((await runSafeGit(['diff', '--name-only', '--diff-filter=U'], { cwd: integrationPath })).stdout);
     await runSafeGit(['merge', '--abort'], { cwd: integrationPath }).catch(() => undefined);
-    if (!unmerged) throw e;
-    return { ok: false, conflictFiles: unmerged.split('\n') };
+    if (!conflictFiles.length) throw e;
+    return { ok: false, conflictFiles };
   }
 }
 
@@ -262,16 +262,16 @@ export async function syncTaskWithIntegration(
     return { conflicts: [] };
   } catch (e) {
     if (!(e instanceof GitError)) throw e;
-    const unmerged = (await runSafeGit(['diff', '--name-only', '--diff-filter=U'], { cwd: taskWorktree })).stdout.trim();
-    if (!unmerged) throw e;
-    return { conflicts: unmerged.split('\n') };
+    const conflicts = splitGitLines((await runSafeGit(['diff', '--name-only', '--diff-filter=U'], { cwd: taskWorktree })).stdout);
+    if (!conflicts.length) throw e;
+    return { conflicts };
   }
 }
 
 /** 老板在 IDE 中手动解决冲突后：集成分支已包含任务分支，且没有未解决的冲突 */
 export async function integrationContainsTask(integrationPath: string, taskId: string): Promise<boolean> {
-  const unmerged = (await runSafeGit(['ls-files', '-u'], { cwd: integrationPath })).stdout.trim();
-  if (unmerged) return false;
+  const unmerged = splitGitLines((await runSafeGit(['ls-files', '-u'], { cwd: integrationPath })).stdout);
+  if (unmerged.length > 0) return false;
   return runSafeGit(['merge-base', '--is-ancestor', taskBranch(taskId), 'HEAD'], { cwd: integrationPath }).then(
     () => true,
     () => false,
@@ -286,17 +286,27 @@ function samePath(a: string, b: string): boolean {
       return path.resolve(p);
     }
   };
-  return real(a) === real(b);
+  return normalizePathForComparison(real(a)) === normalizePathForComparison(real(b));
+}
+
+/** 解析 `git worktree list --porcelain` 输出，查找指定分支所在 Worktree 路径（自动剥离 Windows CRLF） */
+export function parseWorktreeBranchPath(porcelainOutput: string, branch: string): string | null {
+  let current: string | null = null;
+  for (const line of splitGitLines(porcelainOutput)) {
+    if (line.startsWith('worktree ')) current = line.slice(9).trim();
+    if (line === `branch refs/heads/${branch}`) return current;
+  }
+  return null;
+}
+
+/** 解析 `git diff --name-only --diff-filter=U` 冲突文件列表（自动剥离 Windows CRLF） */
+export function parseConflictFiles(stdout: string): string[] {
+  return splitGitLines(stdout);
 }
 
 async function branchCheckedOutSomewhere(repo: string, branch: string): Promise<string | null> {
   const out = (await runSafeGit(['worktree', 'list', '--porcelain'], { cwd: repo })).stdout;
-  let current: string | null = null;
-  for (const line of out.split('\n')) {
-    if (line.startsWith('worktree ')) current = line.slice(9);
-    if (line === `branch refs/heads/${branch}`) return current;
-  }
-  return null;
+  return parseWorktreeBranchPath(out, branch);
 }
 
 export type FinalMergeOutcome =

@@ -17,7 +17,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, watch, type FSWatc
 import { homedir } from 'node:os';
 import path from 'node:path';
 
-import { AGENT_CREDENTIAL_PATHS, PROTECTED_HOME_DIRS } from '@xkeel/core';
+import { AGENT_CREDENTIAL_PATHS, isFilesystemRoot, PROTECTED_HOME_DIRS, stripWindowsVerbatimPrefix } from '@xkeel/core';
 import {
   isValidTimezone,
   minIntervalMinutes,
@@ -34,13 +34,30 @@ import { z } from 'zod';
 
 const Id = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, '只允许小写字母、数字与连字符');
 
-/** 仅允许绝对路径或以 ~/ 开头的路径，禁止相对路径与控制字符 */
+/**
+ * 严格校验 `worktree.copy` 条目是否为安全的仓库内相对路径（AC-5）：
+ * - 禁止空串与 ASCII 控制字符；
+ * - 禁止任何反斜杠 `\`（彻底封堵 Windows 上 `..\.env` / `a\..\secret` / UNC 穿越）；
+ * - 禁止 POSIX / Windows 绝对路径及盘符前缀（如 `/etc/passwd`、`C:/secret`、`C:foo`）；
+ * - 禁止包含 `..` 路径段。
+ */
+export function isSafeWorktreeCopyPath(p: string): boolean {
+  if (!p || /[\x00-\x1f\x7f]/.test(p)) return false;
+  if (p.includes('\\')) return false;
+  if (path.isAbsolute(p) || path.posix.isAbsolute(p) || path.win32.isAbsolute(p)) return false;
+  if (/^[A-Za-z]:/.test(p)) return false;
+  const segments = p.split('/');
+  if (segments.includes('..')) return false;
+  return true;
+}
+
+/** 仅允许绝对路径或以 ~/ / ~\ 开头的路径，禁止相对路径与控制字符 */
 const AbsOrTildePath = z
   .string()
   .min(1, '路径不能为空')
   .max(1024, '路径过长')
   .refine((p) => !/[\x00-\x1f\x7f]/.test(p), '路径不能包含控制字符')
-  .refine((p) => path.isAbsolute(p) || p === '~' || p.startsWith('~/'), '必须是绝对路径或以 ~/ 开头的路径');
+  .refine((p) => path.isAbsolute(p) || p === '~' || p.startsWith('~/') || p.startsWith('~\\'), '必须是绝对路径或以 ~/ 开头的路径');
 
 /** 公司模型修订 §5：权限 = 轮次里挂载的工具，由 Daemon 执行 */
 export const PERMISSIONS = ['boss_chat', 'propose_project', 'propose_hire', 'manage_plan', 'ask_boss'] as const;
@@ -102,7 +119,9 @@ export const ProjectSchema = z
       .object({
         setup: z.string().min(1).max(2000).optional(),
         /** 复制进任务 Worktree 的文件白名单（相对仓库根目录），计入审计 */
-        copy: z.array(z.string().min(1).refine((p) => !path.isAbsolute(p) && !p.split('/').includes('..'), '必须是仓库内相对路径')).default([]),
+        copy: z
+          .array(z.string().min(1).refine((p) => isSafeWorktreeCopyPath(p), '必须是仓库内相对路径（禁止反斜杠、绝对路径与 .. 穿越段）'))
+          .default([]),
       })
       .strict()
       .default({ copy: [] }),
@@ -308,20 +327,23 @@ export interface LoadCompanyConfigOptions {
   readonly homeDir?: string;
 }
 
-const foldPathCase = (p: string): string => (process.platform === 'darwin' ? p.toLowerCase() : p);
+/** 跨平台大小写折叠：macOS (APFS) 与 Windows (NTFS) 折叠为小写，Linux 保持大小写敏感 */
+export const foldPathCase = (p: string, platform: NodeJS.Platform = process.platform): string =>
+  platform === 'darwin' || platform === 'win32' ? p.toLowerCase() : p;
 const DARWIN_DATA_VOL_PREFIX_RE = /^\/System\/Volumes\/Data(?=\/|$)/i;
 
 function resolveLongestExistingNative(p: string): string {
-  const abs = path.resolve('/', p);
+  const clean = stripWindowsVerbatimPrefix(p);
+  const abs = path.resolve(clean);
   let existing = abs;
   const rest: string[] = [];
   for (;;) {
     try {
-      const real = realpathSync.native(existing);
+      const real = stripWindowsVerbatimPrefix(realpathSync.native(existing));
       return rest.length ? path.join(real, ...rest.reverse()) : real;
     } catch {
       const parent = path.dirname(existing);
-      if (parent === existing) return abs;
+      if (parent === existing || isFilesystemRoot(existing)) return abs;
       rest.push(path.basename(existing));
       existing = parent;
     }
@@ -329,8 +351,8 @@ function resolveLongestExistingNative(p: string): string {
 }
 
 /**
- * 面向安全校验的路径规范化（H3）：
- * 1. 对最长已存在前缀调用 realpathSync.native（解析符号链接及 macOS 规范大小写）；
+ * 面向安全校验的路径规范化（H3 / AC-5）：
+ * 1. 剥离 Windows `\\?\` 与 `\\?\UNC\` 前缀，并对最长已存在前缀调用 realpathSync.native（解析符号链接及规范大小写）；
  * 2. 在 macOS 下剥离 APFS firmlink 前缀 `/System/Volumes/Data` 后再次解析符号链接，
  *    将 `/var`、`/private/var`、`/System/Volumes/Data/Users/...` 等别名统一到真实根路径。
  */
@@ -343,18 +365,23 @@ export function canonicalizeSecurityPath(rawPath: string): string {
   return resolved;
 }
 
-function isInsidePath(child: string, parent: string): boolean {
-  const rel = path.relative(foldPathCase(parent), foldPathCase(child));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+/** 跨平台安全 containment 判定（支持 darwin/win32 大小写折叠与 Windows 盘符隔离） */
+export function isSecurityPathInside(child: string, parent: string, platform: NodeJS.Platform = process.platform): boolean {
+  const pMod = platform === 'win32' ? path.win32 : path;
+  const rel = pMod.relative(
+    foldPathCase(stripWindowsVerbatimPrefix(parent), platform),
+    foldPathCase(stripWindowsVerbatimPrefix(child), platform),
+  );
+  return rel === '' || (!rel.startsWith('..') && !pMod.isAbsolute(rel));
 }
 
 function pathsOverlap(a: string, b: string): boolean {
-  return isInsidePath(a, b) || isInsidePath(b, a);
+  return isSecurityPathInside(a, b) || isSecurityPathInside(b, a);
 }
 
 function expandTildePath(raw: string, homeDir: string): string {
   if (raw === '~') return homeDir;
-  if (raw.startsWith('~/')) return path.join(homeDir, raw.slice(2));
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) return path.join(homeDir, raw.slice(2));
   return raw;
 }
 
@@ -376,7 +403,7 @@ function validateProjectSandboxPaths(
   ];
 
   // 若 dataDir 本身是符号链接（含尚未建目标的断链），同时保护逻辑符号链接路径
-  const rawDataAbs = path.resolve('/', ctx.dataDir);
+  const rawDataAbs = path.resolve(stripWindowsVerbatimPrefix(ctx.dataDir));
   const logicalDataDir = path.join(canonicalizeSecurityPath(path.dirname(rawDataAbs)), path.basename(rawDataAbs));
   if (foldPathCase(logicalDataDir) !== foldPathCase(normDataDir)) {
     forbidden.push({ path: logicalDataDir, label: `Daemon 运行态目录 ${logicalDataDir}` });
@@ -385,7 +412,7 @@ function validateProjectSandboxPaths(
   const checkList = (field: 'sandbox.extraRead' | 'sandbox.extraWrite', list: readonly string[]): void => {
     for (const raw of list) {
       const candidate = canonicalizeSecurityPath(expandTildePath(raw, normHome));
-      if (foldPathCase(candidate) === '/') {
+      if (isFilesystemRoot(raw) || isFilesystemRoot(candidate)) {
         issues.push(`projects/${projectId}.yaml：${field}「${raw}」不能指向根目录 /`);
         continue;
       }

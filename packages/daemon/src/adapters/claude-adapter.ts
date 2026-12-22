@@ -15,16 +15,17 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import type {
-  AdapterCapabilities,
-  AdapterModelEffortOption,
-  AdapterModelOption,
-  AgentEvent,
-  AgentRuntimeAdapter,
-  ApprovalDecision,
-  ProbeResult,
-  TurnHandle,
-  TurnSpec,
+import {
+  stripWindowsVerbatimPrefix,
+  type AdapterCapabilities,
+  type AdapterModelEffortOption,
+  type AdapterModelOption,
+  type AgentEvent,
+  type AgentRuntimeAdapter,
+  type ApprovalDecision,
+  type ProbeResult,
+  type TurnHandle,
+  type TurnSpec,
 } from '@xkeel/core';
 
 import { isOsSandboxConfiguredAndAvailable, resolveTurnSandboxPlan, wrapInSandbox, type OsSandboxConfig } from './agent-sandbox.ts';
@@ -52,6 +53,69 @@ export function hookScriptFor(moduleUrl: string): string {
   return path.join(path.dirname(file), `claude-hook${path.extname(file) || '.ts'}`);
 }
 export const CLAUDE_HOOK_SCRIPT = hookScriptFor(import.meta.url);
+
+const HOOK_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+/** Windows Hook 命令禁止出现的双引号与 Shell 注入元字符（防止 cmd.exe / Git Bash 二次解析或变量展开） */
+const WIN_HOOK_FORBIDDEN_META_RE = /["`$%!&|<>^;]/;
+const SAFE_UNQUOTED_WIN_TOKEN_RE = /^[A-Za-z0-9_./:@=+-]+$/;
+const WIN_DRIVE_PATH_RE = /^[A-Za-z]:[\\/]/;
+
+function formatPosixHookArg(arg: string): string {
+  if (HOOK_CONTROL_CHAR_RE.test(arg)) {
+    throw new Error(`Claude Hook 参数包含非法控制字符：${JSON.stringify(arg)}`);
+  }
+  return `'${arg.replaceAll("'", "'\\''")}'`;
+}
+
+function formatWindowsHookArg(rawArg: string, index: number): string {
+  const arg = stripWindowsVerbatimPrefix(rawArg);
+  if (HOOK_CONTROL_CHAR_RE.test(arg) || WIN_HOOK_FORBIDDEN_META_RE.test(arg)) {
+    throw new Error(`Windows Claude Hook 参数包含非法控制字符或 Shell 元字符：${JSON.stringify(rawArg)}`);
+  }
+  if (arg === '') return '""';
+
+  let normalized = arg;
+  if (index === 0) {
+    // 可执行文件保留单反斜杠以同时兼容 cmd.exe 与 Git Bash，仅折叠非法连续反斜杠（保留 UNC 开头 \\）
+    const isUnc = normalized.startsWith('\\\\');
+    const body = isUnc ? normalized.slice(2) : normalized;
+    normalized = (isUnc ? '\\\\' : '') + body.replace(/\\{2,}/g, '\\');
+  } else if (WIN_DRIVE_PATH_RE.test(normalized)) {
+    // 非首参的 Windows 盘符路径（脚本与 token 文件路径）统一使用正斜杠，彻底避免被 Git Bash / cmd.exe 二次转义
+    normalized = normalized.replaceAll('\\', '/').replace(/\/{2,}/g, '/');
+  } else if (normalized.startsWith('\\\\')) {
+    // 非首参 UNC 路径转为 //server/share/...，避免双反斜杠在 POSIX Shell 中被折叠
+    normalized = '//' + normalized.slice(2).replaceAll('\\', '/').replace(/\/{2,}/g, '/');
+  } else if (normalized.includes('\\')) {
+    normalized = normalized.replaceAll('\\', '/').replace(/\/{2,}/g, '/');
+  }
+
+  // 尾部反斜杠会转义闭合双引号，拒绝（非盘符根情形）
+  if (normalized.endsWith('\\')) {
+    throw new Error(`Windows Claude Hook 参数不得以反斜杠结尾：${JSON.stringify(rawArg)}`);
+  }
+
+  if (SAFE_UNQUOTED_WIN_TOKEN_RE.test(normalized)) {
+    return normalized;
+  }
+  return `"${normalized}"`;
+}
+
+/**
+ * 跨平台构造 Claude Code PreToolUse Hook 命令行字符串（AC-5 / design.md §3.3）：
+ * - POSIX：严格单引号安全引用（内部 `'` 转 `'\''`），零变量展开与命令注入风险；
+ * - Windows：杜绝 `JSON.stringify` 产生的双反斜杠破坏，剥离 `\\?\` 前缀、脚本/文件参数转为 `/`、
+ *   含空格或单引号路径使用双引号安全包裹，并拒绝任何控制字符或 Shell 注入元字符。
+ */
+export function formatHookCommand(argv: readonly string[], platform: NodeJS.Platform = process.platform): string {
+  if (argv.length === 0) {
+    throw new Error('Claude Hook 命令参数列表不能为空');
+  }
+  if (platform === 'win32') {
+    return argv.map((arg, idx) => formatWindowsHookArg(arg, idx)).join(' ');
+  }
+  return argv.map((arg) => formatPosixHookArg(arg)).join(' ');
+}
 
 /** 员工可用的内置工具；未列出的（如子 Agent、Notebook）一律不开放 */
 export const CLAUDE_EMPLOYEE_TOOLS = ['Bash', 'Read', 'Edit', 'Write', 'MultiEdit', 'Glob', 'Grep', 'TodoWrite', 'WebFetch', 'WebSearch'];
@@ -279,14 +343,14 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
     const secret = (name: string, content: string): string => {
       const file = path.join(tmp.dir, name);
       writeFileSync(file, content, { mode: 0o600 });
-      chmodSync(file, 0o600);
+      if (process.platform !== 'win32') chmodSync(file, 0o600);
       return file;
     };
     let sbx: ReturnType<typeof wrapInSandbox> | null = null;
     let args: string[];
     try {
       const tokenFile = secret('hook.token', hook.token);
-      const hookCommand = [process.execPath, this.hookScript, hook.url, tokenFile].map((a) => JSON.stringify(a)).join(' ');
+      const hookCommand = formatHookCommand([process.execPath, this.hookScript, hook.url, tokenFile]);
       const settingsFile = secret(
         'settings.json',
         JSON.stringify({

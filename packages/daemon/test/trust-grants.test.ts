@@ -18,6 +18,8 @@ import {
   getLatestTagSnapshot,
   getMachineIdHash,
   normalizeInputTrust,
+  parseWindowsMachineGuid,
+  readNativeMachineId,
   readPackedRefsSnapshot,
   resolveEffectiveExecutionMode,
   sanitizeRemoteUrl,
@@ -48,6 +50,66 @@ describe('硬件指纹与脱敏 remote URL（AC-4.1）', () => {
     const h2 = await getMachineIdHash({ readRawMachineId: () => 'UUID-MACHINE-B' });
     assert.match(h1, /^[0-9a-f]{64}$/);
     assert.notEqual(h1, h2);
+  });
+
+  it('Windows MachineGuid（AC-5）：通过 reg query 参数数组 + windowsHide 解析 REG_SZ，失败时安全回退且不退化为弱主机名', async () => {
+    const sampleStdout = [
+      '',
+      'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography',
+      '    MachineGuid    REG_SZ    12345678-9abc-def0-1234-56789abcdef0',
+      '',
+    ].join('\r\n');
+    assert.equal(parseWindowsMachineGuid(sampleStdout), '12345678-9abc-def0-1234-56789abcdef0');
+    assert.equal(parseWindowsMachineGuid('    MachineGuid\tREG_SZ\t{AABBCCDD-1122-3344-5566-778899AABBCC}\r\n'), '{AABBCCDD-1122-3344-5566-778899AABBCC}');
+    assert.equal(parseWindowsMachineGuid('ERROR: The system was unable to find the specified registry key or value.\r\n'), null);
+    assert.equal(parseWindowsMachineGuid('    MachineGuid    REG_DWORD    0x1\r\n'), null);
+    assert.equal(parseWindowsMachineGuid('    MachineGuid    REG_SZ    \r\n'), null);
+
+    let capturedCall: { file: string; args: readonly string[]; windowsHide?: boolean } | null = null;
+    const rawGuid = await readNativeMachineId({
+      platform: 'win32',
+      execFile: async (file, args, options) => {
+        capturedCall = { file, args, ...(options.windowsHide !== undefined ? { windowsHide: options.windowsHide } : {}) };
+        return { stdout: sampleStdout };
+      },
+      readFile: () => {
+        throw new Error('Windows 不应读取 /etc/machine-id');
+      },
+      fallbackHost: () => 'host:weak-fallback',
+    });
+    assert.equal(rawGuid, '12345678-9abc-def0-1234-56789abcdef0');
+    assert.deepEqual(capturedCall, {
+      file: 'reg',
+      args: ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'],
+      windowsHide: true,
+    });
+
+    const hashFromGuid = await getMachineIdHash({
+      platform: 'win32',
+      execFile: async () => ({ stdout: sampleStdout }),
+      fallbackHost: () => 'host:weak-fallback',
+    });
+    const expectedHash = await getMachineIdHash({ readRawMachineId: () => '12345678-9abc-def0-1234-56789abcdef0' });
+    const fallbackHash = await getMachineIdHash({ readRawMachineId: () => 'host:weak-fallback' });
+    assert.equal(hashFromGuid, expectedHash);
+    assert.notEqual(hashFromGuid, fallbackHash, '成功读取 MachineGuid 时不得退化为弱主机名哈希');
+
+    // 注册表查询抛异常或输出无 REG_SZ 时安全回退
+    const rawOnErr = await readNativeMachineId({
+      platform: 'win32',
+      execFile: async () => {
+        throw new Error('ENOENT reg');
+      },
+      fallbackHost: () => 'host:win-safe-fallback',
+    });
+    assert.equal(rawOnErr, 'host:win-safe-fallback');
+
+    const rawOnBadOut = await readNativeMachineId({
+      platform: 'win32',
+      execFile: async () => ({ stdout: 'ERROR: Access is denied.\r\n' }),
+      fallbackHost: () => 'host:win-safe-fallback',
+    });
+    assert.equal(rawOnBadOut, 'host:win-safe-fallback');
   });
 
   it('sanitizeRemoteUrl：彻底剥离 user:pass@ / token@ / query / fragment 并规范输出', () => {
