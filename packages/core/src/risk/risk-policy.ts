@@ -405,27 +405,24 @@ function decodeAnsiCQuote(input: string, startQuoteIdx: number): { text: string;
 }
 
 const WINDOWS_PATH_PREFIX_RE =
-  /^(?:[A-Za-z]:|\\\\|\.{1,2}|~|\$HOME|\$\{HOME\}|%[A-Za-z0-9_()]+%|\$env:[A-Za-z0-9_]+|\$\{env:[A-Za-z0-9_]+\})/i;
+  /^(?:[A-Za-z]:|\\\\|\.{1,2}$|~$|\$HOME$|\$\{HOME\}$|%[A-Za-z0-9_()]+%$|\$env:[A-Za-z0-9_]+$|\$\{env:[A-Za-z0-9_]+\}$)/i;
 
-/** 判断当前无引号反斜杠是否属于 Windows 路径分隔符，避免把 `C:\Users\boss\.ssh\id_rsa` 等吞成无分隔字符串 */
-function isWindowsPathBackslash(cur: string, next: string, tokenIndex: number): boolean {
-  if (!next || /[\s;|&<>()'"]/.test(next)) return false;
-  if (cur.includes('\\')) return true;
-  if (cur === '' && next === '\\') return true;
-  if (WINDOWS_PATH_PREFIX_RE.test(cur)) return true;
-  // 非命令名位置（参数位置）形如 `secrets\ID_RSA`、`certs\server.PEM` 的相对路径
-  if (tokenIndex > 0 && cur.length > 0) return true;
-  return false;
-}
-
-/** 判断当前无引号反斜杠后跟空白/分隔符时，是否属于 Windows 路径尾斜杠（如 `C:\ && ...`），避免吞掉后续空格 */
+/** 判断当前无引号反斜杠后跟空白/分隔符时，是否属于明确的 Windows 路径尾斜杠（如 `C:\ && ...` 或 `-LiteralPath:C:\ `） */
 function isWindowsTrailingBackslash(cur: string, next: string): boolean {
   if (!next || !/[\s;|&]/.test(next)) return false;
-  return /^[A-Za-z]:$/.test(cur) || WINDOWS_PATH_PREFIX_RE.test(cur) || cur.includes('\\');
+  return /(?:^|[:=])[A-Za-z]:$/.test(cur) || WINDOWS_DRIVE_ABS_RE.test(cur) || WINDOWS_UNC_RE.test(cur);
 }
 
-/** 引号感知分词器（支持单引号、双引号、ANSI-C `$'...'`、POSIX 反斜杠转义与 Windows 路径反斜杠保留） */
-function tokenizeShell(segment: string): string[] {
+type TokenizeMode = 'posix' | 'windows';
+
+/**
+ * 引号感知分词器：
+ * - `posix` 视图：严格遵守 POSIX 无引号反斜杠去转义（防 `--h\ard`、`-\c`、`-\D`、`s\et-url`、`-\rf`、`.e\nv` 混淆绕过），
+ *   双引号内按 POSIX 标准仅转义 `"`/`\`/`$`/`` ` ``（并识别 `"C:\"` 闭合，不吞掉 `"C:\Users\boss\.ssh\id_rsa"`）；
+ * - `windows` 视图：保留无引号 Windows 路径反斜杠分隔符（识别 `C:\Users\...`、`secrets\ID_RSA`、`..\.ssh\id_rsa`、`-LiteralPath:C:\Windows`），
+ *   但非 Windows 路径的 `\ ` 仍按空格转义处理以防误拆 `git -C my\ dir status`。
+ */
+function tokenizeShell(segment: string, mode: TokenizeMode = 'posix'): string[] {
   const out: string[] = [];
   let cur = '';
   let quote: "'" | '"' | null = null;
@@ -444,7 +441,7 @@ function tokenizeShell(segment: string): string[] {
         const next = segment[i + 1]!;
         const afterNext = segment[i + 2] ?? '';
         // 识别双引号内驱动器根结尾（如 "C:\" 或 "Remove-Item -Recurse C:\"），避免把闭合双引号误判为转义
-        if (next === '"' && /(?:^|[\s'"])[A-Za-z]:$/.test(cur) && (afterNext === '' || /[\s;|&]/.test(afterNext))) {
+        if (next === '"' && /(?:^|[\s'":])[A-Za-z]:$/.test(cur) && (afterNext === '' || /[\s;|&]/.test(afterNext))) {
           cur += '\\';
           quote = null;
           i++;
@@ -474,16 +471,30 @@ function tokenizeShell(segment: string): string[] {
     if (ch === '\\' && i + 1 < segment.length) {
       const next = segment[i + 1]!;
       if (isWindowsTrailingBackslash(cur, next)) {
-        // 驱动器根或 Windows 目录尾斜杠（如 `C:\ `）：保留反斜杠且不吞掉后面的空白/控制符
+        // 驱动器根或 Windows 绝对路径尾斜杠（如 `C:\ `）：保留反斜杠且不吞掉后面的空白/控制符
         cur += ch;
         hasToken = true;
-      } else if (isWindowsPathBackslash(cur, next, out.length)) {
-        cur += ch;
-        if (cur === '\\' && next === '\\') {
+      } else if (mode === 'windows' && !/[\s;|&<>()'"]/.test(next)) {
+        // Windows 视图下对路径分隔符与含值的选项参数（如 `-LiteralPath:C:\Windows`、`--file=C:\repo\.ENV`）保留反斜杠
+        const hasFlagValue = cur.startsWith('-') && (cur.includes(':') || cur.includes('='));
+        const looksLikeWindowsPath =
+          cur.includes('\\') ||
+          (cur === '' && next === '\\') ||
+          WINDOWS_PATH_PREFIX_RE.test(cur) ||
+          hasFlagValue ||
+          (out.length > 0 && cur.length > 0 && !cur.startsWith('-'));
+        if (looksLikeWindowsPath) {
+          cur += ch;
+          if (cur === '\\' && next === '\\') {
+            cur += next;
+            i++;
+          }
+          hasToken = true;
+        } else {
           cur += next;
           i++;
+          hasToken = true;
         }
-        hasToken = true;
       } else {
         cur += next;
         i++;
@@ -505,6 +516,20 @@ function tokenizeShell(segment: string): string[] {
   }
   if (hasToken) out.push(cur);
   return out;
+}
+
+/**
+ * 对含反斜杠的命令段生成去重后的双视图（POSIX 去转义视图 + Windows 路径保留视图），
+ * 供上层做并集求严评估，同时防住 POSIX 反斜杠混淆与 Windows 反斜杠路径漏检。
+ */
+function tokenizeShellViews(segment: string): readonly (readonly string[])[] {
+  const posix = tokenizeShell(segment, 'posix');
+  if (!segment.includes('\\')) return [posix];
+  const win = tokenizeShell(segment, 'windows');
+  if (win.length === posix.length && win.every((t, idx) => t === posix[idx])) {
+    return [posix];
+  }
+  return [posix, win];
 }
 
 /** 扫描 `$(...)` / `<(...)` / `>(...)` 的配对右括号（尊重嵌套引号与括号） */
@@ -1156,73 +1181,73 @@ function stripCommandWrappers(tokens: readonly string[]): StrippedCommand | null
 
 /** 从段内解包 `sh -c`、`eval`、`iex`/`Invoke-Expression`、`cmd /c`、`powershell`/`pwsh`、`wsl`、`runas`、`find -exec/-execdir/-ok` 与 `sh <<< '...'` */
 function unwrapNestedShellCommands(seg: string): string[] {
-  const out: string[] = [];
-  const tokens = tokenizeShell(seg);
-  const stripped = stripCommandWrappers(tokens);
-  if (!stripped) return out;
+  const seen = new Set<string>();
+  const pushUnique = (s: string | undefined): void => {
+    if (s && !seen.has(s)) seen.add(s);
+  };
 
-  if ((stripped.cmd === 'eval' || stripped.cmd === 'iex' || stripped.cmd === 'invoke-expression') && stripped.args.length > 0) {
-    out.push(rejoinShellArgs(stripped.args));
-  }
+  for (const tokens of tokenizeShellViews(seg)) {
+    const stripped = stripCommandWrappers(tokens);
+    if (!stripped) continue;
 
-  if (SHELL_NAMES.has(stripped.cmd)) {
-    for (let i = 0; i < stripped.args.length; i++) {
-      const a = stripped.args[i]!;
-      if (a === '-c' || /^-[a-zA-Z]*c$/.test(a)) {
-        const payload = stripped.args[i + 1];
-        if (payload) out.push(payload);
-        break;
-      }
+    if ((stripped.cmd === 'eval' || stripped.cmd === 'iex' || stripped.cmd === 'invoke-expression') && stripped.args.length > 0) {
+      pushUnique(rejoinShellArgs(stripped.args));
     }
-    // 处理 here-string：sh <<< 'git push origin main'
-    const hsIdx = stripped.args.findIndex((a) => a === '<<<' || a.startsWith('<<<'));
-    if (hsIdx !== -1) {
-      const tok = stripped.args[hsIdx]!;
-      const payload = tok.length > 3 ? tok.slice(3) : (stripped.args[hsIdx + 1] ?? '');
-      if (payload) out.push(payload);
-    }
-  }
 
-  if (stripped.cmd === 'cmd') {
-    const { payload } = extractCmdPayload(stripped.args);
-    if (payload) out.push(payload);
-  }
-
-  if (POWERSHELL_NAMES.has(stripped.cmd)) {
-    const ps = inspectPowerShellArgs(stripped.args);
-    if (ps.commandPayload) out.push(ps.commandPayload);
-    if (ps.hasEncodedCommand && ps.encodedPayload) {
-      const decoded = tryDecodePowerShellEncodedCommand(ps.encodedPayload);
-      if (decoded) out.push(decoded);
-    }
-  }
-
-  if (stripped.cmd === 'wsl') {
-    const wsl = inspectWslArgs(stripped.args);
-    if (wsl.commandPayload) out.push(wsl.commandPayload);
-  }
-
-  if (stripped.cmd === 'runas') {
-    const positional = stripped.args.filter((a) => !a.startsWith('/'));
-    if (positional.length > 0) out.push(rejoinShellArgs(positional));
-  }
-
-  if (stripped.cmd === 'find') {
-    for (let i = 0; i < stripped.args.length; i++) {
-      const a = stripped.args[i]!;
-      if (a === '-exec' || a === '-execdir' || a === '-ok' || a === '-okdir') {
-        const sub: string[] = [];
-        for (let j = i + 1; j < stripped.args.length; j++) {
-          const t = stripped.args[j]!;
-          if (t === ';' || t === '+') break;
-          sub.push(t);
+    if (SHELL_NAMES.has(stripped.cmd)) {
+      for (let i = 0; i < stripped.args.length; i++) {
+        const a = stripped.args[i]!;
+        if (a === '-c' || /^-[a-zA-Z]*c$/.test(a)) {
+          pushUnique(stripped.args[i + 1]);
+          break;
         }
-        if (sub.length > 0) out.push(sub.join(' '));
+      }
+      // 处理 here-string：sh <<< 'git push origin main'
+      const hsIdx = stripped.args.findIndex((a) => a === '<<<' || a.startsWith('<<<'));
+      if (hsIdx !== -1) {
+        const tok = stripped.args[hsIdx]!;
+        pushUnique(tok.length > 3 ? tok.slice(3) : stripped.args[hsIdx + 1]);
+      }
+    }
+
+    if (stripped.cmd === 'cmd') {
+      pushUnique(extractCmdPayload(stripped.args).payload);
+    }
+
+    if (POWERSHELL_NAMES.has(stripped.cmd)) {
+      const ps = inspectPowerShellArgs(stripped.args);
+      pushUnique(ps.commandPayload);
+      if (ps.hasEncodedCommand && ps.encodedPayload) {
+        pushUnique(tryDecodePowerShellEncodedCommand(ps.encodedPayload) ?? undefined);
+      }
+    }
+
+    if (stripped.cmd === 'wsl') {
+      pushUnique(inspectWslArgs(stripped.args).commandPayload);
+    }
+
+    if (stripped.cmd === 'runas') {
+      const positional = stripped.args.filter((a) => !a.startsWith('/'));
+      if (positional.length > 0) pushUnique(rejoinShellArgs(positional));
+    }
+
+    if (stripped.cmd === 'find') {
+      for (let i = 0; i < stripped.args.length; i++) {
+        const a = stripped.args[i]!;
+        if (a === '-exec' || a === '-execdir' || a === '-ok' || a === '-okdir') {
+          const sub: string[] = [];
+          for (let j = i + 1; j < stripped.args.length; j++) {
+            const t = stripped.args[j]!;
+            if (t === ';' || t === '+') break;
+            sub.push(t);
+          }
+          if (sub.length > 0) pushUnique(sub.join(' '));
+        }
       }
     }
   }
 
-  return out;
+  return [...seen];
 }
 
 /** 判断某段是否为从 stdin 读取命令执行的 shell（无脚本文件参数、带 -s 或含 <<< / <<，覆盖 cmd/powershell/pwsh/wsl/iex） */
@@ -1927,6 +1952,16 @@ function checkRmArgs(args: readonly string[], ctx: RiskContext): RmCheckResult {
 
 const WINDOWS_DELETE_CMDS = new Set(['del', 'erase', 'rd', 'rmdir', 'remove-item', 'ri']);
 
+function splitPowerShellPathList(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((part) => part.trim().replace(/^["']|["']$/g, ''))
+    .filter(Boolean);
+}
+
+const PS_DELETE_VALUE_FLAGS_RE =
+  /^-(?:filter|include|exclude|stream|credential|ea|erroraction|ev|errorvariable|wa|warningaction|wv|warningvariable|ia|informationaction|iv|informationvariable|ov|outvariable|ob|outbuffer|pv|pipelinevariable)$/i;
+
 /** 检查 Windows / PowerShell 删除命令（`del`/`erase`/`rd`/`rmdir`/`Remove-Item`/`ri`） */
 function checkWindowsDeleteArgs(cmd: string, args: readonly string[], ctx: RiskContext): RmCheckResult {
   let forceBulk = false;
@@ -1948,19 +1983,28 @@ function checkWindowsDeleteArgs(cmd: string, args: readonly string[], ctx: RiskC
     if (a.startsWith('-')) {
       const { flag, inlineVal } = splitPowerShellFlag(a);
       const fl = flag.toLowerCase();
-      if (/^-(?:r|rec|recur|recurs|recurse|f|fo|for|forc|force)$/i.test(fl) || /^-[a-zA-Z]*[rRfF]/.test(fl)) {
+      // 优先解析路径参数（防 `-LiteralPath` 因含字母 `r` 被递归开关正则误吞）
+      if (/^-(?:path|literalpath|lp|p)$/i.test(fl)) {
+        const val = inlineVal !== undefined ? inlineVal : args[++i];
+        if (val !== undefined) targets.push(...splitPowerShellPathList(val));
+        continue;
+      }
+      // 精确匹配 PowerShell 递归/强制开关（及短组合 `-rf`/`-fr`），绝不误匹配 `-LiteralPath`/`-Filter`/`-ErrorAction`
+      if (
+        /^-(?:r|re|rec|recu|recur|recurs|recurse|f|fo|for|forc|force)$/i.test(fl) ||
+        /^-[rfvi]{2,}$/i.test(fl)
+      ) {
         forceBulk = true;
         continue;
       }
-      if (/^-(?:path|literalpath|lp)$/i.test(fl)) {
-        if (inlineVal !== undefined) targets.push(inlineVal);
-        else if (i + 1 < args.length) targets.push(args[++i]!);
+      if (PS_DELETE_VALUE_FLAGS_RE.test(fl)) {
+        if (inlineVal === undefined && i + 1 < args.length) i++;
         continue;
       }
       continue;
     }
     if (lower === '*') forceBulk = true;
-    targets.push(a);
+    targets.push(...splitPowerShellPathList(a));
   }
 
   const res = checkDeleteTargets(targets, forceBulk, ctx);
@@ -1990,8 +2034,8 @@ function extractReadTargetCandidates(cmd: string, args: readonly string[]): stri
       const { flag, inlineVal } = splitPowerShellFlag(a);
       const fl = flag.toLowerCase();
       if ((cmd === 'get-content' || cmd === 'gc') && /^-(?:path|literalpath|lp)$/i.test(fl)) {
-        if (inlineVal !== undefined) positionals.push(inlineVal);
-        else if (i + 1 < args.length) positionals.push(args[++i]!);
+        const val = inlineVal !== undefined ? inlineVal : args[++i];
+        if (val !== undefined) positionals.push(...splitPowerShellPathList(val));
         continue;
       }
       if (cmd === 'grep' && (fl === '-e' || fl === '--regexp' || fl === '-f' || fl === '--file')) {
@@ -2120,13 +2164,18 @@ function evaluateBashMatches(command: string, ctx: RiskContext): RiskMatch[] {
   for (const pipe of parsed.pipelines) {
     for (let idx = 1; idx < pipe.length; idx++) {
       const rightSeg = pipe[idx]!;
-      const rightStripped = stripCommandWrappers(tokenizeShell(rightSeg));
-      if (rightStripped && isStdinShellCommand(rightStripped, rightSeg)) {
-        hits.push(makeMatch('ASK_BOSS', 'ask.dynamic_shell', `通过管道向 ${rightStripped.cmd} 注入命令执行`));
-        const leftStripped = stripCommandWrappers(tokenizeShell(pipe[idx - 1]!));
-        if (leftStripped && (leftStripped.cmd === 'echo' || leftStripped.cmd === 'printf')) {
-          const payload = leftStripped.args.filter((a) => !a.startsWith('-')).join(' ');
-          if (payload.trim()) extraSegments.push(...parseShellCommand(payload, 2).segments);
+      const rightViews = tokenizeShellViews(rightSeg)
+        .map((toks) => stripCommandWrappers(toks))
+        .filter((s): s is StrippedCommand => s !== null);
+      const stdinRight = rightViews.find((s) => isStdinShellCommand(s, rightSeg));
+      if (stdinRight) {
+        hits.push(makeMatch('ASK_BOSS', 'ask.dynamic_shell', `通过管道向 ${stdinRight.cmd} 注入命令执行`));
+        for (const leftToks of tokenizeShellViews(pipe[idx - 1]!)) {
+          const leftStripped = stripCommandWrappers(leftToks);
+          if (leftStripped && (leftStripped.cmd === 'echo' || leftStripped.cmd === 'printf')) {
+            const payload = leftStripped.args.filter((a) => !a.startsWith('-')).join(' ');
+            if (payload.trim()) extraSegments.push(...parseShellCommand(payload, 2).segments);
+          }
         }
       }
     }
@@ -2138,7 +2187,13 @@ function evaluateBashMatches(command: string, ctx: RiskContext): RiskMatch[] {
     checkPathMentions(seg);
   }
 
-  const parsedSegments = allSegments.map((seg) => ({ seg, stripped: stripCommandWrappers(tokenizeShell(seg)) }));
+  // 对含反斜杠的段采用双视图（POSIX 去转义 + Windows 路径保留）展开评估并取最严判定
+  const parsedSegments: Array<{ readonly seg: string; readonly stripped: StrippedCommand | null }> = [];
+  for (const seg of allSegments) {
+    for (const toks of tokenizeShellViews(seg)) {
+      parsedSegments.push({ seg, stripped: stripCommandWrappers(toks) });
+    }
+  }
   // N1：仅当整条命令确实包含执行 git 的段（cmd === 'git' 或未知包装器内嵌精确 git 可执行 token）时才联动检查 export HOME=
   const hasGitCommandSegment = parsedSegments.some(
     ({ stripped }) =>
@@ -2328,7 +2383,7 @@ const UNSAFE_AUTO_RM_RE = /(?:&&|\|\||[;|&<>`\n\r$*?[\]{}~%])/;
  */
 function isSafeAutoRmCommand(command: string, ctx: RiskContext): boolean {
   const trimmed = command.trim();
-  if (!trimmed || UNSAFE_AUTO_RM_RE.test(trimmed)) return false;
+  if (!trimmed || trimmed.includes('\\') || UNSAFE_AUTO_RM_RE.test(trimmed)) return false;
 
   const tokens = tokenizeShell(trimmed);
   if (tokens.length < 2) return false;

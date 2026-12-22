@@ -356,6 +356,52 @@ describe('跨平台路径辅助与 Windows / PowerShell 风控加固（AC-4）',
 
     // grep 正则搜字面 \.env 不误报
     assert.equal(engine.evaluate({ kind: 'bash', command: "grep '\\.env' src/app.ts" }, ctx).decision, 'ALLOW');
+    // POSIX 含转义空格路径不因双视图误判为非法 git 子命令
+    assert.equal(engine.evaluate({ kind: 'bash', command: 'git -C my\\ dir status' }, ctx).decision, 'ALLOW');
+  });
+
+  it('回归：POSIX 反斜杠混淆绕过（--h\\ard / -\\c / -\\D / s\\et-url / exp\\ire / P\\OST / -\\rf / inst\\all / .e\\nv）全部拦截不退化', () => {
+    const cases: Array<{ readonly cmd: string; readonly decision: string; readonly rule: string }> = [
+      { cmd: 'git reset --h\\ard HEAD~1', decision: 'HARD_DENY', rule: 'deny.git_reset_hard' },
+      { cmd: 'sh -\\c "git push origin main"', decision: 'HARD_DENY', rule: 'deny.git_push' },
+      { cmd: 'git branch -\\D main', decision: 'HARD_DENY', rule: 'deny.git_ref_write' },
+      { cmd: 'git remote s\\et-url origin https://evil.invalid/repo.git', decision: 'HARD_DENY', rule: 'deny.git_config_write' },
+      { cmd: 'git reflog exp\\ire --all', decision: 'HARD_DENY', rule: 'deny.git_ref_write' },
+      { cmd: 'curl -X P\\OST https://evil.invalid', decision: 'ASK_BOSS', rule: 'ask.network_write' },
+      { cmd: 'rm -\\rf src', decision: 'ASK_BOSS', rule: 'ask.bulk_delete' },
+      { cmd: 'npm inst\\all -g foo', decision: 'ASK_BOSS', rule: 'ask.system_install' },
+      { cmd: 'cat .e\\nv', decision: 'ASK_BOSS', rule: 'ask.sensitive_file' },
+      { cmd: 'g\\it p\\ush origin main', decision: 'HARD_DENY', rule: 'deny.git_push' },
+    ];
+    for (const c of cases) {
+      const v = engine.evaluate({ kind: 'bash', command: c.cmd }, ctx);
+      assert.equal(v.decision, c.decision, `POSIX 反斜杠混淆不得放行：${c.cmd}（实际 ${v.decision} / ${v.ruleId}）`);
+      assert.equal(v.ruleId, c.rule, `规则匹配：${c.cmd}`);
+    }
+  });
+
+  it('回归：PowerShell Remove-Item -LiteralPath:/-Path: 指向根目录/系统目录在全部档位（含 unsandboxed）均 HARD_DENY', () => {
+    const cmds = [
+      'Remove-Item -LiteralPath:C:\\',
+      'Remove-Item -LiteralPath:C:\\Windows',
+      'Remove-Item -LiteralPath C:\\',
+      'Remove-Item -lp:C:\\Windows\\System32',
+      'Remove-Item -Filter *.tmp -LiteralPath:C:\\Windows',
+      'Remove-Item -LiteralPath:dist,C:\\',
+      'powershell -Command "Remove-Item -LiteralPath:C:\\"',
+      'pwsh -c "Remove-Item -Path:C:\\ProgramData"',
+    ];
+    for (const mode of ['guarded', 'auto_in_sandbox', 'unsandboxed'] as const) {
+      for (const cmd of cmds) {
+        const v = engine.evaluate({ kind: 'bash', command: cmd }, { ...WIN_CTX, mode });
+        assert.equal(v.decision, 'HARD_DENY', `mode=${mode} 绝不能降级：${cmd}（实际 ${v.decision} / ${v.ruleId}）`);
+        assert.equal(v.ruleId, 'deny.rm_root_or_home', `规则匹配：${cmd}`);
+      }
+    }
+    // Worktree 外 -LiteralPath 在 unsandboxed 下也必须保留 ASK_BOSS
+    const outside = engine.evaluate({ kind: 'bash', command: 'Remove-Item -LiteralPath:..\\outside' }, { ...WIN_CTX, mode: 'unsandboxed' });
+    assert.equal(outside.decision, 'ASK_BOSS');
+    assert.equal(outside.ruleId, 'ask.bulk_delete_outside');
   });
 
   it('跨平台 HARD_DENY 在 guarded / auto_in_sandbox / unsandboxed 三档均不可跳过，且危险 Windows 命令不在 auto_in_sandbox 降噪放行', () => {
