@@ -1,10 +1,9 @@
-name: XKeel macOS DMG
+name: XKeel Desktop Build
 
 on:
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: desktop-${{ github.ref }}
@@ -12,46 +11,130 @@ concurrency:
 
 jobs:
   build:
-    name: macOS arm64
-    runs-on: macos-15
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.runs_on }}
     timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target_id: macos-arm64
+            label: macOS arm64
+            os: macos
+            runs_on: macos-15
+            expected_arch: arm64
+            asset_suffix: aarch64.dmg
+          - target_id: macos-x64
+            label: macOS Intel x64
+            os: macos
+            runs_on: macos-15-intel
+            expected_arch: x86_64
+            asset_suffix: x64.dmg
+          # T029 扩展预留（追加矩阵条目并补充对应 os 的系统依赖与产物收集步骤即可）：
+          # - target_id: linux-x64
+          #   label: Linux x64
+          #   os: linux
+          #   runs_on: ubuntu-24.04
+          #   expected_arch: x86_64
+          #   asset_suffix: amd64.AppImage
+          # - target_id: windows-x64
+          #   label: Windows x64
+          #   os: windows
+          #   runs_on: windows-latest
+          #   expected_arch: x86_64
+          #   asset_suffix: x64-setup.exe
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.13.0'
           package-manager-cache: false
+
       - name: Prepare toolchain
+        env:
+          TARGET_OS: ${{ matrix.os }}
+          EXPECTED_ARCH: ${{ matrix.expected_arch }}
         run: |
-          test "$(uname -m)" = arm64
+          set -euo pipefail
+          ACTUAL_ARCH="$(uname -m)"
+          if [[ "${ACTUAL_ARCH}" != "${EXPECTED_ARCH}" ]]; then
+            echo "::error::构建机架构不匹配：expected=${EXPECTED_ARCH} actual=${ACTUAL_ARCH} (os=${TARGET_OS})"
+            exit 1
+          fi
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
           npm ci --no-audit --no-fund
+
       - name: Check TypeScript and run tests
         run: npm run check
+
       - name: Check desktop shell
         run: npm run desktop:check
+
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version '=2.13.0' --locked
+
       - name: Build and verify application bundle
         run: npm run desktop:build
-      - name: Verify disk image and generate checksum
-        working-directory: packages/desktop/src-tauri/target/release/bundle/dmg
+
+      - name: Verify macOS disk image and stage checksum
+        if: matrix.os == 'macos'
+        env:
+          TARGET_ID: ${{ matrix.target_id }}
+          ASSET_SUFFIX: ${{ matrix.asset_suffix }}
         run: |
-          set -- XKeel_*_aarch64.dmg
-          test "$#" -eq 1 && test -s "$1" || exit 1
-          hdiutil verify "$1"
-          shasum -a 256 "$1" > SHA256SUMS
-          shasum -a 256 -c SHA256SUMS
-      - name: Upload DMG and checksum
+          set -euo pipefail
+          PKG_VERSION="$(node --input-type=module -e "import { readFileSync } from 'node:fs'; const p = JSON.parse(readFileSync('package.json', 'utf8')); if (typeof p.version !== 'string') process.exit(1); process.stdout.write(p.version);")"
+          if [[ ! "${PKG_VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::根 package.json 的 version 格式非法：${PKG_VERSION}"
+            exit 1
+          fi
+
+          BUNDLE_DIR="packages/desktop/src-tauri/target/release/bundle/dmg"
+          EXPECTED_ASSET="XKeel_${PKG_VERSION}_${ASSET_SUFFIX}"
+          STAGE_DIR="dist-artifacts"
+          CHECKSUM_FILE="SHA256SUMS.${TARGET_ID}"
+
+          rm -rf "${STAGE_DIR}"
+          mkdir -p "${STAGE_DIR}"
+
+          (
+            cd "${BUNDLE_DIR}"
+            shopt -s nullglob
+            dmgs=(*.dmg)
+            if [[ "${#dmgs[@]}" -ne 1 || "${dmgs[0]}" != "${EXPECTED_ASSET}" ]]; then
+              echo "::error::预期唯一安装包 ${EXPECTED_ASSET}，实际找到：${dmgs[*]:-(无)}"
+              exit 1
+            fi
+            if [[ ! -f "${EXPECTED_ASSET}" || -L "${EXPECTED_ASSET}" || ! -s "${EXPECTED_ASSET}" ]]; then
+              echo "::error::安装包文件无效（不存在、为符号链接或为空）：${EXPECTED_ASSET}"
+              exit 1
+            fi
+            hdiutil verify "${EXPECTED_ASSET}"
+          )
+
+          cp -P "${BUNDLE_DIR}/${EXPECTED_ASSET}" "${STAGE_DIR}/${EXPECTED_ASSET}"
+          (
+            cd "${STAGE_DIR}"
+            shasum -a 256 "${EXPECTED_ASSET}" > "${CHECKSUM_FILE}"
+            shasum -a 256 -c "${CHECKSUM_FILE}"
+          )
+
+      - name: Upload build artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: XKeel-macOS-arm64-${{ github.sha }}-${{ github.run_attempt }}
-          path: |
-            packages/desktop/src-tauri/target/release/bundle/dmg/XKeel_*_aarch64.dmg
-            packages/desktop/src-tauri/target/release/bundle/dmg/SHA256SUMS
+          name: XKeel-${{ matrix.target_id }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: dist-artifacts/
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
