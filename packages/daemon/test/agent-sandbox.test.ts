@@ -10,17 +10,36 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 
 import {
+  createBubblewrapProvider,
+  registerSandboxProvider,
+  SandboxUnavailableError,
+  type SandboxPolicy,
+  type SandboxProvider,
+} from '@xkeel/core';
+
+import {
+  agentSandboxAvailability,
   agentSandboxAvailable,
   buildProjectCacheEnv,
   claudeProjectDirName,
   extractSandboxDenials,
+  gitWritePaths,
+  parseGitWritePathsOutput,
   projectCacheDirFor,
   projectCacheTierFor,
+  toolTmpDirs,
   validateExtraWritePath,
   validateProjectCacheDir,
   wrapInSandbox,
   type AgentSandboxOptions,
 } from '../src/adapters/agent-sandbox.ts';
+import {
+  agentEnv,
+  BASE_ENV_KEYS,
+  killProcessTree,
+  resolveSpawnCommand,
+  spawnAgent,
+} from '../src/adapters/process.ts';
 import { git, makeRepo } from './helpers.ts';
 
 const SKIP = agentSandboxAvailable() ? false : `已知风险：当前平台 ${process.platform} 无 sandbox-exec`;
@@ -513,5 +532,523 @@ describe('分档项目缓存工具、B3 深度防御校验与 EPERM 拒绝提取
     ]);
     assert.deepEqual(extractSandboxDenials(''), []);
     assert.deepEqual(extractSandboxDenials('{"permissionDecision":"allow"}\nAll tests passed.'), []);
+  });
+});
+
+describe('跨平台 SandboxProvider 接入、fail-closed、三端敏感目录与 CRLF gitWritePaths（T024）', () => {
+  it('agentSandboxAvailability / wrapInSandbox 接入 Linux bubblewrap 与 Windows SandboxProvider，不可用时严格 fail-closed', () => {
+    // 1. 不支持的平台（freebsd）返回 kind:'none' 且 fail-closed；未就绪的 win32 同样 fail-closed 抛 SandboxUnavailableError
+    const unsupportedAvail = agentSandboxAvailability('freebsd');
+    assert.equal(unsupportedAvail.available, false);
+    assert.equal(unsupportedAvail.kind, 'none');
+    assert.equal(agentSandboxAvailable('freebsd'), false);
+    assert.ok(unsupportedAvail.reason && unsupportedAvail.remediation);
+    assert.throws(
+      () =>
+        wrapInSandbox('claude', ['--version'], {
+          tool: 'claude',
+          cwd: wt,
+          readOnly: false,
+          protectDirs: [dataDir],
+          homeDir: home,
+          platform: 'freebsd',
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof SandboxUnavailableError);
+        assert.equal(err.kind, 'none');
+        assert.ok(err.remediation);
+        return true;
+      },
+    );
+
+    registerSandboxProvider('win32', null);
+    const winAvail = agentSandboxAvailability('win32');
+    assert.equal(winAvail.available, false);
+    assert.ok(winAvail.kind === 'none' || winAvail.kind === 'windows-sandbox');
+    assert.equal(agentSandboxAvailable('win32'), false);
+    assert.ok(winAvail.reason && winAvail.remediation);
+
+    assert.throws(
+      () =>
+        wrapInSandbox('claude.exe', ['--version'], {
+          tool: 'claude',
+          cwd: wt,
+          readOnly: false,
+          protectDirs: [dataDir],
+          homeDir: home,
+          platform: 'win32',
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof SandboxUnavailableError);
+        assert.ok(err.kind === 'none' || err.kind === 'windows-sandbox');
+        assert.ok(err.remediation);
+        return true;
+      },
+    );
+
+    // 2. Linux bubblewrap provider（全量注入，在 macOS 上零副作用测试）
+    const linuxBwrap = createBubblewrapProvider({
+      platform: 'linux',
+      bwrapBin: '/usr/bin/bwrap',
+      existsFn: (p) => p === '/usr/bin/bwrap' || existsSync(p),
+      probeExecFn: () => ({ status: 0, stdout: '', stderr: '' }),
+    });
+    const linuxWrapped = wrapInSandbox('/usr/local/bin/claude', ['--print'], {
+      tool: 'claude',
+      cwd: wt,
+      readOnly: false,
+      protectDirs: [dataDir],
+      homeDir: home,
+      platform: 'linux',
+      provider: linuxBwrap,
+    });
+    try {
+      assert.equal(linuxWrapped.bin, '/usr/bin/bwrap');
+      assert.ok(linuxWrapped.args.includes('--die-with-parent'));
+      assert.ok(linuxWrapped.args.includes('--unshare-pid'));
+      assert.ok(linuxWrapped.args.includes('--bind'));
+      assert.ok(linuxWrapped.args.includes('--tmpfs'));
+      assert.ok(linuxWrapped.profile.startsWith('/usr/bin/bwrap '));
+      assert.equal(existsSync(linuxWrapped.tmpDir), true);
+    } finally {
+      linuxWrapped.dispose();
+    }
+    assert.equal(existsSync(linuxWrapped.tmpDir), false, 'dispose() 必须清理运行临时目录');
+
+    // 3. Linux bubblewrap probe 失败（模拟 AppArmor 限制 userns）→ 严格 fail-closed 抛 SandboxUnavailableError
+    const blockedBwrap = createBubblewrapProvider({
+      platform: 'linux',
+      bwrapBin: '/usr/bin/bwrap',
+      existsFn: (p) => p === '/usr/bin/bwrap',
+      probeExecFn: () => ({ status: 1, stdout: '', stderr: 'bwrap: setting up uid map: Permission denied' }),
+    });
+    assert.throws(
+      () =>
+        wrapInSandbox('/usr/local/bin/claude', ['--print'], {
+          tool: 'claude',
+          cwd: wt,
+          readOnly: false,
+          protectDirs: [dataDir],
+          homeDir: home,
+          platform: 'linux',
+          provider: blockedBwrap,
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof SandboxUnavailableError);
+        assert.equal(err.kind, 'bubblewrap');
+        assert.match(err.message, /AppArmor|命名空间/);
+        assert.ok(err.remediation && err.remediation.includes('apparmor'));
+        return true;
+      },
+    );
+
+    // 4. Windows 自定义 SandboxProvider 接入与注销恢复
+    let capturedWinPolicy: SandboxPolicy | null = null;
+    let disposed = false;
+    const mockWinProvider: SandboxProvider = {
+      kind: 'windows-sandbox',
+      probe: () => ({ available: true, kind: 'windows-sandbox' }),
+      wrapCommand: (cmdBin, cmdArgs, policy) => {
+        capturedWinPolicy = policy;
+        return {
+          bin: 'C:\\Program Files\\XKeel\\runtime\\xkeel-win-sandbox.exe',
+          args: ['--policy', 'C:\\Temp\\policy.json', '--', cmdBin, ...cmdArgs],
+          tmpDir: 'C:\\Temp\\xkeel-win-tmp',
+          profileSummary: '{"mode":"run","kind":"windows-sandbox"}',
+          dispose: () => {
+            disposed = true;
+          },
+        };
+      },
+      runShell: async () => ({
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        stdout: '',
+        stderr: '',
+        truncated: false,
+        durationMs: 1,
+      }),
+      extractDenials: (text) =>
+        text
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l.includes('WIN_SANDBOX_DENY')),
+    };
+
+    registerSandboxProvider('win32', mockWinProvider);
+    try {
+      assert.deepEqual(agentSandboxAvailability('win32'), { available: true, kind: 'windows-sandbox' });
+      assert.equal(agentSandboxAvailable('win32'), true);
+
+      const wrappedWin = wrapInSandbox('C:\\nodejs\\node.exe', ['cli.js'], {
+        tool: 'claude',
+        cwd: 'C:\\Users\\alice\\repo-wt',
+        readOnly: false,
+        protectDirs: ['C:\\Users\\alice\\.xkeel'],
+        homeDir: 'C:\\Users\\alice',
+        platform: 'win32',
+      });
+      assert.equal(wrappedWin.bin, 'C:\\Program Files\\XKeel\\runtime\\xkeel-win-sandbox.exe');
+      assert.equal(wrappedWin.profile, '{"mode":"run","kind":"windows-sandbox"}');
+      assert.equal(wrappedWin.tmpDir, 'C:\\Temp\\xkeel-win-tmp');
+      assert.ok(capturedWinPolicy !== null);
+      const winPolicy = capturedWinPolicy as SandboxPolicy;
+      assert.equal(winPolicy.exemptDefaultDeniedReadDirs, undefined, '非 macOS 不应豁免 Library/Keychains');
+      assert.equal(
+        winPolicy.extraWritableDirs?.some((d) => d.includes('/tmp/claude-')),
+        false,
+        'Windows toolTmpDirs 必须为空',
+      );
+      wrappedWin.dispose();
+      assert.equal(disposed, true);
+
+      // extractSandboxDenials 委托当前平台 SandboxProvider.extractDenials
+      const winDenials = extractSandboxDenials(
+        [
+          'ok line',
+          'WIN_SANDBOX_DENY custom write policy violation',
+          'xkeel-win-sandbox.exe: Access is denied: C:\\Users\\boss\\.xkeel\\daemon.token',
+          "bwrap: Can't create '/etc/passwd': Read-only file system",
+        ].join('\n'),
+        50,
+        'win32',
+      );
+      assert.deepEqual(winDenials, [
+        'WIN_SANDBOX_DENY custom write policy violation',
+        'C:\\Users\\boss\\.xkeel\\daemon.token',
+        '/etc/passwd',
+      ]);
+    } finally {
+      registerSandboxProvider('win32', null);
+    }
+  });
+
+  it('三端敏感目录校验、isFilesystemRoot、toolTmpDirs 与 CRLF gitWritePaths', () => {
+    const linuxHome = path.join(root, 'linux-home');
+    mkdirSync(linuxHome, { recursive: true });
+    for (const bad of [
+      '/',
+      '~/.config/autostart',
+      '~/.config/autostart/evil.desktop',
+      '~/.local/share/systemd/user',
+      '~/.local/share/systemd/user/evil.service',
+      '/etc/systemd',
+      '/etc/systemd/system/evil.service',
+      '/etc/cron.d',
+      '~/.claude/settings.json',
+      '~/.claude/hooks',
+    ]) {
+      assert.throws(
+        () => validateExtraWritePath(bad, { homeDir: linuxHome, protectDirs: [path.join(linuxHome, '.xkeel')], tool: 'claude' }),
+        /禁写|禁止|受保护/,
+        `Linux 敏感目录必须拒绝：${bad}`,
+      );
+    }
+
+    const winHome = 'C:\\Users\\alice';
+    for (const bad of [
+      'C:\\',
+      'C:/',
+      '\\\\?\\C:\\',
+      '\\\\server\\share\\',
+      winHome,
+      '~',
+      '~\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup',
+      'C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\evil.lnk',
+      'C:\\Windows',
+      'c:\\windows\\System32',
+      'C:\\Program Files',
+      'C:\\Program Files (x86)\\Common Files',
+      'C:\\ProgramData\\evil',
+    ]) {
+      assert.throws(
+        () => validateExtraWritePath(bad, { homeDir: winHome, protectDirs: ['C:\\Users\\alice\\.xkeel'], tool: 'claude' }),
+        /禁写|禁止|受保护/,
+        `Windows 根目录与敏感目录必须拒绝：${bad}`,
+      );
+    }
+    assert.equal(
+      validateExtraWritePath('C:\\Users\\alice\\safe-artifacts', {
+        homeDir: winHome,
+        protectDirs: ['C:\\Users\\alice\\.xkeel'],
+        tool: 'claude',
+      }),
+      'C:\\Users\\alice\\safe-artifacts',
+    );
+    assert.throws(
+      () => validateProjectCacheDir('C:\\', { expectedTier: 'sandboxed', homeDir: winHome, dataDir: 'C:\\Users\\alice\\.xkeel' }),
+      /根目录/,
+    );
+    assert.equal(
+      validateProjectCacheDir('C:\\Users\\alice\\.xkeel\\project-caches\\demo\\sandboxed', {
+        expectedTier: 'sandboxed',
+        homeDir: winHome,
+        dataDir: 'C:\\Users\\alice\\.xkeel',
+      }),
+      'C:\\Users\\alice\\.xkeel\\project-caches\\demo\\sandboxed',
+    );
+
+    // toolTmpDirs 区分三端
+    assert.deepEqual(toolTmpDirs('claude', 'darwin', 501), ['/private/tmp/claude-501']);
+    assert.deepEqual(toolTmpDirs('claude', 'linux', 1000), ['/tmp/claude-1000']);
+    assert.deepEqual(toolTmpDirs('claude', 'win32', 1000), []);
+    assert.deepEqual(toolTmpDirs('codex', 'linux', 1000), []);
+
+    // CRLF gitWritePaths 解析与 windowsHide + resolveDisabledHooksPath 参数校验
+    const crlfTaskOut = 'C:\\repo\\.git\\worktrees\\task-42\r\nC:\\repo\\.git\r\nxkeel/task-42\r\n';
+    const taskPaths = parseGitWritePathsOutput(crlfTaskOut);
+    assert.deepEqual(taskPaths, [
+      'C:\\repo\\.git\\worktrees\\task-42',
+      'C:\\repo\\.git\\objects',
+      'C:\\repo\\.git\\refs\\heads\\xkeel\\task-42',
+      'C:\\repo\\.git\\refs\\heads\\xkeel\\task-42.lock',
+      'C:\\repo\\.git\\logs\\refs\\heads\\xkeel\\task-42',
+      'C:\\repo\\.git\\packed-refs.lock',
+    ]);
+
+    const crlfMainOut = 'C:\\repo\\.git\\worktrees\\wt-main\r\nC:\\repo\\.git\r\nmain\r\n';
+    assert.deepEqual(parseGitWritePathsOutput(crlfMainOut), [
+      'C:\\repo\\.git\\worktrees\\wt-main',
+      'C:\\repo\\.git\\objects',
+    ]);
+
+    let capturedExec: { bin: string; args: readonly string[]; windowsHide: boolean } | null = null;
+    const injectedPaths = gitWritePaths('C:\\repo\\wt', {
+      platform: 'win32',
+      execFn: (bin, args, opts) => {
+        capturedExec = { bin, args, windowsHide: opts.windowsHide };
+        return crlfTaskOut;
+      },
+    });
+    assert.equal(injectedPaths.length, 6);
+    assert.ok(capturedExec !== null);
+    const execCall = capturedExec as { bin: string; args: readonly string[]; windowsHide: boolean };
+    assert.equal(execCall.bin, 'git');
+    assert.equal(execCall.windowsHide, true);
+    assert.equal(execCall.args[0], '-c');
+    assert.ok(execCall.args[1]?.startsWith('core.hooksPath='), '必须传入 resolveDisabledHooksPath()');
+    assert.notEqual(execCall.args[1], 'core.hooksPath=/dev/null', 'Windows 平台不应传 /dev/null');
+  });
+});
+
+describe('process.ts 跨平台环境变量、Windows .cmd 解析与进程树终止（T024）', () => {
+  it('agentEnv 包含 Linux XDG 与 Windows 必需系统变量，大小写不敏感匹配 Path 且绝不泄露凭据', () => {
+    for (const key of [
+      'XDG_CONFIG_HOME',
+      'XDG_DATA_HOME',
+      'XDG_CACHE_HOME',
+      'XDG_RUNTIME_DIR',
+      'DBUS_SESSION_BUS_ADDRESS',
+      'SystemRoot',
+      'ComSpec',
+      'PATHEXT',
+      'USERPROFILE',
+      'APPDATA',
+      'LOCALAPPDATA',
+      'TEMP',
+      'TMP',
+    ]) {
+      assert.ok(BASE_ENV_KEYS.includes(key), `BASE_ENV_KEYS 应包含 ${key}`);
+    }
+
+    const env = agentEnv(
+      { TMPDIR: 'C:\\Temp\\run-1', Path: 'C:\\Override' },
+      {
+        Path: 'C:\\Windows\\System32;C:\\nodejs',
+        systemroot: 'C:\\Windows',
+        comspec: 'C:\\Windows\\System32\\cmd.exe',
+        pathext: '.COM;.EXE;.BAT;.CMD',
+        userprofile: 'C:\\Users\\alice',
+        appdata: 'C:\\Users\\alice\\AppData\\Roaming',
+        localappdata: 'C:\\Users\\alice\\AppData\\Local',
+        temp: 'C:\\Temp',
+        tmp: 'C:\\Temp',
+        XDG_DATA_HOME: '/home/alice/.local/share',
+        XDG_CACHE_HOME: '/home/alice/.cache',
+        XDG_RUNTIME_DIR: '/run/user/1000',
+        DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+        OPENAI_API_KEY: 'sk-must-not-leak',
+        XKEEL_TOKEN: 'secret-token',
+      },
+    );
+    assert.equal(env.Path, 'C:\\Override');
+    assert.equal(env.PATH, undefined, 'extra 覆盖 Path 时不得保留重复大小写 PATH 键');
+    assert.equal(env.SystemRoot, 'C:\\Windows');
+    assert.equal(env.ComSpec, 'C:\\Windows\\System32\\cmd.exe');
+    assert.equal(env.PATHEXT, '.COM;.EXE;.BAT;.CMD');
+    assert.equal(env.USERPROFILE, 'C:\\Users\\alice');
+    assert.equal(env.APPDATA, 'C:\\Users\\alice\\AppData\\Roaming');
+    assert.equal(env.LOCALAPPDATA, 'C:\\Users\\alice\\AppData\\Local');
+    assert.equal(env.XDG_DATA_HOME, '/home/alice/.local/share');
+    assert.equal(env.DBUS_SESSION_BUS_ADDRESS, 'unix:path=/run/user/1000/bus');
+    assert.equal(env.OPENAI_API_KEY, undefined);
+    assert.equal(env.XKEEL_TOKEN, undefined);
+
+    // 不覆盖 Path 时，小写/混合大小写 Path 归一映射到 PATH
+    const envCase = agentEnv({ npm_config_cache: '/cache/npm', NPM_CONFIG_CACHE: '/cache/npm' }, { Path: 'C:\\Bin' });
+    assert.equal(envCase.PATH, 'C:\\Bin');
+    assert.equal(envCase.npm_config_cache, '/cache/npm', 'extra 中仅大小写不同的双缓存键必须完整保留');
+    assert.equal(envCase.NPM_CONFIG_CACHE, '/cache/npm');
+  });
+
+  it('resolveSpawnCommand：非 Windows 直通；Windows 解析 npm .cmd wrapper 为 node + .js；不可解析时严格校验防注入', () => {
+    // 1. 非 Windows 原样直通
+    assert.deepEqual(resolveSpawnCommand('claude', ['--print', 'a & b'], { platform: 'darwin' }), {
+      bin: 'claude',
+      args: ['--print', 'a & b'],
+      via: 'direct',
+    });
+    assert.deepEqual(resolveSpawnCommand('claude', ['--print'], { platform: 'linux' }), {
+      bin: 'claude',
+      args: ['--print'],
+      via: 'direct',
+    });
+
+    // 2. Windows npm 全局 claude.cmd（经 PATH 裸命令名解析 + 含危险元字符的用户参数走无 Shell 直传）
+    const npmBin = 'C:\\Users\\alice\\AppData\\Roaming\\npm';
+    const claudeCmd = `${npmBin}\\claude.cmd`;
+    const claudeEntry = `${npmBin}\\node_modules\\@anthropic-ai\\claude-code\\cli.js`;
+    const npmV10Shim = [
+      '@ECHO off',
+      'GOTO start',
+      ':find_dp0',
+      'SET dp0=%~dp0',
+      'EXIT /b',
+      ':start',
+      'SETLOCAL',
+      'CALL :find_dp0',
+      'IF EXIST "%dp0%\\node.exe" (',
+      '  SET "_prog=%dp0%\\node.exe"',
+      ') ELSE (',
+      '  SET "_prog=node"',
+      '  SET PATHEXT=%PATHEXT:;.JS;=;%',
+      ')',
+      'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*',
+    ].join('\r\n');
+
+    const files = new Map<string, string>([
+      [claudeCmd, npmV10Shim],
+      [claudeEntry, '// cli entry'],
+    ]);
+    const resolvedClaude = resolveSpawnCommand('claude', ['--print', 'hello & calc.exe'], {
+      platform: 'win32',
+      env: { Path: npmBin, PATHEXT: '.COM;.EXE;.BAT;.CMD' },
+      nodeBin: 'C:\\Program Files\\nodejs\\node.exe',
+      existsFn: (p) => files.has(p),
+      readFileFn: (p) => files.get(p) ?? '',
+    });
+    assert.deepEqual(resolvedClaude, {
+      bin: 'C:\\Program Files\\nodejs\\node.exe',
+      args: [claudeEntry, '--print', 'hello & calc.exe'],
+      via: 'cmd-node-shim',
+    });
+
+    // 3. Windows 同目录存在 node.exe 且带 --no-warnings 的旧版 codex.cmd
+    const codexCmd = 'C:\\tools\\codex.cmd';
+    const codexEntry = 'C:\\tools\\node_modules\\@openai\\codex\\bin\\codex.mjs';
+    const siblingNode = 'C:\\tools\\node.exe';
+    const codexShim = '@"%~dp0\\node.exe" --no-warnings "%~dp0\\node_modules\\@openai\\codex\\bin\\codex.mjs" %*\r\n';
+    const codexFiles = new Map<string, string>([
+      [codexCmd, codexShim],
+      [codexEntry, '// codex'],
+      [siblingNode, 'MZ'],
+    ]);
+    const resolvedCodex = resolveSpawnCommand(codexCmd, ['app-server'], {
+      platform: 'win32',
+      existsFn: (p) => codexFiles.has(p),
+      readFileFn: (p) => codexFiles.get(p) ?? '',
+    });
+    assert.deepEqual(resolvedCodex, {
+      bin: siblingNode,
+      args: ['--no-warnings', codexEntry, 'app-server'],
+      via: 'cmd-node-shim',
+    });
+
+    // 4. 无法解析为 Node wrapper 的自定义 .cmd：干净参数受控走 ComSpec /d /s /c，危险元字符直接拒绝
+    const customCmd = 'C:\\tools\\custom.cmd';
+    const resolvedFallback = resolveSpawnCommand(customCmd, ['--version', 'safe arg'], {
+      platform: 'win32',
+      env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
+      existsFn: (p) => p === customCmd,
+      readFileFn: () => '@echo off\r\nC:\\tools\\custom.exe %*\r\n',
+    });
+    assert.deepEqual(resolvedFallback, {
+      bin: 'C:\\Windows\\System32\\cmd.exe',
+      args: ['/d', '/s', '/c', '"C:\\tools\\custom.cmd --version "safe arg""'],
+      via: 'comspec-fallback',
+      windowsVerbatimArguments: true,
+    });
+
+    for (const badArg of ['a & calc.exe', 'a | whoami', 'a\ncalc', '%COMSPEC%', '"injected"']) {
+      assert.throws(
+        () =>
+          resolveSpawnCommand(customCmd, [badArg], {
+            platform: 'win32',
+            existsFn: (p) => p === customCmd,
+            readFileFn: () => '@echo off\r\nC:\\tools\\custom.exe %*\r\n',
+          }),
+        /拒绝经 ComSpec/,
+        `必须拒绝危险 ComSpec 参数：${badArg}`,
+      );
+    }
+  });
+
+  it('killProcessTree 跨平台分支（Unix -pid / Windows taskkill /T /F + 回退）与 spawnAgent 注入测试', async () => {
+    // 1. Unix 分支：调用 killFn(-pid, signal)
+    const unixKills: Array<{ pid: number; sig: NodeJS.Signals }> = [];
+    killProcessTree(4321, {
+      platform: 'linux',
+      signal: 'SIGTERM',
+      killFn: (pid, sig) => unixKills.push({ pid, sig }),
+    });
+    assert.deepEqual(unixKills, [{ pid: -4321, sig: 'SIGTERM' }]);
+
+    // 2. Windows 分支：taskkill 成功时不触发回退
+    const winCalls: Array<{ bin: string; args: readonly string[]; windowsHide: boolean }> = [];
+    let fallbackCalled = 0;
+    killProcessTree(9876, {
+      platform: 'win32',
+      taskkillFn: (bin, args, opts) => {
+        winCalls.push({ bin, args, windowsHide: opts.windowsHide });
+        return { status: 0 };
+      },
+      fallbackKill: () => {
+        fallbackCalled++;
+      },
+    });
+    assert.deepEqual(winCalls, [{ bin: 'taskkill', args: ['/PID', '9876', '/T', '/F'], windowsHide: true }]);
+    assert.equal(fallbackCalled, 0);
+
+    // 3. Windows 分支：taskkill 失败时优雅回退 fallbackKill
+    killProcessTree(9876, {
+      platform: 'win32',
+      taskkillFn: () => ({ status: 128 }),
+      fallbackKill: () => {
+        fallbackCalled++;
+      },
+    });
+    assert.equal(fallbackCalled, 1);
+
+    // 4. spawnAgent 注入 killProcessTree 回调真实回收子进程
+    const hookCalls: Array<{ pid: number; sig: NodeJS.Signals }> = [];
+    const proc = spawnAgent(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      cwd: root,
+      env: agentEnv({}),
+      killProcessTree: (pid, sig) => {
+        hookCalls.push({ pid, sig });
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch {}
+        }
+      },
+    });
+    await proc.kill(500);
+    assert.equal(hookCalls.length, 1);
+    assert.equal(hookCalls[0]!.pid, proc.child.pid);
+    assert.equal(hookCalls[0]!.sig, 'SIGTERM');
   });
 });

@@ -9,7 +9,13 @@ import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
-import { DEFAULT_CAFFEINATE_BIN, SleepGuard, type SleepGuardChild, type SleepGuardSpawnFn } from '../src/runtime/sleep-guard.ts';
+import {
+  DEFAULT_CAFFEINATE_BIN,
+  DEFAULT_SYSTEMD_INHIBIT_BIN,
+  SleepGuard,
+  type SleepGuardChild,
+  type SleepGuardSpawnFn,
+} from '../src/runtime/sleep-guard.ts';
 
 class FakeChild extends EventEmitter implements SleepGuardChild {
   readonly pid: number;
@@ -122,21 +128,21 @@ describe('SleepGuard（AC-7 防休眠守护）', () => {
     assert.match(st.warning ?? '', /EACCES mock/);
   });
 
-  it('非 macOS 平台或缺少 caffeinate 二进制时优雅降级返回 supported: false 与告警', () => {
+  it('不支持的平台或缺少 caffeinate 二进制时优雅降级返回 supported: false 与告警', () => {
     let calls = 0;
-    const linuxGuard = new SleepGuard({
-      platform: 'linux',
+    const freebsdGuard = new SleepGuard({
+      platform: 'freebsd',
       spawnFn: () => {
         calls++;
         return new FakeChild(1);
       },
     });
-    const st = linuxGuard.sync(2);
+    const st = freebsdGuard.sync(2);
     assert.equal(st.supported, false);
     assert.equal(st.active, false);
     assert.equal(st.pid, null);
     assert.equal(st.activeCount, 2);
-    assert.match(st.warning ?? '', /linux.*不支持/);
+    assert.match(st.warning ?? '', /freebsd.*不支持/);
     assert.equal(calls, 0);
 
     const missingBin = new SleepGuard({
@@ -148,6 +154,147 @@ describe('SleepGuard（AC-7 防休眠守护）', () => {
     assert.equal(stMissing.supported, false);
     assert.equal(stMissing.active, false);
     assert.match(stMissing.warning ?? '', /未找到/);
+  });
+
+  it('Linux systemd-inhibit 启动（绑定 watchPid 防孤儿）、幂等计数、释放与缺失降级', () => {
+    const spawned: Array<{ bin: string; args: readonly string[]; child: FakeChild }> = [];
+    let nextPid = 70001;
+    const spawnFn: SleepGuardSpawnFn = (bin, args) => {
+      const child = new FakeChild(nextPid++);
+      spawned.push({ bin, args, child });
+      return child;
+    };
+
+    const guard = new SleepGuard({
+      platform: 'linux',
+      watchPid: 4321,
+      existsFn: (p) => p === DEFAULT_SYSTEMD_INHIBIT_BIN,
+      spawnFn,
+    });
+
+    assert.deepEqual(guard.status(), { active: false, supported: true, pid: null, activeCount: 0 });
+    const s1 = guard.sync(1);
+    assert.equal(s1.supported, true);
+    assert.equal(s1.active, true);
+    assert.equal(s1.pid, 70001);
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0]!.bin, DEFAULT_SYSTEMD_INHIBIT_BIN);
+    assert.deepEqual(spawned[0]!.args, [
+      '--what=idle:sleep',
+      '--who=XKeel',
+      '--why=XKeel-overnight',
+      '--mode=block',
+      '--',
+      '/bin/sh',
+      '-c',
+      'while kill -0 4321 2>/dev/null; do sleep 5; done',
+    ]);
+    assert.equal(spawned[0]!.child.unreffed, true);
+
+    // 幂等防重复启动，归 0 与 releaseAll 终止释放
+    assert.equal(guard.sync(3).pid, 70001);
+    assert.equal(spawned.length, 1);
+    const s0 = guard.sync(0);
+    assert.equal(s0.active, false);
+    assert.deepEqual(spawned[0]!.child.kills, ['SIGTERM']);
+
+    guard.sync(2);
+    assert.equal(spawned.length, 2);
+    guard.releaseAll();
+    assert.deepEqual(spawned[1]!.child.kills, ['SIGTERM']);
+    assert.equal(guard.status().active, false);
+
+    // 可通过 PATH 找到非默认位置的 systemd-inhibit
+    const pathGuard = new SleepGuard({
+      platform: 'linux',
+      watchPid: 8888,
+      env: { PATH: '/opt/systemd/bin:/usr/local/bin' },
+      existsFn: (p) => p === '/opt/systemd/bin/systemd-inhibit',
+      spawnFn,
+    });
+    assert.equal(pathGuard.sync(1).active, true);
+    assert.equal(spawned[2]!.bin, '/opt/systemd/bin/systemd-inhibit');
+
+    // 缺失 systemd-inhibit 时优雅降级返回 supported: false + 明确告警
+    let missingCalls = 0;
+    const missingGuard = new SleepGuard({
+      platform: 'linux',
+      existsFn: () => false,
+      spawnFn: () => {
+        missingCalls++;
+        return new FakeChild(1);
+      },
+    });
+    const stMissing = missingGuard.sync(1);
+    assert.equal(stMissing.supported, false);
+    assert.equal(stMissing.active, false);
+    assert.equal(missingCalls, 0);
+    assert.match(stMissing.warning ?? '', /systemd-inhibit/);
+  });
+
+  it('Windows xkeel-win-sandbox.exe --sleep-guard（配 windowsHide: true）启停、env 查找与缺失降级', () => {
+    const spawned: Array<{ bin: string; args: readonly string[]; windowsHide?: boolean; child: FakeChild }> = [];
+    let nextPid = 80001;
+    const spawnFn: SleepGuardSpawnFn = (bin, args, opts) => {
+      const child = new FakeChild(nextPid++);
+      spawned.push({ bin, args, ...(opts.windowsHide !== undefined ? { windowsHide: opts.windowsHide } : {}), child });
+      return child;
+    };
+
+    // 1. 通过 XKEEL_WIN_SANDBOX_BIN 查找 helper
+    const envHelper = 'C:\\Program Files\\XKeel\\runtime\\xkeel-win-sandbox.exe';
+    const envGuard = new SleepGuard({
+      platform: 'win32',
+      watchPid: 7788,
+      env: { XKEEL_WIN_SANDBOX_BIN: envHelper },
+      existsFn: (p) => p === envHelper,
+      spawnFn,
+    });
+    const s1 = envGuard.sync(1);
+    assert.equal(s1.supported, true);
+    assert.equal(s1.active, true);
+    assert.equal(s1.pid, 80001);
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0]!.bin, envHelper);
+    assert.deepEqual(spawned[0]!.args, ['--sleep-guard', '--watch-pid', '7788']);
+    assert.equal(spawned[0]!.windowsHide, true);
+
+    envGuard.releaseAll();
+    assert.deepEqual(spawned[0]!.child.kills, ['SIGTERM']);
+    assert.equal(envGuard.status().active, false);
+
+    // 2. 通过可注入 winHelperBin 覆盖
+    const injectedHelper = 'D:\\custom\\xkeel-win-sandbox.exe';
+    const injGuard = new SleepGuard({
+      platform: 'win32',
+      watchPid: 9900,
+      winHelperBin: injectedHelper,
+      spawnFn,
+    });
+    assert.equal(injGuard.sync(2).active, true);
+    assert.equal(spawned[1]!.bin, injectedHelper);
+    assert.deepEqual(spawned[1]!.args, ['--sleep-guard', '--watch-pid', '9900']);
+    assert.equal(spawned[1]!.windowsHide, true);
+    injGuard.sync(0);
+    assert.deepEqual(spawned[1]!.child.kills, ['SIGTERM']);
+
+    // 3. helper 缺失时返回 supported: false + 明确告警，不抛错不中断普通调度
+    let missingCalls = 0;
+    const missingWin = new SleepGuard({
+      platform: 'win32',
+      env: {},
+      existsFn: () => false,
+      spawnFn: () => {
+        missingCalls++;
+        return new FakeChild(1);
+      },
+    });
+    const stMissing = missingWin.sync(1);
+    assert.equal(stMissing.supported, false);
+    assert.equal(stMissing.active, false);
+    assert.equal(stMissing.activeCount, 1);
+    assert.equal(missingCalls, 0);
+    assert.match(stMissing.warning ?? '', /xkeel-win-sandbox\.exe/);
   });
 
   it('macOS 真实 caffeinate 轻量冒烟：启停干净无孤儿进程', { skip: process.platform !== 'darwin' || !existsSync(DEFAULT_CAFFEINATE_BIN) }, async () => {
