@@ -193,7 +193,12 @@ describe('升级链与防编造（公司模型修订 §7）', () => {
     );
     b.d.config.reload();
     const desk = b.d.chief.proposalDesk;
-    const prop = await desk.propose('chief', 'project', { project_id: 'web', name: '官网', verify_cmd: 'true', plan: { title: '部署文档', goal: '写部署文档' } }, 'r');
+    const prop = await desk.propose(
+      'chief',
+      'project',
+      { project_id: 'web', name: '官网', verify_cmd: process.platform === 'win32' ? 'echo ok' : 'true', plan: { title: '部署文档', goal: '写部署文档' } },
+      'r',
+    );
     const planId = ((await desk.decide(prop.id, { decision: 'approve' })).result as any).planId as string;
     await b.waitFor('计划待批准', () => b.d.store.getPlan(planId)?.state === 'PLAN_PENDING');
     assert.equal((await b.post(`/api/plans/${planId}/events`, { type: 'PLAN_APPROVED' })).status, 200);

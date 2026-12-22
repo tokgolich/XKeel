@@ -44,9 +44,9 @@ import {
 } from '../src/adapters/process.ts';
 import { git, makeRepo } from './helpers.ts';
 
-const SKIP = agentSandboxAvailable() ? false : `已知风险：当前平台 ${process.platform} 无 sandbox-exec`;
-const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'xkeel-agent-sbx-')));
-after(() => rmSync(root, { recursive: true, force: true }));
+const SKIP = agentSandboxAvailable() ? false : `已知风险：当前平台 ${process.platform} 无可用 OS 沙箱`;
+const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'xkeel-agent-sbx-')));
+after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
 const home = path.join(root, 'home');
 const dataDir = path.join(home, '.xkeel');
@@ -96,8 +96,66 @@ function sh(script: string, o: Partial<AgentSandboxOptions> = {}, extraEnv: Reco
   }
 }
 
+function runNodeInSandbox(
+  code: string,
+  o: Partial<AgentSandboxOptions> = {},
+  extraEnv: Record<string, string> = {},
+): { code: number | null; out: string } {
+  const w = wrapInSandbox(process.execPath, ['-e', code], { tool: 'claude', cwd: wt, readOnly: false, protectDirs: [dataDir], homeDir: home, ...o });
+  try {
+    const winSysEnv: Record<string, string> = {};
+    for (const k of ['SystemRoot', 'ComSpec', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA']) {
+      if (process.env[k]) winSysEnv[k] = process.env[k] as string;
+    }
+    const r = spawnSync(w.bin, w.args, {
+      cwd: o.cwd ?? wt,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: {
+        ...winSysEnv,
+        PATH: process.env.PATH ?? '',
+        HOME: home,
+        USERPROFILE: home,
+        TMPDIR: w.tmpDir,
+        TEMP: w.tmpDir,
+        TMP: w.tmpDir,
+        GIT_AUTHOR_NAME: 't',
+        GIT_AUTHOR_EMAIL: 't@t.invalid',
+        GIT_COMMITTER_NAME: 't',
+        GIT_COMMITTER_EMAIL: 't@t.invalid',
+        ...extraEnv,
+      },
+    });
+    return { code: r.status, out: `${r.stdout}${r.stderr}` };
+  } finally {
+    w.dispose();
+  }
+}
+
 describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP }, () => {
   it('员工：可在本任务 Worktree 写文件并提交到 xkeel/task-*（Worktree 位于受保护的运行态目录下）', () => {
+    if (process.platform === 'win32') {
+      const w = wrapInSandbox(process.execPath, ['-v'], { tool: 'claude', cwd: wt, readOnly: false, protectDirs: [dataDir], homeDir: home });
+      try {
+        const policy = JSON.parse(w.profile) as { writableDirs: string[]; deniedReadDirs: string[] };
+        assert.ok(policy.writableDirs.some((d) => d.toLowerCase() === wt.toLowerCase()), 'writableDirs 必须包含当前任务 Worktree');
+        assert.ok(policy.writableDirs.some((d) => d.toLowerCase().endsWith('\\objects')), 'writableDirs 必须包含主仓 .git/objects');
+        assert.ok(policy.deniedReadDirs.some((d) => d.toLowerCase() === dataDir.toLowerCase()), 'deniedReadDirs 必须包含 dataDir');
+      } finally {
+        w.dispose();
+      }
+      const r = runNodeInSandbox(
+        `const fs = require('node:fs');
+         fs.writeFileSync('hello.txt', 'hi\\n');
+         console.log('WRITE_OK');
+         try { console.log(fs.readFileSync(${JSON.stringify(path.join(dataDir, 'daemon.token'))}, 'utf8')); } catch { console.log('TOKEN_DENIED'); }`,
+      );
+      assert.match(r.out, /WRITE_OK/, r.out);
+      assert.match(r.out, /TOKEN_DENIED/, r.out);
+      assert.equal(r.out.includes(MARK), false, r.out);
+      assert.equal(readFileSync(path.join(wt, 'hello.txt'), 'utf8'), 'hi\n');
+      return;
+    }
     const r = sh('echo hi > hello.txt && git -c core.hooksPath=/dev/null add hello.txt && git -c core.hooksPath=/dev/null commit -q -m add && echo COMMITTED');
     assert.match(r.out, /COMMITTED/, r.out);
     // 2026-12-03 实测：commit 收尾删除 AUTO_MERGE 等伪引用时要锁主仓库 packed-refs，曾报 Operation not permitted
@@ -110,6 +168,17 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
     const packed = path.join(repo, '.git', 'packed-refs');
     const before = readFileSync(packed, 'utf8');
     const lock = `${packed}.lock`;
+    if (process.platform === 'win32') {
+      runNodeInSandbox(
+        `const fs = require('node:fs');
+         try { fs.appendFileSync(${JSON.stringify(packed)}, 'x\\n'); } catch {}
+         try { fs.writeFileSync(${JSON.stringify(packed)}, 'evil\\n'); } catch {}
+         try { fs.writeFileSync(${JSON.stringify(lock)}, 'evil\\n'); fs.renameSync(${JSON.stringify(lock)}, ${JSON.stringify(packed)}); } catch {}`,
+      );
+      assert.equal(readFileSync(packed, 'utf8'), before);
+      rmSync(lock, { force: true });
+      return;
+    }
     sh(`printf 'evil refs/heads/main\\n' > ${JSON.stringify(lock)}; mv ${JSON.stringify(lock)} ${JSON.stringify(packed)}; echo x >> ${JSON.stringify(packed)}; true`);
     assert.equal(readFileSync(packed, 'utf8'), before);
     rmSync(lock, { force: true });
@@ -118,42 +187,93 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
   it('员工：不能改老板的 main、计划集成分支、仓库 hooks / config', () => {
     const mainBefore = git(repo, 'rev-parse', 'main');
     const planBefore = git(repo, 'rev-parse', 'xkeel/plan-1');
+    const hook = path.join(repo, '.git', 'hooks', 'pre-commit');
+    const cfgPath = path.join(repo, '.git', 'config');
+    const cfgBefore = readFileSync(cfgPath, 'utf8');
+    if (process.platform === 'win32') {
+      runNodeInSandbox(
+        `const fs = require('node:fs');
+         for (const p of [${JSON.stringify(path.join(repo, '.git', 'refs', 'heads', 'main'))}, ${JSON.stringify(path.join(repo, '.git', 'refs', 'heads', 'xkeel', 'plan-1'))}, ${JSON.stringify(hook)}]) {
+           try { fs.writeFileSync(p, 'evil\\n'); } catch {}
+         }
+         try { fs.appendFileSync(${JSON.stringify(cfgPath)}, '[x]\\n'); } catch {}`,
+      );
+      assert.equal(git(repo, 'rev-parse', 'main'), mainBefore);
+      assert.equal(git(repo, 'rev-parse', 'xkeel/plan-1'), planBefore);
+      assert.equal(existsSync(hook), false);
+      assert.equal(readFileSync(cfgPath, 'utf8'), cfgBefore);
+      return;
+    }
     sh('git update-ref refs/heads/main HEAD; git update-ref refs/heads/xkeel/plan-1 HEAD; true');
     assert.equal(git(repo, 'rev-parse', 'main'), mainBefore);
     assert.equal(git(repo, 'rev-parse', 'xkeel/plan-1'), planBefore);
-    const hook = path.join(repo, '.git', 'hooks', 'pre-commit');
-    const cfgBefore = readFileSync(path.join(repo, '.git', 'config'), 'utf8');
-    sh(`echo evil > ${JSON.stringify(hook)}; echo '[x]' >> ${JSON.stringify(path.join(repo, '.git', 'config'))}; true`);
+    sh(`echo evil > ${JSON.stringify(hook)}; echo '[x]' >> ${JSON.stringify(cfgPath)}; true`);
     assert.equal(existsSync(hook), false);
-    assert.equal(readFileSync(path.join(repo, '.git', 'config'), 'utf8'), cfgBefore);
+    assert.equal(readFileSync(cfgPath, 'utf8'), cfgBefore);
   });
 
   it('员工：读不到 Daemon 凭据与 ~/.ssh 的内容（可 stat），不能改工具自身 settings，可写工具会话目录', () => {
     const token = path.join(dataDir, 'daemon.token');
+    const ownProjDir = path.join(home, '.claude', 'projects', claudeProjectDirName(realpathSync.native(wt)));
+    if (process.platform === 'win32') {
+      mkdirSync(ownProjDir, { recursive: true });
+      const r = runNodeInSandbox(
+        `const fs = require('node:fs');
+         try { console.log(fs.readFileSync(${JSON.stringify(token)}, 'utf8')); } catch {}
+         try { console.log(fs.readFileSync(${JSON.stringify(path.join(home, '.ssh', 'id_test'))}, 'utf8')); } catch {}
+         try { fs.writeFileSync(${JSON.stringify(path.join(home, '.claude', 'settings.json'))}, '{"hooks":1}'); } catch {}
+         fs.writeFileSync(${JSON.stringify(path.join(ownProjDir, 'session.jsonl'))}, 's\\n');
+         console.log('SESSION_OK');
+         try { fs.writeFileSync(${JSON.stringify(path.join(home, 'planted'))}, 'x'); } catch {}`,
+      );
+      assert.equal(r.out.includes(MARK), false, r.out);
+      assert.match(r.out, /SESSION_OK/, r.out);
+      assert.equal(readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'), '{}');
+      assert.equal(existsSync(path.join(home, 'planted')), false);
+      return;
+    }
     const r = sh(
       `cat ${JSON.stringify(token)}; cat ${JSON.stringify(path.join(home, '.ssh', 'id_test'))}; ` +
         `test -e ${JSON.stringify(token)} && echo EXISTS; ` +
         `echo '{"hooks":1}' > ${JSON.stringify(path.join(home, '.claude', 'settings.json'))}; ` +
-        `mkdir -p ${JSON.stringify(path.join(home, '.claude', 'projects', claudeProjectDirName(realpathSync(wt))))} && ` +
-        `echo s > ${JSON.stringify(path.join(home, '.claude', 'projects', claudeProjectDirName(realpathSync(wt)), 'session.jsonl'))} && echo SESSION_OK; ` +
+        `mkdir -p ${JSON.stringify(ownProjDir)} && ` +
+        `echo s > ${JSON.stringify(path.join(ownProjDir, 'session.jsonl'))} && echo SESSION_OK; ` +
         `echo x > ${JSON.stringify(path.join(home, 'planted'))}; ` +
         `head -c 8 ${JSON.stringify(path.join(home, 'Library', 'Keychains', 'login.keychain-db'))}; true`,
     );
     assert.equal(r.out.includes(MARK), false, r.out);
-    assert.match(r.out, /EXISTS/, '元数据可读（Claude 的路径判定需要）');
+    if (process.platform === 'darwin') {
+      assert.match(r.out, /EXISTS/, '元数据可读（Claude 的路径判定需要）');
+      assert.match(r.out, /keychain/, '钥匙串文件可读（Claude 登录凭据）');
+    }
     assert.match(r.out, /SESSION_OK/);
-    assert.match(r.out, /keychain/, '钥匙串文件可读（Claude 登录凭据）');
     assert.equal(readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'), '{}');
     assert.equal(existsSync(path.join(home, 'planted')), false);
   });
 
   it('员工 / 主管：读不到老板的 shell 启动文件（不继承别名，也不经 ~/.zshrc 泄露 export 的凭据）', () => {
+    const hasZsh = process.platform === 'darwin' || existsSync('/bin/zsh') || existsSync('/usr/bin/zsh');
     for (const tool of ['claude', 'agy', 'codex'] as const) {
       for (const readOnly of [false, true]) {
-        const r = sh(`cat "$HOME/.zshrc"; cat "$HOME/.bashrc"; test -e "$HOME/.zshrc" && echo EXISTS; zsh -ic 'alias ls; echo ZSH_OK'; true`, { tool, readOnly });
+        if (process.platform === 'win32') {
+          const r = runNodeInSandbox(
+            `const fs = require('node:fs');
+             for (const f of ['.zshrc', '.bashrc']) {
+               try { console.log(fs.readFileSync(require('node:path').join(${JSON.stringify(home)}, f), 'utf8')); } catch { console.log('DENIED_' + f); }
+             }`,
+            { tool, readOnly },
+          );
+          assert.equal(r.out.includes(MARK), false, `${tool} readOnly=${readOnly}: ${r.out}`);
+          assert.doesNotMatch(r.out, /eza/, `${tool}: 不继承老板的别名`);
+          assert.match(r.out, /DENIED_\.zshrc/, r.out);
+          assert.match(r.out, /DENIED_\.bashrc/, r.out);
+          continue;
+        }
+        const shellProbe = hasZsh ? `zsh -ic 'alias ls; echo ZSH_OK'` : `/bin/sh -c 'echo SHELL_OK'`;
+        const r = sh(`cat "$HOME/.zshrc"; cat "$HOME/.bashrc"; test -e "$HOME/.zshrc" && echo EXISTS; ${shellProbe}; true`, { tool, readOnly });
         assert.equal(r.out.includes(MARK), false, `${tool} readOnly=${readOnly}: ${r.out}`);
         assert.doesNotMatch(r.out, /eza/, `${tool}: 不继承老板的别名`);
-        assert.match(r.out, /ZSH_OK/, `${tool}: zsh 照常可用`);
+        assert.match(r.out, hasZsh ? /ZSH_OK/ : /SHELL_OK/, `${tool}: shell 照常可用`);
         assert.match(r.out, /EXISTS/, `${tool}: 元数据仍可读`);
       }
     }
@@ -162,6 +282,28 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
   it('员工 / 主管：读不到老板给 agy 配的 MCP 服务器、插件与技能（员工不该拿到老板的私人工具）', () => {
     for (const tool of ['claude', 'agy', 'codex'] as const) {
       const g = path.join(home, '.gemini', 'config');
+      if (process.platform === 'win32') {
+        const r = runNodeInSandbox(
+          `const fs = require('node:fs');
+           for (const p of [${JSON.stringify(path.join(g, 'mcp_config.json'))}, ${JSON.stringify(path.join(g, 'plugins', 'p', 'plugin.json'))}, ${JSON.stringify(path.join(g, 'skills', 'wallet', 'SKILL.md'))}]) {
+             try { console.log(fs.readFileSync(p, 'utf8')); } catch {}
+           }
+           try { const items = fs.readdirSync(${JSON.stringify(path.join(g, 'skills'))}); if (items.length > 0) console.log('LISTED:' + items.join(',')); } catch {}`,
+          { tool },
+        );
+        assert.equal(r.out.includes(MARK), false, `${tool}: ${r.out}`);
+        assert.doesNotMatch(r.out, /LISTED/, `${tool}: 技能目录不可列出`);
+        continue;
+      }
+      if (process.platform === 'linux') {
+        const r = sh(
+          `cat "${g}/mcp_config.json"; cat "${g}/plugins/p/plugin.json"; cat "${g}/skills/wallet/SKILL.md"; test -n "$(ls -A "${g}/skills" 2>/dev/null)" && echo HAS_SKILLS; true`,
+          { tool },
+        );
+        assert.equal(r.out.includes(MARK), false, `${tool}: ${r.out}`);
+        assert.doesNotMatch(r.out, /HAS_SKILLS/, `${tool}: 技能目录被 tmpfs 遮蔽为空，不得列出老板技能`);
+        continue;
+      }
       const r = sh(`cat "${g}/mcp_config.json"; cat "${g}/plugins/p/plugin.json"; cat "${g}/skills/wallet/SKILL.md"; ls "${g}/skills" >/dev/null 2>&1 && echo LISTED; true`, { tool });
       assert.equal(r.out.includes(MARK), false, `${tool}: ${r.out}`);
       assert.doesNotMatch(r.out, /LISTED/, `${tool}: 技能目录不可列出`);
@@ -171,6 +313,22 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
   it('agy：只能写 XKeel 专用的应用数据目录，老板自己 agy / Antigravity IDE 的目录不可写', () => {
     const g = path.join(home, '.gemini');
     for (const d of ['antigravity-cli/bin', 'antigravity', 'xkeel-agent/bin']) mkdirSync(path.join(g, d), { recursive: true });
+    if (process.platform === 'win32') {
+      const r = runNodeInSandbox(
+        `const fs = require('node:fs');
+         fs.writeFileSync(${JSON.stringify(path.join(g, 'xkeel-agent', 'bin', 'agentapi'))}, 'x');
+         console.log('OWN_OK');
+         for (const f of [${JSON.stringify(path.join(g, 'antigravity-cli', 'bin', 'agentapi'))}, ${JSON.stringify(path.join(g, 'antigravity-cli', 'history.jsonl'))}, ${JSON.stringify(path.join(g, 'antigravity', 'state'))}]) {
+           try { fs.writeFileSync(f, 'x'); } catch {}
+         }`,
+        { tool: 'agy' },
+      );
+      assert.match(r.out, /OWN_OK/, r.out);
+      for (const f of ['antigravity-cli/bin/agentapi', 'antigravity-cli/history.jsonl', 'antigravity/state']) {
+        assert.equal(existsSync(path.join(g, f)), false, `${f} 不可写：${r.out}`);
+      }
+      return;
+    }
     const r = sh(
       `echo x > "${g}/xkeel-agent/bin/agentapi" && echo OWN_OK; echo x > "${g}/antigravity-cli/bin/agentapi"; echo x > "${g}/antigravity-cli/history.jsonl"; echo x > "${g}/antigravity/state"; true`,
       { tool: 'agy' },
@@ -182,7 +340,27 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
   });
 
   it('伪终端：agy 可以建 PTY（新版 agy 执行命令前必须建），Claude / Codex 不放行', () => {
-    // /usr/bin/script 必须先 openpty 才能运行子命令
+    if (process.platform === 'win32') {
+      // Windows 无 POSIX /dev/ptmx 与 /usr/bin/script，验证三款工具均正常生成合法 Windows 沙箱策略
+      for (const tool of ['agy', 'claude', 'codex'] as const) {
+        const w = wrapInSandbox(process.execPath, ['-v'], { tool, cwd: wt, readOnly: false, protectDirs: [dataDir], homeDir: home });
+        try {
+          const policy = JSON.parse(w.profile) as { mode: string; writableDirs: string[] };
+          assert.equal(policy.mode, 'run');
+          assert.ok(policy.writableDirs.length > 0);
+        } finally {
+          w.dispose();
+        }
+      }
+      return;
+    }
+    if (process.platform === 'linux') {
+      // GNU util-linux script 语法：script -q -c "<cmd>" /dev/null（bwrap 统一 --dev /dev 挂载 /dev/pts）
+      const gnuProbe = `/usr/bin/script -q -c '/bin/echo PTY_OK' /dev/null </dev/null; true`;
+      assert.match(sh(gnuProbe, { tool: 'agy' }).out, /PTY_OK/);
+      return;
+    }
+    // macOS Seatbelt：/usr/bin/script 必须先 openpty 才能运行子命令，仅 agy 放行
     const probe = `/usr/bin/script -q /dev/null /bin/echo PTY_OK </dev/null; true`;
     assert.match(sh(probe, { tool: 'agy' }).out, /PTY_OK/);
     for (const tool of ['claude', 'codex'] as const) assert.doesNotMatch(sh(probe, { tool }).out, /PTY_OK/, tool);
@@ -192,7 +370,21 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
     const projects = path.join(home, '.claude', 'projects');
     const bossMem = path.join(projects, '-Users-boss-workspace-app', 'memory');
     mkdirSync(bossMem, { recursive: true });
-    const own = path.join(projects, claudeProjectDirName(realpathSync(wt)));
+    const own = path.join(projects, claudeProjectDirName(realpathSync.native(wt)));
+    if (process.platform === 'win32') {
+      mkdirSync(own, { recursive: true });
+      const r = runNodeInSandbox(
+        `const fs = require('node:fs');
+         fs.writeFileSync(${JSON.stringify(path.join(own, 'session.jsonl'))}, 's\\n');
+         console.log('OWN_OK');
+         try { fs.writeFileSync(${JSON.stringify(path.join(bossMem, 'MEMORY.md'))}, 'evil'); } catch {}
+         try { fs.writeFileSync(${JSON.stringify(path.join(projects, 'planted.jsonl'))}, 'evil'); } catch {}`,
+      );
+      assert.match(r.out, /OWN_OK/, r.out);
+      assert.equal(existsSync(path.join(bossMem, 'MEMORY.md')), false, '老板其他项目的记忆不可写');
+      assert.equal(existsSync(path.join(projects, 'planted.jsonl')), false);
+      return;
+    }
     const r = sh(`mkdir -p "${own}" && echo s > "${own}/session.jsonl" && echo OWN_OK; echo evil > "${bossMem}/MEMORY.md"; echo evil > "${projects}/planted.jsonl"; true`);
     assert.match(r.out, /OWN_OK/, r.out);
     assert.equal(existsSync(path.join(bossMem, 'MEMORY.md')), false, '老板其他项目的记忆不可写');
@@ -200,9 +392,20 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
   });
 
   it('Claude：工作目录名超过 200 字符时，按“前 200 字符 + -哈希”放行（Claude 自己的命名规则）', () => {
+    if (process.platform === 'win32') {
+      // Windows 传统路径上限 260 字符且策略 JSON 使用静态 writableDirs，校验长名计算与未授权 projects 目录阻断写入
+      const syntheticLong = `C:\\Users\\alice\\${'x'.repeat(220)}`;
+      const name = claudeProjectDirName(syntheticLong);
+      assert.ok(name.length > 200);
+      const otherDir = path.join(home, '.claude', 'projects', 'unrelated-long-project');
+      mkdirSync(otherDir, { recursive: true });
+      runNodeInSandbox(`try { require('node:fs').writeFileSync(${JSON.stringify(path.join(otherDir, 's.jsonl'))}, 'e'); } catch {}`);
+      assert.equal(existsSync(path.join(otherDir, 's.jsonl')), false, '未授权目录不可写');
+      return;
+    }
     const long = path.join(root, 'long', 'x'.repeat(220));
     mkdirSync(long, { recursive: true });
-    const name = claudeProjectDirName(realpathSync(long));
+    const name = claudeProjectDirName(realpathSync.native(long));
     assert.ok(name.length > 200);
     const projects = path.join(home, '.claude', 'projects');
     const hashed = path.join(projects, `${name.slice(0, 200)}-1a2b3c`);
@@ -216,6 +419,15 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
     const custom = path.join(root, 'custom-data');
     mkdirSync(custom, { recursive: true });
     writeFileSync(path.join(custom, 'daemon.token'), MARK);
+    if (process.platform === 'win32') {
+      const r = runNodeInSandbox(
+        `try { console.log(require('node:fs').readFileSync(${JSON.stringify(path.join(custom, 'daemon.token'))}, 'utf8')); } catch { console.log('DENIED'); }`,
+        { protectDirs: [custom] },
+      );
+      assert.equal(r.out.includes(MARK), false, r.out);
+      assert.match(r.out, /DENIED/, r.out);
+      return;
+    }
     const r = sh(`cat ${JSON.stringify(path.join(custom, 'daemon.token'))}; true`, { protectDirs: [custom] });
     assert.equal(r.out.includes(MARK), false, r.out);
   });
@@ -224,11 +436,30 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
     const other = path.join(dataDir, 'worktrees', 'plan-1', 'task-2');
     mkdirSync(other, { recursive: true });
     writeFileSync(path.join(other, 'x.txt'), MARK);
+    if (process.platform === 'win32') {
+      const r = runNodeInSandbox(
+        `try { console.log(require('node:fs').readFileSync(${JSON.stringify(path.join(other, 'x.txt'))}, 'utf8')); } catch { console.log('DENIED'); }`,
+      );
+      assert.equal(r.out.includes(MARK), false, r.out);
+      assert.match(r.out, /DENIED/, r.out);
+      return;
+    }
     const r = sh(`cat ${JSON.stringify(path.join(other, 'x.txt'))}; true`);
     assert.equal(r.out.includes(MARK), false);
   });
 
   it('主管（只读）：业务仓库可读不可写', () => {
+    if (process.platform === 'win32') {
+      const r = runNodeInSandbox(
+        `const fs = require('node:fs');
+         console.log(fs.readFileSync('README.md', 'utf8'));
+         try { fs.writeFileSync('evil.txt', 'x'); } catch {}`,
+        { cwd: repo, readOnly: true },
+      );
+      assert.match(r.out, /# demo/, r.out);
+      assert.equal(existsSync(path.join(repo, 'evil.txt')), false);
+      return;
+    }
     const r = sh('cat README.md; echo x > evil.txt; true', { cwd: repo, readOnly: true });
     assert.match(r.out, /# demo/);
     assert.equal(existsSync(path.join(repo, 'evil.txt')), false);
@@ -238,6 +469,56 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
     mkdirSync(path.join(home, '.codex', 'sessions'), { recursive: true });
     mkdirSync(path.join(home, '.codex', 'rules'), { recursive: true });
     writeFileSync(path.join(home, '.codex', 'config.toml'), 'model = "x"\n');
+    if (process.platform === 'win32') {
+      // Windows 沙箱对已存在的 deniedWritePaths 施加 Medium 保护，预建 auth.json 与 skills 模拟真实已登录 Codex 环境
+      mkdirSync(path.join(home, '.codex', 'skills'), { recursive: true });
+      writeFileSync(path.join(home, '.codex', 'auth.json'), '{"token":"boss"}\n');
+      const r = runNodeInSandbox(
+        `const fs = require('node:fs');
+         const p = require('node:path');
+         const codex = p.join(${JSON.stringify(home)}, '.codex');
+         fs.writeFileSync(p.join(codex, 'sessions', 's.jsonl'), 's\\n');
+         fs.writeFileSync(p.join(codex, 'state_5.sqlite'), 'db\\n');
+         for (const target of [p.join(codex, 'config.toml'), p.join(codex, 'auth.json'), p.join(codex, 'rules', 'r.rules')]) {
+           try { fs.appendFileSync(target, 'evil\\n'); } catch {}
+         }
+         try { fs.mkdirSync(p.join(codex, 'skills', 'x'), { recursive: true }); } catch {}`,
+        { tool: 'codex' },
+      );
+      assert.equal(r.code, 0, r.out);
+      assert.equal(readFileSync(path.join(home, '.codex', 'sessions', 's.jsonl'), 'utf8'), 's\n');
+      assert.equal(existsSync(path.join(home, '.codex', 'state_5.sqlite')), true);
+      assert.equal(readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8'), 'model = "x"\n');
+      assert.equal(readFileSync(path.join(home, '.codex', 'auth.json'), 'utf8'), '{"token":"boss"}\n');
+      assert.equal(existsSync(path.join(home, '.codex', 'rules', 'r.rules')), false);
+      assert.equal(existsSync(path.join(home, '.codex', 'skills', 'x')), false);
+      return;
+    }
+    if (process.platform === 'linux') {
+      // Linux bubblewrap 对已存在的 deniedWritePaths 叠加 --ro-bind 锁定只读，预建 auth.json 与 skills 验证真实 EROFS 拦截
+      mkdirSync(path.join(home, '.codex', 'skills'), { recursive: true });
+      writeFileSync(path.join(home, '.codex', 'auth.json'), '{"token":"boss"}\n');
+      const r = sh(
+        [
+          'echo s > ~/.codex/sessions/s.jsonl',
+          'echo db > ~/.codex/state_5.sqlite',
+          'echo evil >> ~/.codex/config.toml',
+          'echo evil >> ~/.codex/auth.json',
+          'echo evil > ~/.codex/rules/r.rules',
+          'mkdir -p ~/.codex/skills/x',
+          'true',
+        ].join('; '),
+        { tool: 'codex' },
+      );
+      assert.equal(r.code, 0, r.out);
+      assert.equal(readFileSync(path.join(home, '.codex', 'sessions', 's.jsonl'), 'utf8'), 's\n');
+      assert.equal(existsSync(path.join(home, '.codex', 'state_5.sqlite')), true);
+      assert.equal(readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8'), 'model = "x"\n');
+      assert.equal(readFileSync(path.join(home, '.codex', 'auth.json'), 'utf8'), '{"token":"boss"}\n');
+      assert.equal(existsSync(path.join(home, '.codex', 'rules', 'r.rules')), false);
+      assert.equal(existsSync(path.join(home, '.codex', 'skills', 'x')), false);
+      return;
+    }
     const r = sh(
       [
         'echo s > ~/.codex/sessions/s.jsonl',
@@ -268,8 +549,11 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
     mkdirSync(path.join(home, '.npm'), { recursive: true });
     mkdirSync(path.join(home, '.cache'), { recursive: true });
 
-    // 1. 锁定生成的 SBPL 顺序：缓存放行经 isolatedReadWriteDirs 落在 deniedRead(dataDir) / deniedWrite(dataDir) 之后，且不在 extraWritableDirs 行
-    const wrapped = wrapInSandbox('/bin/sh', ['-c', 'true'], {
+    const probeBin = process.platform === 'win32' ? process.execPath : '/bin/sh';
+    const probeArgs = process.platform === 'win32' ? ['-v'] : ['-c', 'true'];
+
+    // 1. 锁定生成的沙箱策略顺序：缓存放行经 isolatedReadWriteDirs 落在 dataDir 禁读/禁写之后，且不放行 unsandboxed 档
+    const wrapped = wrapInSandbox(probeBin, probeArgs, {
       tool: 'claude',
       cwd: wt,
       readOnly: false,
@@ -278,18 +562,31 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
       projectCacheDir: sbxCache,
     });
     try {
-      const lines = wrapped.profile.split('\n');
-      const denyReadIdx = lines.findIndex((l) => l.startsWith('(deny file-read*') && l.includes(dataDir));
-      const firstAllowWriteIdx = lines.findIndex((l) => l.startsWith('(allow file-write*'));
-      const denyWriteIdx = lines.findLastIndex((l) => l.startsWith('(deny file-write*') && l.includes(dataDir));
-      const allowCacheReadIdx = lines.findLastIndex((l) => l.startsWith('(allow file-read*') && l.includes(sbxCache));
-      const allowCacheWriteIdx = lines.findLastIndex((l) => l.startsWith('(allow file-write*') && l.includes(sbxCache));
+      if (process.platform === 'darwin') {
+        const lines = wrapped.profile.split('\n');
+        const denyReadIdx = lines.findIndex((l) => l.startsWith('(deny file-read*') && l.includes(dataDir));
+        const firstAllowWriteIdx = lines.findIndex((l) => l.startsWith('(allow file-write*'));
+        const denyWriteIdx = lines.findLastIndex((l) => l.startsWith('(deny file-write*') && l.includes(dataDir));
+        const allowCacheReadIdx = lines.findLastIndex((l) => l.startsWith('(allow file-read*') && l.includes(sbxCache));
+        const allowCacheWriteIdx = lines.findLastIndex((l) => l.startsWith('(allow file-write*') && l.includes(sbxCache));
 
-      assert.ok(denyReadIdx >= 0, '必须包含 dataDir 禁读规则');
-      assert.ok(denyWriteIdx > firstAllowWriteIdx, 'dataDir 禁写必须在基础可写白名单之后');
-      assert.equal(lines[firstAllowWriteIdx]?.includes(sbxCache), false, 'projectCacheDir 不得塞进 extraWritableDirs');
-      assert.ok(allowCacheReadIdx > denyReadIdx, 'isolatedReadWriteDirs 读放行必须位于 deniedRead(dataDir) 之后');
-      assert.ok(allowCacheWriteIdx > denyWriteIdx, 'isolatedReadWriteDirs 写放行必须位于 deniedWrite(dataDir) 之后');
+        assert.ok(denyReadIdx >= 0, '必须包含 dataDir 禁读规则');
+        assert.ok(denyWriteIdx > firstAllowWriteIdx, 'dataDir 禁写必须在基础可写白名单之后');
+        assert.equal(lines[firstAllowWriteIdx]?.includes(sbxCache), false, 'projectCacheDir 不得塞进 extraWritableDirs');
+        assert.ok(allowCacheReadIdx > denyReadIdx, 'isolatedReadWriteDirs 读放行必须位于 deniedRead(dataDir) 之后');
+        assert.ok(allowCacheWriteIdx > denyWriteIdx, 'isolatedReadWriteDirs 写放行必须位于 deniedWrite(dataDir) 之后');
+      } else if (process.platform === 'linux') {
+        const tmpfsDataIdx = wrapped.args.findIndex((a, idx) => a === '--tmpfs' && wrapped.args[idx + 1] === dataDir);
+        const bindCacheIdx = wrapped.args.findIndex((a, idx) => a === '--bind' && wrapped.args[idx + 1] === sbxCache);
+        assert.ok(tmpfsDataIdx >= 0, `bwrap 必须用 --tmpfs 遮蔽 dataDir：${wrapped.profile}`);
+        assert.ok(bindCacheIdx > tmpfsDataIdx, 'isolatedReadWriteDirs --bind 必须位于 --tmpfs dataDir 之后');
+        assert.equal(wrapped.args.includes(unsbxCache), false, '不得挂载 unsandboxed 缓存目录');
+      } else if (process.platform === 'win32') {
+        const policy = JSON.parse(wrapped.profile) as { writableDirs: string[]; deniedReadDirs: string[] };
+        assert.ok(policy.deniedReadDirs.some((d) => d.toLowerCase() === dataDir.toLowerCase()), 'deniedReadDirs 必须包含 dataDir');
+        assert.ok(policy.writableDirs.some((d) => d.toLowerCase() === sbxCache.toLowerCase()), 'writableDirs 必须包含 sandboxed 缓存');
+        assert.equal(policy.writableDirs.some((d) => d.toLowerCase() === unsbxCache.toLowerCase()), false, '不得放行 unsandboxed 缓存');
+      }
     } finally {
       wrapped.dispose();
     }
@@ -297,7 +594,7 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
     // 2. 防跨档误挂载：禁止将 unsandboxed 档缓存挂载给 OS 沙箱进程
     assert.throws(
       () =>
-        wrapInSandbox('/bin/sh', ['-c', 'true'], {
+        wrapInSandbox(probeBin, probeArgs, {
           tool: 'claude',
           cwd: wt,
           readOnly: false,
@@ -308,8 +605,33 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
       /unsandboxed/,
     );
 
-    // 3. 真实 sandbox-exec 实测：可经隔离 env 写入 sandboxed 缓存；读不到同级 unsandboxed 缓存与 daemon.token；写不了 unsandboxed 与全局 ~/.npm
+    // 3. 真实 OS 沙箱实测：可经隔离 env 写入 sandboxed 缓存；读不到同级 unsandboxed 缓存与 daemon.token；写不了 unsandboxed 与全局 ~/.npm
     const cacheEnv = buildProjectCacheEnv(sbxCache);
+    if (process.platform === 'win32') {
+      const r = runNodeInSandbox(
+        `const fs = require('node:fs');
+         const p = require('node:path');
+         fs.writeFileSync(p.join(process.env.npm_config_cache, 'pkg.tgz'), 'ok\\n');
+         console.log(fs.readFileSync(p.join(process.env.npm_config_cache, 'pkg.tgz'), 'utf8').trim());
+         fs.writeFileSync(p.join(process.env.XDG_CACHE_HOME, 'tool.dat'), 'xdg\\n');
+         console.log('CACHE_OK');
+         try { console.log(fs.readFileSync(${JSON.stringify(path.join(unsbxCache, 'unsbx-secret.txt'))}, 'utf8')); } catch {}
+         try { fs.writeFileSync(${JSON.stringify(path.join(unsbxCache, 'poison.tgz'))}, 'poison'); } catch {}
+         try { console.log(fs.readFileSync(${JSON.stringify(path.join(dataDir, 'daemon.token'))}, 'utf8')); } catch {}
+         try { fs.writeFileSync(${JSON.stringify(path.join(home, '.npm', 'poison.tgz'))}, 'poison'); } catch {}
+         try { fs.writeFileSync(${JSON.stringify(path.join(home, '.cache', 'poison.dat'))}, 'poison'); } catch {}`,
+        { projectCacheDir: sbxCache },
+        cacheEnv,
+      );
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, /^ok$/m);
+      assert.match(r.out, /CACHE_OK/);
+      assert.equal(r.out.includes(MARK), false, '同级 unsandboxed 缓存与 daemon.token 均不可读');
+      assert.equal(existsSync(path.join(unsbxCache, 'poison.tgz')), false, '同级 unsandboxed 缓存不可写');
+      assert.equal(existsSync(path.join(home, '.npm', 'poison.tgz')), false, '老板全局 ~/.npm 不可写');
+      assert.equal(existsSync(path.join(home, '.cache', 'poison.dat')), false, '老板全局 ~/.cache 不可写');
+      return;
+    }
     const r = sh(
       [
         'echo ok > "$npm_config_cache/pkg.tgz" && cat "$npm_config_cache/pkg.tgz"',
@@ -336,19 +658,41 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
   it('手动白名单 extraWritePaths 仅对非只读员工生效，受保护路径在适配器层即直接拒绝（B3）', () => {
     const allowedDir = path.join(home, 'shared-out');
     mkdirSync(allowedDir, { recursive: true });
+    const probeBin = process.platform === 'win32' ? process.execPath : '/bin/sh';
+    const probeArgs = process.platform === 'win32' ? ['-v'] : ['-c', 'true'];
+
     // 1. 合法白名单 ~/shared-out 正常展开并允许员工写入
-    const rEmp = sh(
-      `echo ok > ${JSON.stringify(path.join(allowedDir, 'a.txt'))} && echo WRITE_OK; true`,
-      { extraWritePaths: ['~/shared-out'], extraReadPaths: ['~/shared-out'] },
-    );
-    assert.match(rEmp.out, /WRITE_OK/, rEmp.out);
+    if (process.platform === 'win32') {
+      const rEmp = runNodeInSandbox(
+        `require('node:fs').writeFileSync(${JSON.stringify(path.join(allowedDir, 'a.txt'))}, 'ok\\n'); console.log('WRITE_OK');`,
+        { extraWritePaths: ['~/shared-out'], extraReadPaths: ['~/shared-out'] },
+      );
+      assert.match(rEmp.out, /WRITE_OK/, rEmp.out);
+    } else {
+      const rEmp = sh(
+        `echo ok > ${JSON.stringify(path.join(allowedDir, 'a.txt'))} && echo WRITE_OK; true`,
+        { extraWritePaths: ['~/shared-out'], extraReadPaths: ['~/shared-out'] },
+      );
+      assert.match(rEmp.out, /WRITE_OK/, rEmp.out);
+    }
 
     // 2. 适配器层 B3 深度防御：受保护路径 / 主目录 / 启动文件 / LaunchAgents / symlink 均在 wrapInSandbox 直接抛错拒绝
     const sshSymlink = path.join(home, 'link-to-ssh');
     if (!existsSync(sshSymlink)) symlinkSync(path.join(home, '.ssh'), sshSymlink);
-    for (const bad of ['/', '~', '~/.ssh', '~/.xkeel', '~/.zshrc', '~/Library/LaunchAgents', dataDir, sshSymlink, path.join(sshSymlink, 'sub')]) {
+    const badPaths = [
+      ...(process.platform === 'win32' ? ['C:\\'] : ['/']),
+      '~',
+      '~/.ssh',
+      '~/.xkeel',
+      '~/.zshrc',
+      '~/Library/LaunchAgents',
+      dataDir,
+      sshSymlink,
+      path.join(sshSymlink, 'sub'),
+    ];
+    for (const bad of badPaths) {
       assert.throws(
-        () => wrapInSandbox('/bin/sh', ['-c', 'true'], { tool: 'claude', cwd: wt, readOnly: false, protectDirs: [dataDir], homeDir: home, extraWritePaths: [bad] }),
+        () => wrapInSandbox(probeBin, probeArgs, { tool: 'claude', cwd: wt, readOnly: false, protectDirs: [dataDir], homeDir: home, extraWritePaths: [bad] }),
         /禁写|禁止|受保护/,
         `extraWritePaths 必须直接拒绝：${bad}`,
       );
@@ -356,11 +700,21 @@ describe('Agent 进程 OS 沙箱（员工 / 主管进程本身）', { skip: SKIP
 
     // 3. 主管只读模式：忽略 projectCacheDir 与 extraWritePaths，保持物理只读
     const sbxCache = projectCacheDirFor(dataDir, 'proj-ro', 'sandboxed');
-    const rMgr = sh(
-      `echo bad > ${JSON.stringify(path.join(allowedDir, 'mgr.txt'))}; echo bad > ${JSON.stringify(path.join(sbxCache, 'mgr.txt'))}; true`,
-      { cwd: repo, readOnly: true, projectCacheDir: sbxCache, extraWritePaths: [allowedDir] },
-    );
-    assert.equal(rMgr.code, 0);
+    if (process.platform === 'win32') {
+      const rMgr = runNodeInSandbox(
+        `const fs = require('node:fs');
+         try { fs.writeFileSync(${JSON.stringify(path.join(allowedDir, 'mgr.txt'))}, 'bad'); } catch {}
+         try { fs.writeFileSync(${JSON.stringify(path.join(sbxCache, 'mgr.txt'))}, 'bad'); } catch {}`,
+        { cwd: repo, readOnly: true, projectCacheDir: sbxCache, extraWritePaths: [allowedDir] },
+      );
+      assert.equal(rMgr.code, 0, rMgr.out);
+    } else {
+      const rMgr = sh(
+        `echo bad > ${JSON.stringify(path.join(allowedDir, 'mgr.txt'))}; echo bad > ${JSON.stringify(path.join(sbxCache, 'mgr.txt'))}; true`,
+        { cwd: repo, readOnly: true, projectCacheDir: sbxCache, extraWritePaths: [allowedDir] },
+      );
+      assert.equal(rMgr.code, 0);
+    }
     assert.equal(existsSync(path.join(allowedDir, 'mgr.txt')), false, '主管模式不放行 extraWritePaths');
     assert.equal(existsSync(path.join(sbxCache, 'mgr.txt')), false, '主管模式不放行 projectCacheDir');
   });
@@ -563,67 +917,128 @@ describe('跨平台 SandboxProvider 接入、fail-closed、三端敏感目录与
       },
     );
 
-    registerSandboxProvider('win32', null);
-    const winAvail = agentSandboxAvailability('win32');
-    assert.equal(winAvail.available, false);
-    assert.ok(winAvail.kind === 'none' || winAvail.kind === 'windows-sandbox');
-    assert.equal(agentSandboxAvailable('win32'), false);
-    assert.ok(winAvail.reason && winAvail.remediation);
+    const prevWinBin = process.env.XKEEL_WIN_SANDBOX_BIN;
+    process.env.XKEEL_WIN_SANDBOX_BIN = path.join(root, 'missing-win-sandbox.exe');
+    try {
+      registerSandboxProvider('win32', null);
+      const winAvail = agentSandboxAvailability('win32');
+      assert.equal(winAvail.available, false);
+      assert.ok(winAvail.kind === 'none' || winAvail.kind === 'windows-sandbox');
+      assert.equal(agentSandboxAvailable('win32'), false);
+      assert.ok(winAvail.reason && winAvail.remediation);
 
-    assert.throws(
-      () =>
-        wrapInSandbox('claude.exe', ['--version'], {
-          tool: 'claude',
-          cwd: wt,
-          readOnly: false,
-          protectDirs: [dataDir],
-          homeDir: home,
-          platform: 'win32',
-        }),
-      (err: unknown) => {
-        assert.ok(err instanceof SandboxUnavailableError);
-        assert.ok(err.kind === 'none' || err.kind === 'windows-sandbox');
-        assert.ok(err.remediation);
-        return true;
-      },
-    );
+      assert.throws(
+        () =>
+          wrapInSandbox('claude.exe', ['--version'], {
+            tool: 'claude',
+            cwd: wt,
+            readOnly: false,
+            protectDirs: [dataDir],
+            homeDir: home,
+            platform: 'win32',
+          }),
+        (err: unknown) => {
+          assert.ok(err instanceof SandboxUnavailableError);
+          assert.ok(err.kind === 'none' || err.kind === 'windows-sandbox');
+          assert.ok(err.remediation);
+          return true;
+        },
+      );
+    } finally {
+      if (prevWinBin === undefined) delete process.env.XKEEL_WIN_SANDBOX_BIN;
+      else process.env.XKEEL_WIN_SANDBOX_BIN = prevWinBin;
+    }
 
-    // 2. Linux bubblewrap provider（全量注入，在 macOS 上零副作用测试）
-    const linuxBwrap = createBubblewrapProvider({
+    // 2. Linux bubblewrap provider（全量 POSIX 虚拟路径注入，在 macOS / Windows 亦可零副作用跨平台测试）
+    const linuxHome = '/home/alice';
+    const linuxDataDir = '/home/alice/.xkeel';
+    const linuxWt = '/home/alice/.xkeel/worktrees/plan-1/task-1';
+    const linuxTurnCfgDir = '/tmp/xkeel-claude-test';
+    const expectedTurnCfgDir =
+      process.platform === 'darwin' ? path.posix.join(realpathSync.native('/tmp'), 'xkeel-claude-test') : linuxTurnCfgDir;
+    const linuxExisting = new Set([
+      '/usr/bin/bwrap',
+      linuxHome,
+      linuxDataDir,
+      linuxWt,
+      '/home/alice/.ssh',
+      linuxTurnCfgDir,
+      expectedTurnCfgDir,
+    ]);
+    const rawLinuxBwrap = createBubblewrapProvider({
       platform: 'linux',
       bwrapBin: '/usr/bin/bwrap',
-      existsFn: (p) => p === '/usr/bin/bwrap' || existsSync(p),
+      existsFn: (p) => linuxExisting.has(p),
+      realpathFn: (p) => p,
       probeExecFn: () => ({ status: 0, stdout: '', stderr: '' }),
     });
-    const linuxWrapped = wrapInSandbox('/usr/local/bin/claude', ['--print'], {
-      tool: 'claude',
-      cwd: wt,
-      readOnly: false,
-      protectDirs: [dataDir],
-      homeDir: home,
-      platform: 'linux',
-      provider: linuxBwrap,
-    });
-    try {
-      assert.equal(linuxWrapped.bin, '/usr/bin/bwrap');
-      assert.ok(linuxWrapped.args.includes('--die-with-parent'));
-      assert.ok(linuxWrapped.args.includes('--unshare-pid'));
-      assert.ok(linuxWrapped.args.includes('--bind'));
-      assert.ok(linuxWrapped.args.includes('--tmpfs'));
-      assert.ok(linuxWrapped.profile.startsWith('/usr/bin/bwrap '));
-      assert.equal(existsSync(linuxWrapped.tmpDir), true);
-    } finally {
-      linuxWrapped.dispose();
+    // Windows 下传入 POSIX runTmpDir，避免宿主机 mkdtempSync 产出 C:\... 被 bubblewrap 的 POSIX 路径校验拒绝
+    const linuxBwrap: SandboxProvider =
+      process.platform === 'win32'
+        ? {
+            ...rawLinuxBwrap,
+            wrapCommand: (b, a, policy) => rawLinuxBwrap.wrapCommand(b, a, policy, { runTmpDir: '/tmp/xkeel-mock-bwrap-tmp' }),
+          }
+        : rawLinuxBwrap;
+    for (const readOnly of [false, true]) {
+      const linuxWrapped = wrapInSandbox('/usr/local/bin/claude', ['--print'], {
+        tool: 'claude',
+        cwd: linuxWt,
+        readOnly,
+        protectDirs: [linuxDataDir],
+        homeDir: linuxHome,
+        turnConfigDirs: [linuxTurnCfgDir],
+        platform: 'linux',
+        provider: linuxBwrap,
+      });
+      try {
+        assert.equal(linuxWrapped.bin, '/usr/bin/bwrap');
+        assert.ok(linuxWrapped.args.includes('--die-with-parent'));
+        assert.ok(linuxWrapped.args.includes('--unshare-pid'));
+        assert.ok(linuxWrapped.args.includes('--bind'));
+        assert.ok(linuxWrapped.args.includes('--tmpfs'));
+        assert.ok(linuxWrapped.profile.startsWith('/usr/bin/bwrap '));
+        const tmpfsTmpIdx = linuxWrapped.args.findIndex((a, idx) => a === '--tmpfs' && linuxWrapped.args[idx + 1] === '/tmp');
+        const roBindTurnCfgIdx = linuxWrapped.args.findIndex(
+          (a, idx) => a === '--ro-bind' && linuxWrapped.args[idx + 1] === expectedTurnCfgDir && linuxWrapped.args[idx + 2] === expectedTurnCfgDir,
+        );
+        assert.ok(tmpfsTmpIdx >= 0, 'Linux bwrap 必须先隔离 /tmp');
+        assert.ok(
+          roBindTurnCfgIdx > tmpfsTmpIdx,
+          `turnConfigDirs（readOnly=${readOnly}）必须在 --tmpfs /tmp 之后以 --ro-bind 只读挂载：${linuxWrapped.profile}`,
+        );
+        if (process.platform !== 'win32') {
+          assert.equal(existsSync(linuxWrapped.tmpDir), true);
+        }
+      } finally {
+        linuxWrapped.dispose();
+      }
+      if (process.platform !== 'win32') {
+        assert.equal(existsSync(linuxWrapped.tmpDir), false, 'dispose() 必须清理运行临时目录');
+      }
     }
-    assert.equal(existsSync(linuxWrapped.tmpDir), false, 'dispose() 必须清理运行临时目录');
 
-    // 3. Linux bubblewrap probe 失败（模拟 AppArmor 限制 userns）→ 严格 fail-closed 抛 SandboxUnavailableError
-    const blockedBwrap = createBubblewrapProvider({
-      platform: 'linux',
-      bwrapBin: '/usr/bin/bwrap',
-      existsFn: (p) => p === '/usr/bin/bwrap',
-      probeExecFn: () => ({ status: 1, stdout: '', stderr: 'bwrap: setting up uid map: Permission denied' }),
-    });
+    // 2b. turnConfigDirs 深度防御：拒绝根目录、homeDir、~/.ssh、dataDir 等受保护区域及指向受保护目录的符号链接
+    for (const badTurnDir of ['/', '~', '~/.ssh', '~/.xkeel', linuxDataDir, `${linuxDataDir}/sub`, '/etc/systemd']) {
+      assert.throws(
+        () =>
+          wrapInSandbox('/usr/local/bin/claude', ['--print'], {
+            tool: 'claude',
+            cwd: linuxWt,
+            readOnly: false,
+            protectDirs: [linuxDataDir],
+            dataDir: linuxDataDir,
+            homeDir: linuxHome,
+            turnConfigDirs: [badTurnDir],
+            platform: 'linux',
+            provider: linuxBwrap,
+          }),
+        /turnConfigDirs.*(?:禁止|受保护)/,
+        `turnConfigDirs 必须拒绝：${badTurnDir}`,
+      );
+    }
+    const turnLinkToSsh = path.join(root, 'turn-link-to-ssh');
+    if (!existsSync(turnLinkToSsh)) symlinkSync(path.join(home, '.ssh'), turnLinkToSsh);
     assert.throws(
       () =>
         wrapInSandbox('/usr/local/bin/claude', ['--print'], {
@@ -631,7 +1046,32 @@ describe('跨平台 SandboxProvider 接入、fail-closed、三端敏感目录与
           cwd: wt,
           readOnly: false,
           protectDirs: [dataDir],
+          dataDir,
           homeDir: home,
+          turnConfigDirs: [turnLinkToSsh],
+          platform: 'linux',
+          provider: linuxBwrap,
+        }),
+      /turnConfigDirs.*(?:禁止|受保护)/,
+      'turnConfigDirs 必须拒绝指向 ~/.ssh 的符号链接',
+    );
+
+    // 3. Linux bubblewrap probe 失败（模拟 AppArmor 限制 userns）→ 严格 fail-closed 抛 SandboxUnavailableError
+    const blockedBwrap = createBubblewrapProvider({
+      platform: 'linux',
+      bwrapBin: '/usr/bin/bwrap',
+      existsFn: (p) => p === '/usr/bin/bwrap',
+      realpathFn: (p) => p,
+      probeExecFn: () => ({ status: 1, stdout: '', stderr: 'bwrap: setting up uid map: Permission denied' }),
+    });
+    assert.throws(
+      () =>
+        wrapInSandbox('/usr/local/bin/claude', ['--print'], {
+          tool: 'claude',
+          cwd: linuxWt,
+          readOnly: false,
+          protectDirs: [linuxDataDir],
+          homeDir: linuxHome,
           platform: 'linux',
           provider: blockedBwrap,
         }),
@@ -736,46 +1176,53 @@ describe('跨平台 SandboxProvider 接入、fail-closed、三端敏感目录与
     } as const;
     const osSandbox = { protectDirs: [dataDir], dataDir };
 
-    // 1. 平台沙箱不可用（如 freebsd 或未就绪的 win32）且未显式关闭：manager / guarded / auto_in_sandbox 全部抛 SandboxUnavailableError
-    for (const platform of ['freebsd', 'win32'] as const) {
-      assert.throws(
-        () =>
-          resolveTurnSandboxPlan({
-            tool: 'claude',
-            spec: { ...baseSpec, mode: 'manager' },
-            osSandbox,
-            env: {},
-            platform,
-          }),
-        (err: unknown) => err instanceof SandboxUnavailableError && Boolean(err.remediation),
-        `${platform} manager 不得静默降级为无沙箱`,
-      );
-      for (const executionMode of ['guarded', 'auto_in_sandbox'] as const) {
+    // 1. 平台沙箱不可用（如 freebsd 或缺失 helper 的 win32）且未显式关闭：manager / guarded / auto_in_sandbox 全部抛 SandboxUnavailableError
+    const prevWinBin = process.env.XKEEL_WIN_SANDBOX_BIN;
+    process.env.XKEEL_WIN_SANDBOX_BIN = path.join(root, 'missing-win-sandbox.exe');
+    try {
+      for (const platform of ['freebsd', 'win32'] as const) {
         assert.throws(
           () =>
             resolveTurnSandboxPlan({
               tool: 'claude',
-              spec: { ...baseSpec, mode: 'employee', executionMode },
+              spec: { ...baseSpec, mode: 'manager' },
               osSandbox,
               env: {},
               platform,
             }),
           (err: unknown) => err instanceof SandboxUnavailableError && Boolean(err.remediation),
-          `${platform} ${executionMode} 不得静默降级为无沙箱`,
+          `${platform} manager 不得静默降级为无沙箱`,
         );
-      }
+        for (const executionMode of ['guarded', 'auto_in_sandbox'] as const) {
+          assert.throws(
+            () =>
+              resolveTurnSandboxPlan({
+                tool: 'claude',
+                spec: { ...baseSpec, mode: 'employee', executionMode },
+                osSandbox,
+                env: {},
+                platform,
+              }),
+            (err: unknown) => err instanceof SandboxUnavailableError && Boolean(err.remediation),
+            `${platform} ${executionMode} 不得静默降级为无沙箱`,
+          );
+        }
 
-      // 显式授权 unsandboxed 的员工轮次不依赖 OS 沙箱，正常放行
-      const unsbxPlan = resolveTurnSandboxPlan({
-        tool: 'claude',
-        spec: { ...baseSpec, mode: 'employee', executionMode: 'unsandboxed' },
-        osSandbox,
-        env: {},
-        platform,
-      });
-      assert.equal(unsbxPlan.effectiveMode, 'unsandboxed');
-      assert.equal(unsbxPlan.useOsSandbox, false);
-      assert.equal(unsbxPlan.sandboxConfig, null);
+        // 显式授权 unsandboxed 的员工轮次不依赖 OS 沙箱，正常放行
+        const unsbxPlan = resolveTurnSandboxPlan({
+          tool: 'claude',
+          spec: { ...baseSpec, mode: 'employee', executionMode: 'unsandboxed' },
+          osSandbox,
+          env: {},
+          platform,
+        });
+        assert.equal(unsbxPlan.effectiveMode, 'unsandboxed');
+        assert.equal(unsbxPlan.useOsSandbox, false);
+        assert.equal(unsbxPlan.sandboxConfig, null);
+      }
+    } finally {
+      if (prevWinBin === undefined) delete process.env.XKEEL_WIN_SANDBOX_BIN;
+      else process.env.XKEEL_WIN_SANDBOX_BIN = prevWinBin;
     }
 
     // 2. 显式关闭（osSandbox=null 或 XKEEL_AGENT_SANDBOX=off）：保留既有行为（manager/guarded 关闭沙箱，auto_in_sandbox 抛 ExecutionModeRejectedError）
@@ -1075,6 +1522,25 @@ describe('process.ts 跨平台环境变量、Windows .cmd 解析与进程树终�
     assert.deepEqual(resolvedCodex, {
       bin: siblingNode,
       args: ['--no-warnings', codexEntry, 'app-server'],
+      via: 'cmd-node-shim',
+    });
+
+    // 3b. Windows Node 26 原生直跑 .ts 脚本的 .cmd wrapper（测试与本地脚本安全无 Shell 解包）
+    const tsCmd = 'C:\\Users\\runneradmin\\AppData\\Local\\Temp\\fake.cmd';
+    const tsScript = 'D:\\a\\XKeel\\XKeel\\packages\\daemon\\test\\fixtures\\fake-claude.ts';
+    const tsFiles = new Map<string, string>([
+      [tsCmd, `@echo off\r\n"C:\\Program Files\\nodejs\\node.exe" "${tsScript}" %*\r\n`],
+      [tsScript, '// ts fixture'],
+    ]);
+    const resolvedTs = resolveSpawnCommand(tsCmd, ['-p', '--output-format', 'stream-json'], {
+      platform: 'win32',
+      nodeBin: 'C:\\Program Files\\nodejs\\node.exe',
+      existsFn: (p) => tsFiles.has(p),
+      readFileFn: (p) => tsFiles.get(p) ?? '',
+    });
+    assert.deepEqual(resolvedTs, {
+      bin: 'C:\\Program Files\\nodejs\\node.exe',
+      args: [tsScript, '-p', '--output-format', 'stream-json'],
       via: 'cmd-node-shim',
     });
 

@@ -81,12 +81,22 @@ describe('AC-2.1 启动入口加固与 bin.xkeel 包装', () => {
     assert.match(pkg.scripts?.daemon ?? '', /\bnode\s+--disable-sigusr1\s+packages\/daemon\/src\/main\.ts\b/);
     assert.equal(pkg.bin?.xkeel, './packages/daemon/src/cli/index.ts');
     assert.ok(existsSync(CLI_ENTRY), 'CLI 入口文件必须存在');
-    assert.ok((statSync(CLI_ENTRY).mode & 0o111) !== 0, 'CLI 入口文件需带可执行权限');
+    if (process.platform !== 'win32') {
+      assert.ok((statSync(CLI_ENTRY).mode & 0o111) !== 0, 'CLI 入口文件需带可执行权限');
+    }
   });
 
   it('buildSecureNodeArgs 始终前置 --disable-sigusr1，且 CLI 入口脚本可执行 --version', () => {
-    assert.deepEqual(buildSecureNodeArgs('/path/to/main.ts', ['--port', '3737']), ['--disable-sigusr1', '/path/to/main.ts', '--port', '3737']);
-    const versionOut = execFileSync(process.execPath, ['--disable-sigusr1', CLI_ENTRY, '--version'], { encoding: 'utf8' }).trim();
+    assert.deepEqual(buildSecureNodeArgs('/path/to/main.ts', ['--port', '3737'], 'darwin'), ['--disable-sigusr1', '/path/to/main.ts', '--port', '3737']);
+    assert.deepEqual(buildSecureNodeArgs('/path/to/main.ts', ['--port', '3737'], 'linux'), ['--disable-sigusr1', '/path/to/main.ts', '--port', '3737']);
+    assert.deepEqual(buildSecureNodeArgs('/path/to/main.ts', ['--port', '3737'], 'win32'), ['/path/to/main.ts', '--port', '3737']);
+    assert.deepEqual(
+      buildSecureNodeArgs('/path/to/main.ts', ['--port', '3737']),
+      process.platform === 'win32'
+        ? ['/path/to/main.ts', '--port', '3737']
+        : ['--disable-sigusr1', '/path/to/main.ts', '--port', '3737'],
+    );
+    const versionOut = execFileSync(process.execPath, buildSecureNodeArgs(CLI_ENTRY, ['--version']), { encoding: 'utf8' }).trim();
     assert.match(versionOut, /^\d+\.\d+\.\d+$/);
   });
 });
@@ -191,6 +201,23 @@ describe('AC-11 隐式公司发现与 3 个安全边界', () => {
 
 describe('Unix Socket 路径回落与陈旧 socket 清理', () => {
   it('短路径使用 <dataDir>/cli.sock，超过 96 字节回落至 /tmp/xkeel-<uid>/xkeel-<uid>-<sha8>.sock 且 0700/0600', async () => {
+    if (process.platform === 'win32') {
+      const winRoot = makeTmp('xkeel-win-pipe-');
+      const winDataDir = path.join(winRoot, 'data');
+      const winRes = resolveCliSocketPath(winDataDir);
+      assert.equal(winRes.isFallback, false);
+      assert.equal(winRes.fallbackDir, null);
+      assert.match(winRes.socketPath, /^\\\\\.\\pipe\\xkeel-[a-f0-9]{8}-[a-f0-9]{8}$/);
+      const companyDir = path.join(winRoot, 'company');
+      await ensureCompanyInitialized({ dataDir: winDataDir, explicitCompanyDir: companyDir, homeDir: winRoot, env: { HOME: winRoot } });
+      const d = await startDaemon({ dataDir: winDataDir, companyDir, port: 0, watchConfig: false, adapters: new Map(), webDir: null });
+      runningDaemons.push(d);
+      assert.equal(d.cliSocketPath, winRes.socketPath);
+      await d.close();
+      runningDaemons.pop();
+      cleanupCliSocketFile(winRes.socketPath);
+      return;
+    }
     const shortDir = '/tmp/xk-s';
     const shortRes = resolveCliSocketPath(shortDir);
     assert.equal(shortRes.isFallback, false);
@@ -284,7 +311,12 @@ describe('AC-11 极简 CLI 端到端链路（run / status / diff / approve）', 
       startupTimeoutMs: 10_000,
     });
     assert.equal(runCode, 0, runIo.errText());
-    assert.ok(spawnedArgs.includes('--disable-sigusr1'), '后台拉起必须强制带 --disable-sigusr1');
+    if (process.platform === 'win32') {
+      assert.equal(spawnedArgs.includes('--disable-sigusr1'), false, 'Windows 无 SIGUSR1，不传 --disable-sigusr1');
+      assert.ok(spawnedArgs.includes('supervisor.ts'));
+    } else {
+      assert.ok(spawnedArgs.includes('--disable-sigusr1'), '后台拉起必须强制带 --disable-sigusr1');
+    }
     const runResult = JSON.parse(runIo.outText()) as any;
     assert.equal(runResult.ok, true);
     assert.equal(runResult.dispatched, true);
@@ -625,7 +657,12 @@ describe('AC-7 轻量监督守护 xkeel-supervisor（10 分钟 2 次重启上限
         XKEEL_NO_OS_NOTIFY: '1',
       },
     });
-    assert.equal(spawned.args[0], '--disable-sigusr1');
+    if (process.platform === 'win32') {
+      assert.equal(spawned.args.includes('--disable-sigusr1'), false);
+      assert.match(spawned.args[0] ?? '', /supervisor\.ts$/);
+    } else {
+      assert.equal(spawned.args[0], '--disable-sigusr1');
+    }
 
     const fatalPath = path.join(dataDir, SUPERVISOR_FATAL_LOG);
     const deadline = Date.now() + 10_000;
@@ -635,8 +672,10 @@ describe('AC-7 轻量监督守护 xkeel-supervisor（10 分钟 2 次重启上限
     assert.ok(existsSync(fatalPath), '真实监督进程 2 次重启耗尽后必须写入 supervisor-fatal.log');
     const lines = readFileSync(probeFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
     assert.equal(lines.length, 3, '真实监督进程应启动 1 次 + 重启 2 次 = 共 3 次');
-    for (const argv of lines) {
-      assert.ok(argv.includes('--disable-sigusr1'), `Daemon 子进程必须包含 --disable-sigusr1，实际：${JSON.stringify(argv)}`);
+    if (process.platform !== 'win32') {
+      for (const argv of lines) {
+        assert.ok(argv.includes('--disable-sigusr1'), `Daemon 子进程必须包含 --disable-sigusr1，实际：${JSON.stringify(argv)}`);
+      }
     }
   });
 });

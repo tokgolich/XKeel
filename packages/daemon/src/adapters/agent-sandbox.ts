@@ -37,6 +37,8 @@ import {
   type TurnSpec,
 } from '@xkeel/core';
 
+import { resolveSpawnCommand } from './process.ts';
+
 export { SandboxUnavailableError, type SandboxAvailability };
 
 export type AgentTool = 'claude' | 'agy' | 'codex' | 'codebuddy' | 'qoder' | 'qwen' | 'kimi' | 'madao';
@@ -162,7 +164,7 @@ const regexEscape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\
 /** 本工作目录对应的 ~/.claude/projects/<目录名>：短名精确放行；超长名按“前 200 字符 + -哈希”正则放行（哈希无法在外部复算） */
 function claudeProjectWrites(home: string, cwd: string): { dirs: string[]; regexes: string[] } {
   const realHome = realOrSelf(home);
-  const pMod = isWindowsAbsPath(realHome) ? path.win32 : path;
+  const pMod = isWindowsAbsPath(realHome) ? path.win32 : path.posix;
   const projects = pMod.join(realHome, '.claude', 'projects');
   const name = claudeProjectDirName(realOrSelf(cwd));
   if (name.length <= CLAUDE_PROJECT_NAME_MAX) return { dirs: [pMod.join(projects, name)], regexes: [] };
@@ -174,13 +176,16 @@ function realOrSelf(p: string): string {
   if (isWindowsAbsPath(clean)) {
     if (process.platform !== 'win32') return path.win32.resolve(clean);
     try {
-      return stripWindowsVerbatimPrefix(realpathSync(clean));
+      return stripWindowsVerbatimPrefix(realpathSync.native(clean));
     } catch {
       return path.win32.resolve(clean);
     }
   }
+  if (process.platform === 'win32' && clean.startsWith('/')) {
+    return path.posix.resolve(clean);
+  }
   try {
-    return realpathSync(clean);
+    return stripWindowsVerbatimPrefix(realpathSync.native(clean));
   } catch {
     return path.resolve(clean);
   }
@@ -206,6 +211,8 @@ export interface AgentSandboxOptions {
   readonly extraReadPaths?: readonly string[];
   /** 项目手动配置的额外可写路径（来自 TurnSpec.sandboxExtraPaths.write，支持 ~/ 展开；仅非只读模式经深度防御校验后接入 extraWritableDirs） */
   readonly extraWritePaths?: readonly string[];
+  /** 本轮受控只读配置目录（如 Claude 的 turn 临时目录，存放 settings.json / hook.token / mcp.json）；经深度防御校验后追加到 deniedWritePaths，员工与主管模式均生效 */
+  readonly turnConfigDirs?: readonly string[];
   /** 可选：覆盖目标运行平台（便于跨平台单测），默认 process.platform */
   readonly platform?: NodeJS.Platform;
   /** 可选：显式注入 SandboxProvider（便于跨平台单测），未传时按 platform 查 getSandboxProvider */
@@ -318,7 +325,7 @@ function joinHomePath(home: string, rel: string): string {
   if (isWindowsAbsPath(cleanHome)) {
     return path.win32.join(cleanHome, rel);
   }
-  return path.join(cleanHome, rel);
+  return path.posix.join(cleanHome, rel);
 }
 
 /** 剥离 macOS APFS firmlink 前缀 `/System/Volumes/Data` */
@@ -338,6 +345,9 @@ function canonicalPath(raw: string, home: string): string {
   const expanded = resolveSandboxPath(raw, home);
   const winAbs = isWindowsAbsPath(expanded);
   if (winAbs && process.platform !== 'win32') {
+    return expanded;
+  }
+  if (!winAbs && process.platform === 'win32') {
     return expanded;
   }
   const pMod = winAbs ? path.win32 : path;
@@ -379,14 +389,17 @@ function resolveSandboxPath(raw: string, home: string): string {
   const cleanHome = stripWindowsVerbatimPrefix(home);
   const homeIsWin = isWindowsAbsPath(cleanHome);
   if (trimmed === '~') {
-    return homeIsWin ? path.win32.resolve(cleanHome) : path.resolve(cleanHome);
+    return homeIsWin ? path.win32.resolve(cleanHome) : path.posix.resolve(cleanHome);
   }
   if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
     const rest = trimmed.slice(2);
-    return homeIsWin ? path.win32.resolve(cleanHome, rest) : path.resolve(cleanHome, rest);
+    return homeIsWin ? path.win32.resolve(cleanHome, rest) : path.posix.resolve(cleanHome, rest);
   }
   if (isWindowsAbsPath(trimmed)) {
     return path.win32.resolve(trimmed);
+  }
+  if (trimmed.startsWith('/')) {
+    return path.posix.resolve(trimmed);
   }
   if (!path.isAbsolute(trimmed)) throw new Error(`沙箱路径白名单必须是绝对路径或 ~/ 路径：${raw}`);
   return path.resolve(trimmed);
@@ -472,6 +485,49 @@ export function validateExtraWritePath(
   for (const item of forbidden) {
     if (overlapsPath(resolved, item.target)) {
       throw new Error(`extraWritePaths 命中禁写区域（${item.label}），已拒绝：${rawPath}`);
+    }
+  }
+  return resolved;
+}
+
+/**
+ * 适配器层深度防御：校验 `turnConfigDirs`（如 Claude 的单轮临时配置目录 `/tmp/xkeel-claude-*`）。
+ * 拒绝文件系统根目录、`homeDir` 自身、受保护目录、Agent 凭据、Shell 启动文件、老板 Agent 配置、
+ * 开机自启与系统敏感目录、`protectDirs`、`dataDir` 以及指向上述任意位置的符号链接，防止借只读挂载穿透 `deniedRead`。
+ */
+export function validateTurnConfigDir(
+  rawPath: string,
+  opts: {
+    readonly homeDir: string;
+    readonly protectDirs: readonly string[];
+    readonly dataDir?: string;
+  },
+): string {
+  const home = opts.homeDir;
+  const homeCanon = canonicalPath(home, home);
+  const resolved = canonicalPath(rawPath, home);
+
+  if (isFilesystemRoot(resolved)) {
+    throw new Error(`turnConfigDirs 禁止挂载根目录：${rawPath}`);
+  }
+  if (isSamePath(resolved, homeCanon)) {
+    throw new Error(`turnConfigDirs 禁止挂载用户主目录自身：${rawPath}`);
+  }
+
+  const forbidden: Array<{ readonly label: string; readonly target: string }> = [
+    ...PROTECTED_HOME_DIRS.map((d) => ({ label: `受保护目录 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
+    ...AGENT_CREDENTIAL_PATHS.map((d) => ({ label: `Agent 凭据 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
+    ...SHELL_RC_FILES.map((d) => ({ label: `Shell 启动文件 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
+    ...BOSS_AGENT_CONFIG.map((d) => ({ label: `老板 Agent 配置 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
+    ...AUTOSTART_HOME_DIRS.map((d) => ({ label: `开机自启目录 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
+    ...SYSTEM_SENSITIVE_WRITE_DIRS.map((d) => ({ label: `系统受保护目录 ${d}`, target: canonicalPath(d, home) })),
+    ...opts.protectDirs.map((d) => ({ label: `运行态/受保护目录 ${d}`, target: canonicalPath(d, home) })),
+    ...(opts.dataDir ? [{ label: `Daemon 运行态目录 ${opts.dataDir}`, target: canonicalPath(opts.dataDir, home) }] : []),
+  ];
+
+  for (const item of forbidden) {
+    if (overlapsPath(resolved, item.target)) {
+      throw new Error(`turnConfigDirs 命中受保护区域（${item.label}），已拒绝：${rawPath}`);
     }
   }
   return resolved;
@@ -646,20 +702,27 @@ export function extractSandboxDenials(text: string, limit = 50, platform?: NodeJ
     }
   };
 
-  // 1. 优先委托当前平台的 SandboxProvider 提取拒绝行
+  // 1. 收集当前平台 SandboxProvider 识别出的拒绝行（支持平台特定格式如自定义 helper 拒绝行）
   const provider = getSandboxProvider(platform);
-  if (provider) {
-    for (const line of provider.extractDenials(text)) {
-      if (results.length >= limit) break;
-      processLine(line);
-    }
-  }
+  const providerLines = provider ? provider.extractDenials(text).map((l) => l.trim()).filter(Boolean) : [];
+  const providerLineSet = new Set(providerLines);
+  const consumedProviderLines = new Set<string>();
 
-  // 2. 兼容补充：覆盖跨平台混合日志（Seatbelt / bwrap / Windows helper）及 provider 未注册时的场景
+  // 2. 按原始文本自然行序扫描，同时匹配通用拒绝模式与 provider 命中行，确保三端输出顺序确定一致
   for (const rawLine of text.split(/\r?\n/)) {
     if (results.length >= limit) break;
     const line = rawLine.trim();
-    if (!line || !DENIAL_LINE_RE.test(line)) continue;
+    if (!line) continue;
+    const matchedProvider = providerLineSet.has(line);
+    if (!matchedProvider && !DENIAL_LINE_RE.test(line)) continue;
+    if (matchedProvider) consumedProviderLines.add(line);
+    processLine(line);
+  }
+
+  // 3. 兜底补充 provider 合成/改写后未原样出现在原始行中的拒绝摘要
+  for (const line of providerLines) {
+    if (results.length >= limit) break;
+    if (consumedProviderLines.has(line)) continue;
     processLine(line);
   }
   return results;
@@ -932,6 +995,16 @@ export function wrapInSandbox(
     isolatedReadWriteDirs.push(resolvedCache);
   }
 
+  // 受控单轮只读配置目录（如 Claude 的 turn 目录）：员工与主管模式均校验并追加到 deniedWritePaths，
+  // Linux bubblewrap 会在 --tmpfs /tmp 之后自动 --ro-bind 只读挂载，且隔离其他并发任务目录、绝不放宽 deniedRead
+  const validatedTurnConfigDirs = (o.turnConfigDirs ?? []).map((p) =>
+    validateTurnConfigDir(p, {
+      homeDir: home,
+      protectDirs: o.protectDirs,
+      ...(o.dataDir ? { dataDir: o.dataDir } : {}),
+    }),
+  );
+
   const policy: SandboxPolicy = {
     worktree: o.cwd,
     homeDir: home,
@@ -950,11 +1023,21 @@ export function wrapInSandbox(
     allowMetadataRead: true,
     // 新版 agy 执行任何命令前都要建 PTY（2026-12-03 实测，否则报 failed to create PTY）；Claude / Codex 不需要，不放行
     allowPty: o.tool === 'agy',
-    deniedWritePaths: dirs.deniedWrite.map((d) => joinHomePath(home, d)),
+    deniedWritePaths: [...dirs.deniedWrite.map((d) => joinHomePath(home, d)), ...validatedTurnConfigDirs],
     ...(isolatedReadWriteDirs.length ? { isolatedReadWriteDirs } : {}),
   };
 
-  const wrapped = provider.wrapCommand(bin, args, policy);
+  // 真机 Windows 下先把 .cmd/.bat Node wrapper（如 npm 安装的 claude.cmd / codex.cmd）安全解包为 node.exe + script，
+  // 避免 xkeel-win-sandbox.exe 直接对 .cmd 调用 CreateProcessAsUserW 触发 ERROR_BAD_EXE_FORMAT（193）
+  let execBin = bin;
+  let execArgs: readonly string[] = args;
+  if (platform === 'win32' && process.platform === 'win32') {
+    const resolved = resolveSpawnCommand(bin, args, { platform: 'win32' });
+    execBin = resolved.bin;
+    execArgs = resolved.args;
+  }
+
+  const wrapped = provider.wrapCommand(execBin, execArgs, policy);
   return {
     bin: wrapped.bin,
     args: wrapped.args,

@@ -526,9 +526,11 @@ describe('AC-5 Windows Named Pipe 本地 CLI IPC：路径解析、防误调 POSI
     cleanupCliSocketFile(resolved.socketPath, { lstat: failFs as any, unlink: failFs as any });
     assert.equal(fsCalls, 0);
 
-    // 4. serveUnix 在 win32 下跳过 chmodSync（用本地临时 UDS 路径 + platform:'win32' 验证监听成功且 chmodFn 0 次调用）
-    const tmpDir = makeTmp('xkeel-serve-win-');
-    const fakeSock = path.join(tmpDir, 's.sock');
+    // 4. serveUnix 在 win32 下跳过 chmodSync（Windows 真机使用 Named Pipe，非 Windows 使用本地临时 UDS + platform:'win32'）
+    const fakeSock =
+      process.platform === 'win32'
+        ? `\\\\.\\pipe\\xkeel-test-${process.pid}-${Date.now()}`
+        : path.join(makeTmp('xkeel-serve-win-'), 's.sock');
     let chmodCalled = 0;
     const srv = await serveUnix(
       createCliSocketFetchHandler((req) => Response.json({ marked: isCliSocketRequest(req) })),

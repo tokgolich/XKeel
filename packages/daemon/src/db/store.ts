@@ -674,10 +674,19 @@ export class Store {
 
   constructor(dbPath: string, bus: EventBus) {
     this.db = new DatabaseSync(dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL');
-    this.db.exec('PRAGMA foreign_keys = ON');
-    this.db.exec('PRAGMA busy_timeout = 5000');
-    migrate(this.db, undefined, dbPath === ':memory:' ? undefined : { dir: path.join(path.dirname(dbPath), 'backups') });
+    try {
+      this.db.exec('PRAGMA journal_mode = WAL');
+      this.db.exec('PRAGMA foreign_keys = ON');
+      this.db.exec('PRAGMA busy_timeout = 5000');
+      migrate(this.db, undefined, dbPath === ':memory:' ? undefined : { dir: path.join(path.dirname(dbPath), 'backups') });
+    } catch (e) {
+      try {
+        this.db.close();
+      } catch {
+        // 忽略关闭异常，保留原始初始化/迁移错误
+      }
+      throw e;
+    }
     this.bus = bus;
   }
 

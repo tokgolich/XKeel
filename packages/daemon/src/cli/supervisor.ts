@@ -18,7 +18,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
-import { normalizePathForComparison } from '@xkeel/core';
+import { normalizePathForComparison, stripWindowsVerbatimPrefix } from '@xkeel/core';
 
 export const SUPERVISOR_MAX_RESTARTS = 2;
 export const SUPERVISOR_WINDOW_MS = 10 * 60_000;
@@ -552,7 +552,7 @@ export function isDirectSupervisorEntry(
 ): boolean {
   if (!argvEntry) return false;
   const targetPlatform = opts?.platform ?? process.platform;
-  const realpathFn = opts?.realpath ?? ((p: string) => realpathSync(p));
+  const realpathFn = opts?.realpath ?? ((p: string) => stripWindowsVerbatimPrefix(realpathSync.native(p)));
   const canonical = (p: string): string => {
     try {
       return normalizePathForComparison(realpathFn(p), { platform: targetPlatform });

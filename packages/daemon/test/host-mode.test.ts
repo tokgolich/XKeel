@@ -20,9 +20,27 @@ const MAIN = process.env.XKEEL_TEST_DAEMON_ENTRY || fileURLToPath(new URL('../sr
 const NODE = process.env.XKEEL_TEST_NODE || process.execPath;
 const roots: string[] = [];
 const children: ChildProcessWithoutNullStreams[] = [];
-after(() => {
-  for (const c of children) if (c.exitCode === null) c.kill('SIGKILL');
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
+after(async () => {
+  await Promise.all(
+    children.map(
+      (c) =>
+        new Promise<void>((resolve) => {
+          if (c.exitCode !== null || c.signalCode !== null) return resolve();
+          const timer = setTimeout(resolve, 3_000);
+          c.once('exit', () => {
+            clearTimeout(timer);
+            resolve();
+          });
+          try {
+            c.kill('SIGKILL');
+          } catch {
+            clearTimeout(timer);
+            resolve();
+          }
+        }),
+    ),
+  );
+  for (const r of roots) rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 const tick = () => new Promise((r) => setImmediate(r));
@@ -97,8 +115,13 @@ interface Proc {
 function launch(env: Record<string, string>): Proc {
   const root = mkdtempSync(path.join(tmpdir(), 'xkeel-host-'));
   roots.push(root);
+  const winSysEnv: Record<string, string> = {};
+  for (const k of ['SystemRoot', 'ComSpec', 'USERPROFILE', 'TEMP', 'TMP', 'APPDATA', 'LOCALAPPDATA']) {
+    if (process.env[k]) winSysEnv[k] = process.env[k] as string;
+  }
   const child = spawn(NODE, [MAIN], {
     env: {
+      ...winSysEnv,
       PATH: process.env.PATH ?? '',
       HOME: process.env.HOME ?? root,
       XKEEL_DATA_DIR: path.join(root, 'data'),
@@ -113,8 +136,8 @@ function launch(env: Record<string, string>): Proc {
   children.push(child);
   let out = '';
   let err = '';
-  child.stdout.on('data', (b: Buffer) => (out += b.toString()));
-  child.stderr.on('data', (b: Buffer) => (err += b.toString()));
+  child.stdout.on('data', (b: Buffer) => (out += b.toString().replaceAll('\r', '')));
+  child.stderr.on('data', (b: Buffer) => (err += b.toString().replaceAll('\r', '')));
   const exited = new Promise<number | null>((r) => child.on('exit', (code) => r(code)));
   const line = async (prefix: string, ms = 30_000): Promise<string> => {
     const deadline = Date.now() + ms;
@@ -194,8 +217,14 @@ describe('宿主模式（真实子进程）', () => {
     p.child.stdin.end();
     await new Promise((r) => setTimeout(r, 500));
     assert.equal(p.child.exitCode, null, '非宿主模式不看 stdin');
-    p.child.kill('SIGTERM');
-    assert.equal(await p.exited, 0);
+    if (process.platform === 'win32') {
+      // Windows 上 TerminateProcess（child.kill）不可被 SIGTERM 捕获，返回 null；优雅退出通道由 stdin shutdown 测试覆盖
+      p.child.kill();
+      await p.exited;
+    } else {
+      p.child.kill('SIGTERM');
+      assert.equal(await p.exited, 0);
+    }
   });
 
   it('XKEEL_HOST 非法值 → 退出码 1', { timeout: 30_000 }, async () => {

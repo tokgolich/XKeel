@@ -20,7 +20,7 @@ import { EventBus } from '../src/events/bus.ts';
 
 const roots: string[] = [];
 after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
+  for (const r of roots) rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 function tmpDir(): string {
@@ -122,7 +122,9 @@ describe('数据库迁移 v9（overnight_trust_and_resume）', () => {
       const files = readdirSync(backupsDir).filter((n) => n.startsWith('xkeel-v8-') && n.endsWith('.db'));
       assert.equal(files.length, 1);
       const backupFile = path.join(backupsDir, files[0]!);
-      assert.equal(statSync(backupFile).mode & 0o777, 0o600);
+      if (process.platform !== 'win32') {
+        assert.equal(statSync(backupFile).mode & 0o777, 0o600);
+      }
       assert.equal(userVersion(backupFile), 8);
       const backupDb = new DatabaseSync(backupFile);
       try {

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { CLAUDE_HOOK_SCRIPT, ClaudeAdapter, hookScriptFor } from '../src/adapters/claude-adapter.ts';
 import { MIGRATIONS, migrate } from '../src/db/migrations.ts';
@@ -46,7 +46,7 @@ import {
 
 const roots: string[] = [];
 after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
+  for (const r of roots) rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 const tmp = (): string => {
   const d = mkdtempSync(path.join(tmpdir(), 'xkeel-pkg-'));
@@ -67,15 +67,20 @@ describe('XKEEL_WEB_DIR', () => {
   it('未设置或空白 → 仓库产物；设置 → 解析为绝对路径', () => {
     assert.equal(webDirFromEnv({}), DEFAULT_WEB_DIR);
     assert.equal(webDirFromEnv({ XKEEL_WEB_DIR: '  ' }), DEFAULT_WEB_DIR);
-    assert.equal(webDirFromEnv({ XKEEL_WEB_DIR: '/Applications/XKeel.app/Contents/Resources/web' }), '/Applications/XKeel.app/Contents/Resources/web');
+    const absWeb = path.resolve('/Applications/XKeel.app/Contents/Resources/web');
+    assert.equal(webDirFromEnv({ XKEEL_WEB_DIR: absWeb }), absWeb);
     assert.equal(webDirFromEnv({ XKEEL_WEB_DIR: 'rel/web' }), path.resolve('rel/web'));
   });
 });
 
 describe('Claude Hook 脚本定位', () => {
   it('与入口同目录、同扩展名：源码 .ts，打包后 .mjs', () => {
-    assert.equal(hookScriptFor('file:///repo/packages/daemon/src/adapters/claude-adapter.ts'), '/repo/packages/daemon/src/adapters/claude-hook.ts');
-    assert.equal(hookScriptFor('file:///Applications/XKeel.app/Contents/Resources/daemon/main.mjs'), '/Applications/XKeel.app/Contents/Resources/daemon/claude-hook.mjs');
+    const srcEntry = path.resolve('/repo/packages/daemon/src/adapters/claude-adapter.ts');
+    const srcHook = path.resolve('/repo/packages/daemon/src/adapters/claude-hook.ts');
+    const bundleEntry = path.resolve('/Applications/XKeel.app/Contents/Resources/daemon/main.mjs');
+    const bundleHook = path.resolve('/Applications/XKeel.app/Contents/Resources/daemon/claude-hook.mjs');
+    assert.equal(hookScriptFor(pathToFileURL(srcEntry).href), srcHook);
+    assert.equal(hookScriptFor(pathToFileURL(bundleEntry).href), bundleHook);
     assert.ok(existsSync(CLAUDE_HOOK_SCRIPT), '源码运行时默认路径存在');
     assert.equal(new ClaudeAdapter({ hookTimeoutSec: 30 }).unusableReason(), null);
   });
@@ -114,8 +119,10 @@ describe('迁移前备份', () => {
     db.close();
     const backup = path.join(dir, 'backups', 'xkeel-v3-20261203T150501123Z.db');
     assert.ok(existsSync(backup));
-    assert.equal(statSync(backup).mode & 0o777, 0o600);
-    assert.equal(statSync(path.join(dir, 'backups')).mode & 0o777, 0o700);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(backup).mode & 0o777, 0o600);
+      assert.equal(statSync(path.join(dir, 'backups')).mode & 0o777, 0o700);
+    }
     assert.equal(version(backup), 3, '备份是迁移前的样子');
     const b = new DatabaseSync(backup);
     assert.deepEqual({ ...(b.prepare('SELECT v FROM keepme').get() as object) }, { v: '老板的数据' });

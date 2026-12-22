@@ -76,8 +76,10 @@ describe('Daemon 端到端', () => {
     running.push(d);
     const base = `http://127.0.0.1:${d.port}`;
 
-    // 只读密钥文件权限 0600
-    assert.equal(statSync(d.readKeyFile).mode & 0o777, 0o600);
+    // 只读密钥文件权限 0600（POSIX）
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(d.readKeyFile).mode & 0o777, 0o600);
+    }
     const readKey = readFileSync(d.readKeyFile, 'utf8').trim();
 
     const cookie = await login(d);

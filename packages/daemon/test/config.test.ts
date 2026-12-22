@@ -383,8 +383,8 @@ describe('M1 项目执行模式与沙箱白名单校验（AC-5）', () => {
     mkdirSync(allowedDir, { recursive: true });
     symlinkSync(realDataDir, symlinkDataDir);
 
-    // 在 /tmp 下创建指向 ~/.ssh 的符号链接（模拟攻击者经 /tmp/x 绕过）
-    const tmpBridgeRoot = mkdtempSync(path.join('/tmp', 'xkeel-h3-link-'));
+    // 在临时目录下创建指向 ~/.ssh 的符号链接（模拟攻击者经临时目录符号链接绕过）
+    const tmpBridgeRoot = mkdtempSync(path.join(tmpdir(), 'xkeel-h3-link-'));
     roots.push(tmpBridgeRoot);
     const tmpToSsh = path.join(tmpBridgeRoot, 'x');
     symlinkSync(path.join(fakeHome, '.ssh'), tmpToSsh);

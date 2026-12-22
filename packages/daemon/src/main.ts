@@ -353,7 +353,7 @@ function isMainEntry(): boolean {
   if (!entry) return false;
   const canonical = (p: string): string => {
     try {
-      return normalizePathForComparison(realpathSync(p));
+      return normalizePathForComparison(stripWindowsVerbatimPrefix(realpathSync.native(p)));
     } catch {
       return normalizePathForComparison(path.resolve(p));
     }

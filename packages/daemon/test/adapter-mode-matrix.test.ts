@@ -43,19 +43,25 @@ const closers: Array<() => Promise<void>> = [];
 
 after(async () => {
   for (const c of closers) await c().catch(() => {});
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
+  for (const r of roots) rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 function makeTempRoot(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
+  const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), prefix)));
   roots.push(dir);
   return dir;
 }
 
 function fakeBin(script: string): string {
   const dir = makeTempRoot('xkeel-matrix-bin-');
+  const fixturePath = path.join(here, 'fixtures', script);
+  if (process.platform === 'win32') {
+    const bin = path.join(dir, 'fake.cmd');
+    writeFileSync(bin, `@echo off\r\n"${process.execPath}" "${fixturePath}" %*\r\n`);
+    return bin;
+  }
   const bin = path.join(dir, 'fake');
-  writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(here, 'fixtures', script))} "$@"\n`);
+  writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fixturePath)} "$@"\n`);
   chmodSync(bin, 0o755);
   return bin;
 }

@@ -529,12 +529,14 @@ describe('主仓运行前后快照与事后篡改核对（AC-4.4 / design.md §5
     assert.equal(rAdd.ok, false);
     assert.ok(rAdd.violations.some((v) => v.includes('post-checkout')));
 
-    // 2. 仅修改权限 chmod +x 也能检出
-    const snap2 = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
-    chmodSync(existingHook, 0o755);
-    const rChmod = await verifyRepoAfterRun(snap2, repo, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
-    assert.equal(rChmod.ok, false);
-    assert.ok(rChmod.violations.some((v) => v.includes('pre-commit')));
+    // 2. 仅修改权限 chmod +x 也能检出（POSIX 专属：Windows NTFS 无 POSIX 可执行权限位）
+    if (process.platform !== 'win32') {
+      const snap2 = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
+      chmodSync(existingHook, 0o755);
+      const rChmod = await verifyRepoAfterRun(snap2, repo, { taskBranch: 'xkeel/task-1', daemonGitWrites: [] });
+      assert.equal(rChmod.ok, false);
+      assert.ok(rChmod.violations.some((v) => v.includes('pre-commit')));
+    }
 
     // 3. 删除 hook
     const snap3 = await capturePreRunGitSnapshot(repo, 'main', 'xkeel/task-1');
