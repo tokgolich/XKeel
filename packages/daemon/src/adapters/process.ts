@@ -7,6 +7,8 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { stripWindowsVerbatimPrefix } from '@xkeel/core';
+
 import type { RawLogWriter } from '../runtime/raw-log.ts';
 
 /**
@@ -169,9 +171,9 @@ function parseNodeCmdWrapper(
     /SET\s+"?_prog=(?:[^"\r\n]*[\\/])?node(?:\.exe)?"?/i.test(content) ||
     /IF\s+EXIST\s+"%(?:~dp0|dp0%)[\\/]+node\.exe"/i.test(content);
 
-  // 匹配 node 调用行（支持 `"%_prog%"`、`"%~dp0\node.exe"`、`"%dp0%\node.exe"`、直接 `node` / `node.exe`）
+  // 匹配 node 调用行（支持 `"%_prog%"`、`"%~dp0\node.exe"`、`"%dp0%\node.exe"`、直接 `node` / `node.exe`；兼容 .js/.mjs/.cjs 及 Node 原生直跑的 .ts/.mts/.cts）
   const invokeRe =
-    /(?:^|[&\s|@])(?<prog>"%_prog%"|"%~dp0[\\/]+node(?:\.exe)?"|"%dp0%[\\/]+node(?:\.exe)?"|"?(?:[^"\r\n&|]*[\\/])?node(?:\.exe)?"?)(?<flags>(?:\s+--[A-Za-z0-9][A-Za-z0-9._=-]*)*)\s+(?:"(?<quotedScript>(?:%dp0%[\\/]*|%~dp0[\\/]*|[A-Za-z]:[\\/])[^"\r\n<>|&]+?\.(?:[cm]?js))"|(?<bareScript>(?:%dp0%[\\/]*|%~dp0[\\/]*|[A-Za-z]:[\\/])[^\s"\r\n<>|&]+?\.(?:[cm]?js)))\s+(?:%\*|"%~?\*")/gim;
+    /(?:^|[&\s|@])(?<prog>"%_prog%"|"%~dp0[\\/]+node(?:\.exe)?"|"%dp0%[\\/]+node(?:\.exe)?"|"?(?:[^"\r\n&|]*[\\/])?node(?:\.exe)?"?)(?<flags>(?:\s+--[A-Za-z0-9][A-Za-z0-9._=-]*)*)\s+(?:"(?<quotedScript>(?:%dp0%[\\/]*|%~dp0[\\/]*|[A-Za-z]:[\\/])[^"\r\n<>|&]+?\.(?:[cm]?[jt]s))"|(?<bareScript>(?:%dp0%[\\/]*|%~dp0[\\/]*|[A-Za-z]:[\\/])[^\s"\r\n<>|&]+?\.(?:[cm]?[jt]s)))\s+(?:%\*|"%~?\*")/gim;
 
   let matched: { flags: string[]; rawScript: string } | null = null;
   for (const m of content.matchAll(invokeRe)) {
@@ -359,8 +361,8 @@ export function killProcessTree(pid: number, opts: KillProcessTreeOptions = {}):
 
 /** 每个轮次一个 0700 临时目录，放 MCP 配置、Hook 配置等含凭据的文件；轮次结束即删除 */
 export function makeTurnDir(prefix: string): { dir: string; dispose: () => void } {
-  const dir = mkdtempSync(path.join(realpathSync(tmpdir()), `xkeel-${prefix}-`));
-  return { dir, dispose: () => rmSync(dir, { recursive: true, force: true }) };
+  const dir = mkdtempSync(path.join(stripWindowsVerbatimPrefix(realpathSync.native(tmpdir())), `xkeel-${prefix}-`));
+  return { dir, dispose: () => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) };
 }
 
 export interface AgentProcess {

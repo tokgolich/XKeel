@@ -2,7 +2,7 @@
  * 假 claude CLI（零 Token）：按 FAKE_MODE 模拟 stream-json 输出，并真实调用 --settings 中的 PreToolUse Hook。
  * 把收到的参数与 Hook 判定写到 FAKE_LOG，供测试断言。
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -31,7 +31,26 @@ const settings = JSON.parse(readFileSync(flag('--settings') as string, 'utf8'));
 const hook = settings.hooks.PreToolUse[0];
 
 function callHook(tool_name: string, tool_input: unknown): { permissionDecision: string; permissionDecisionReason: string } {
-  const stdout = execFileSync('/bin/sh', ['-c', hook.hooks[0].command], { input: JSON.stringify({ tool_name, tool_input }), encoding: 'utf8' });
+  const cmd = hook.hooks[0].command as string;
+  let stdout: string;
+  if (process.platform === 'win32') {
+    const res = spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${cmd}"`], {
+      input: JSON.stringify({ tool_name, tool_input }),
+      encoding: 'utf8',
+      windowsVerbatimArguments: true,
+      windowsHide: true,
+    });
+    if (res.error) throw res.error;
+    if (res.status !== 0) {
+      throw new Error(`hook 退出码 ${res.status}: ${res.stderr ?? ''}`);
+    }
+    stdout = res.stdout ?? '';
+  } else {
+    stdout = execFileSync('/bin/sh', ['-c', cmd], {
+      input: JSON.stringify({ tool_name, tool_input }),
+      encoding: 'utf8',
+    });
+  }
   const decision = JSON.parse(stdout).hookSpecificOutput as { permissionDecision: string; permissionDecisionReason: string };
   log({ tool_name, decision: decision.permissionDecision, reason: decision.permissionDecisionReason });
   return decision;

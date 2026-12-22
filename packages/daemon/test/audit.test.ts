@@ -43,7 +43,7 @@ const daemons: RunningDaemon[] = [];
 
 after(async () => {
   for (const d of daemons.splice(0)) await d.close().catch(() => undefined);
-  for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
+  for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 function makeTmp(prefix = 'xkeel-audit-'): string {
@@ -273,11 +273,12 @@ describe('M1.5 P0 本地审计：AC-1 默认 off 零侵入 vs AC-3/AC-4/AC-5 met
     const repoOff = makeRepo(path.join(root, 'repo-off'));
     const repoFull = makeRepo(path.join(root, 'repo-full'));
     await createCompany({ dir: companyDir, name: '测试', mission: 'm', chief: { name: '小总', adapter: 'stub-chief' } });
+    const passVerifyCmd = process.platform === 'win32' ? 'echo ok' : 'true';
     await writeCompanyFiles(
       companyDir,
       {
         '.xkeel/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\nmodel: m-pro\neffort: medium\n',
-        '.xkeel/projects/pm.yaml': `id: pm\nname: 指标仓\nrepo: ${JSON.stringify(repoMetrics)}\ntargetBranch: main\nmanager: chief\nverify_cmd: "true"\n`,
+        '.xkeel/projects/pm.yaml': `id: pm\nname: 指标仓\nrepo: ${JSON.stringify(repoMetrics)}\ntargetBranch: main\nmanager: chief\nverify_cmd: ${JSON.stringify(passVerifyCmd)}\n`,
         '.xkeel/projects/poff.yaml': `id: poff\nname: 保密仓\nrepo: ${JSON.stringify(repoOff)}\ntargetBranch: main\nmanager: chief\nauditLevel: off\n`,
         '.xkeel/projects/pfull.yaml': `id: pfull\nname: 实验仓\nrepo: ${JSON.stringify(repoFull)}\ntargetBranch: main\nmanager: chief\nauditLevel: full\n`,
       },
@@ -510,8 +511,17 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
 });
 `,
     );
-    chmodSync(fakeCodex, 0o755);
-    const codex = new CodexAdapter({ bin: fakeCodex, codexHome: path.join(root, 'ch'), rawLog: new RawLog({ dataDir: path.join(root, 'r1') }) });
+    const wrapNodeBin = (name: string, scriptPath: string): string => {
+      if (process.platform === 'win32') {
+        const cmd = path.join(root, `${name}.cmd`);
+        writeFileSync(cmd, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`);
+        return cmd;
+      }
+      chmodSync(scriptPath, 0o755);
+      return scriptPath;
+    };
+    const fakeCodexBin = wrapNodeBin('fake-codex-pos', fakeCodex);
+    const codex = new CodexAdapter({ bin: fakeCodexBin, codexHome: path.join(root, 'ch'), rawLog: new RawLog({ dataDir: path.join(root, 'r1') }) });
     const cHandle = await codex.startTurn({ turnId: 'cp1', cwd: dir, env: {}, prompt: 'hi', mode: 'employee', wallClockMs: 5000 });
     const cEvs = [];
     for await (const e of cHandle.events) cEvs.push(e);
@@ -540,8 +550,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
 });
 `,
     );
-    chmodSync(fakeAcp, 0o755);
-    const domestic = new GenericAcpAdapter({ ...DOMESTIC_ACP_SPECS[0]!, bin: fakeAcp }, { rawLog: new RawLog({ dataDir: path.join(root, 'r2') }) });
+    const fakeAcpBin = wrapNodeBin('fake-acp-pos', fakeAcp);
+    const domestic = new GenericAcpAdapter({ ...DOMESTIC_ACP_SPECS[0]!, bin: fakeAcpBin }, { rawLog: new RawLog({ dataDir: path.join(root, 'r2') }) });
     const dHandle = await domestic.startTurn({ turnId: 'dp1', cwd: dir, env: {}, prompt: 'hi', mode: 'employee', executionMode: 'guarded', wallClockMs: 5000 });
     const dEvs = [];
     for await (const e of dHandle.events) dEvs.push(e);

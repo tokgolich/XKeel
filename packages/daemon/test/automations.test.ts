@@ -19,8 +19,16 @@ import { CommandInvalidError, CommandRejectedError } from '../src/runtime/orches
 import { makeCompany } from './helpers.ts';
 
 const roots: string[] = [];
+const closables: Array<{ close(): void }> = [];
 after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
+  for (const c of closables.splice(0)) {
+    try {
+      c.close();
+    } catch {
+      // 忽略重复关闭
+    }
+  }
+  for (const r of roots) rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 const DEF = {
@@ -41,6 +49,7 @@ async function setup(opts: { def?: Record<string, unknown>; companyYaml?: string
   const store = new Store(path.join(root, 'db.sqlite'), bus);
   const workflow = new Workflow(store);
   const config = new ConfigStore(fx.companyDir);
+  closables.push(config, store);
   const clock = { now: Date.parse('2026-12-01T00:00:00Z') };
   const offline = new Set<string>();
   const dispatched: Array<{ title: string; brief: string; wallClockMs?: number | undefined; taskId: string }> = [];

@@ -21,8 +21,13 @@ const roots: string[] = [];
 const daemons: RunningDaemon[] = [];
 after(async () => {
   for (const d of daemons) await d.close().catch(() => {});
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
+  for (const r of roots) rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
+
+const verifyFileCmd = (file: string): string =>
+  process.platform === 'win32'
+    ? `node -e "process.exit(require('node:fs').existsSync('${file}')?0:1)"`
+    : `test -f ${file}`;
 
 const result = (status: TaskResult['status'], summary = 'done'): TaskResult => ({
   status,
@@ -158,7 +163,7 @@ describe('主管统筹全链路（Plan Gate → DAG 派发 → 沙箱 Verify →
     let firstToken = '';
     let firstUrl = '';
     const b = await boot({
-      verifyCmd: 'test -f a.txt',
+      verifyCmd: verifyFileCmd('a.txt'),
       mgr: [
         {
           steps: [
@@ -273,7 +278,7 @@ describe('主管统筹全链路（Plan Gate → DAG 派发 → 沙箱 Verify →
 describe('老板直派：Verify 自修、老板验收打回、快进合并', () => {
   it('verify 失败自动附报错打回；老板打回再改；目标分支未检出时快进', async () => {
     const b = await boot({
-      verifyCmd: 'test -f ok.txt',
+      verifyCmd: verifyFileCmd('ok.txt'),
       dev: [
         { steps: [session('dev-s1'), writeFiles({ 'x.txt': 'x\n' }), done()] },
         {
@@ -404,19 +409,44 @@ describe('审批与风控（RFC §6.3）', () => {
 
 describe('并发槽、打断、墙钟超时与重试', () => {
   it('全局并发 1：第二个任务排队；取消第一个后补位；超时后老板重试 resume', async () => {
+    let markT1Started!: () => void;
+    const t1Started = new Promise<void>((resolve) => {
+      markT1Started = resolve;
+    });
     const b = await boot({
       global: 1,
       limits: { turnTimeoutMs: 800 },
       dev: [
-        { steps: [{ hang: true }] },
+        {
+          steps: [
+            {
+              run: async () => {
+                markT1Started();
+              },
+            },
+            { hang: true },
+          ],
+        },
         { steps: [session('s-two'), { hang: true }] },
         { steps: [{ run: async (spec) => assert.equal(spec.sessionId, 's-two') }, writeFiles({ 'r.txt': 'r\n' }, true, (spec) => assert.match(spec.prompt, /老板：换个思路/)), done()] },
       ],
     });
-    const t1 = (await b.post('/api/direct-dispatch', { projectId: 'demo', title: '一', brief: '1', employeeId: 'dev' })).json.task.id;
+    // 给第一个任务充裕的墙钟（30s），消除慢速 VM 上排队断言前被 turnTimeoutMs=800 提前超时释放槽位的竞态；
+    // 第二个任务继续使用默认 turnTimeoutMs=800 验证取消补位后的墙钟超时与重试 resume。
+    const t1 = (
+      await b.d.orchestrator.directDispatch({
+        projectId: 'demo',
+        title: '一',
+        brief: '1',
+        employeeId: 'dev',
+        wallClockMs: 30_000,
+      })
+    ).task.id;
+    await t1Started;
     await b.waitFor('t1 运行', taskIs(b, t1, 'RUNNING'));
     const t2 = (await b.post('/api/direct-dispatch', { projectId: 'demo', title: '二', brief: '2', employeeId: 'dev' })).json.task.id;
     await new Promise((res) => setTimeout(res, 100));
+    assert.equal((await b.task(t1)).state, 'RUNNING', '第一个任务仍在占用唯一并发槽');
     assert.equal((await b.task(t2)).state, 'QUEUED', '全局并发 1，第二个任务必须排队');
 
     await b.post(`/api/tasks/${t1}/events`, { type: 'BOSS_CANCEL' });

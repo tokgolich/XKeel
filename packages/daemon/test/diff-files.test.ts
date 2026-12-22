@@ -29,9 +29,10 @@ describe('parseNumstatZ', () => {
     git(dir, 'add', '-A');
     git(dir, 'commit', '-qm', 'base');
 
+    const weirdFile = process.platform === 'win32' ? 'sp ace (中文)[1].txt' : 'tab\there\nnewline.txt';
     writeFileSync(path.join(dir, 'keep.txt'), 'a\nB\nc\nd\n'); // +2 −1
     renameSync(path.join(dir, 'old.md'), path.join(dir, 'new.md')); // 改名，内容不变
-    writeFileSync(path.join(dir, 'tab\there\nnewline.txt'), '1\n'); // 路径含制表符和换行
+    writeFileSync(path.join(dir, weirdFile), '1\n'); // 怪路径（POSIX 含制表符/换行，Windows 用 NTFS 合法怪路径）
     writeFileSync(path.join(dir, 'img.bin'), Buffer.from([0, 0, 1, 2, 255, 0]));
     rmSync(path.join(dir, 'gone.txt'));
     git(dir, 'add', '-A');
@@ -44,8 +45,10 @@ describe('parseNumstatZ', () => {
       { path: 'img.bin', added: null, deleted: null },
       { path: 'keep.txt', added: 2, deleted: 1 },
       { path: 'new.md', added: 0, deleted: 0 },
-      { path: 'tab\there\nnewline.txt', added: 1, deleted: 0 },
+      { path: weirdFile, added: 1, deleted: 0 },
     ]);
+    // 全平台同样覆盖 parseNumstatZ 对含制表符/换行路径的解析
+    assert.deepEqual(parseNumstatZ('1\t0\ttab\there\nnewline.txt\0'), [{ path: 'tab\there\nnewline.txt', added: 1, deleted: 0 }]);
   });
 
   it('空输出、残缺输出不抛错；上限常量合理', () => {

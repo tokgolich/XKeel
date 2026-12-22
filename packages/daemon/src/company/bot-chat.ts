@@ -732,7 +732,8 @@ export function stepSummary(toolName: string, input: unknown, cwd: string): { st
     if (!p) return { step: { tool, summary: '' }, file: null };
     const rel = path.relative(cwd, path.resolve(cwd, p));
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return { step: { tool, summary: '（工作目录外）' }, file: null };
-    return { step: { tool, summary: clip(rel) }, file: rel };
+    const normRel = rel.replaceAll('\\', '/');
+    return { step: { tool, summary: clip(normRel) }, file: normRel };
   }
   if (tool === 'Grep' || tool === 'Glob') return { step: { tool, summary: clip(str('pattern') ?? '') }, file: null };
   if (tool === 'kb_search') return { step: { tool, summary: clip(str('query') ?? '') }, file: null };

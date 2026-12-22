@@ -37,6 +37,8 @@ import {
   type TurnSpec,
 } from '@xkeel/core';
 
+import { resolveSpawnCommand } from './process.ts';
+
 export { SandboxUnavailableError, type SandboxAvailability };
 
 export type AgentTool = 'claude' | 'agy' | 'codex' | 'codebuddy' | 'qoder' | 'qwen' | 'kimi' | 'madao';
@@ -162,7 +164,7 @@ const regexEscape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\
 /** 本工作目录对应的 ~/.claude/projects/<目录名>：短名精确放行；超长名按“前 200 字符 + -哈希”正则放行（哈希无法在外部复算） */
 function claudeProjectWrites(home: string, cwd: string): { dirs: string[]; regexes: string[] } {
   const realHome = realOrSelf(home);
-  const pMod = isWindowsAbsPath(realHome) ? path.win32 : path;
+  const pMod = isWindowsAbsPath(realHome) ? path.win32 : path.posix;
   const projects = pMod.join(realHome, '.claude', 'projects');
   const name = claudeProjectDirName(realOrSelf(cwd));
   if (name.length <= CLAUDE_PROJECT_NAME_MAX) return { dirs: [pMod.join(projects, name)], regexes: [] };
@@ -174,13 +176,16 @@ function realOrSelf(p: string): string {
   if (isWindowsAbsPath(clean)) {
     if (process.platform !== 'win32') return path.win32.resolve(clean);
     try {
-      return stripWindowsVerbatimPrefix(realpathSync(clean));
+      return stripWindowsVerbatimPrefix(realpathSync.native(clean));
     } catch {
       return path.win32.resolve(clean);
     }
   }
+  if (process.platform === 'win32' && clean.startsWith('/')) {
+    return path.posix.resolve(clean);
+  }
   try {
-    return realpathSync(clean);
+    return stripWindowsVerbatimPrefix(realpathSync.native(clean));
   } catch {
     return path.resolve(clean);
   }
@@ -318,7 +323,7 @@ function joinHomePath(home: string, rel: string): string {
   if (isWindowsAbsPath(cleanHome)) {
     return path.win32.join(cleanHome, rel);
   }
-  return path.join(cleanHome, rel);
+  return path.posix.join(cleanHome, rel);
 }
 
 /** 剥离 macOS APFS firmlink 前缀 `/System/Volumes/Data` */
@@ -646,20 +651,27 @@ export function extractSandboxDenials(text: string, limit = 50, platform?: NodeJ
     }
   };
 
-  // 1. 优先委托当前平台的 SandboxProvider 提取拒绝行
+  // 1. 收集当前平台 SandboxProvider 识别出的拒绝行（支持平台特定格式如自定义 helper 拒绝行）
   const provider = getSandboxProvider(platform);
-  if (provider) {
-    for (const line of provider.extractDenials(text)) {
-      if (results.length >= limit) break;
-      processLine(line);
-    }
-  }
+  const providerLines = provider ? provider.extractDenials(text).map((l) => l.trim()).filter(Boolean) : [];
+  const providerLineSet = new Set(providerLines);
+  const consumedProviderLines = new Set<string>();
 
-  // 2. 兼容补充：覆盖跨平台混合日志（Seatbelt / bwrap / Windows helper）及 provider 未注册时的场景
+  // 2. 按原始文本自然行序扫描，同时匹配通用拒绝模式与 provider 命中行，确保三端输出顺序确定一致
   for (const rawLine of text.split(/\r?\n/)) {
     if (results.length >= limit) break;
     const line = rawLine.trim();
-    if (!line || !DENIAL_LINE_RE.test(line)) continue;
+    if (!line) continue;
+    const matchedProvider = providerLineSet.has(line);
+    if (!matchedProvider && !DENIAL_LINE_RE.test(line)) continue;
+    if (matchedProvider) consumedProviderLines.add(line);
+    processLine(line);
+  }
+
+  // 3. 兜底补充 provider 合成/改写后未原样出现在原始行中的拒绝摘要
+  for (const line of providerLines) {
+    if (results.length >= limit) break;
+    if (consumedProviderLines.has(line)) continue;
     processLine(line);
   }
   return results;
@@ -954,7 +966,17 @@ export function wrapInSandbox(
     ...(isolatedReadWriteDirs.length ? { isolatedReadWriteDirs } : {}),
   };
 
-  const wrapped = provider.wrapCommand(bin, args, policy);
+  // 真机 Windows 下先把 .cmd/.bat Node wrapper（如 npm 安装的 claude.cmd / codex.cmd）安全解包为 node.exe + script，
+  // 避免 xkeel-win-sandbox.exe 直接对 .cmd 调用 CreateProcessAsUserW 触发 ERROR_BAD_EXE_FORMAT（193）
+  let execBin = bin;
+  let execArgs: readonly string[] = args;
+  if (platform === 'win32' && process.platform === 'win32') {
+    const resolved = resolveSpawnCommand(bin, args, { platform: 'win32' });
+    execBin = resolved.bin;
+    execArgs = resolved.args;
+  }
+
+  const wrapped = provider.wrapCommand(execBin, execArgs, policy);
   return {
     bin: wrapped.bin,
     args: wrapped.args,

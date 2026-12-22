@@ -31,6 +31,8 @@ const PLAN = '11111111-1111-4111-8111-111111111111';
 const TASK = '22222222-2222-4222-8222-222222222222';
 const lines = (n: number, tag = 'L') => Array.from({ length: n }, (_, i) => `${tag}${i + 1}`).join('\n') + '\n';
 
+const WEIRD_FILE = process.platform === 'win32' ? 'sp ace (中文)[1].md' : 'sp ace\tx.md';
+
 /** 集成分支：a.ts 20 行、old.md、gone.txt；任务分支：改 a.ts、改名、删除、二进制、怪路径、超大文件 */
 function fixture(): string {
   const repo = mkdtempSync(path.join(tmpdir(), 'xkeel-diffreview-'));
@@ -50,7 +52,7 @@ function fixture(): string {
   renameSync(path.join(repo, 'old.md'), path.join(repo, 'new.md'));
   rmSync(path.join(repo, 'gone.txt'));
   writeFileSync(path.join(repo, 'img.bin'), Buffer.from([0, 1, 2, 0, 255]));
-  writeFileSync(path.join(repo, 'sp ace\tx.md'), 'hello\n');
+  writeFileSync(path.join(repo, WEIRD_FILE), 'hello\n');
   writeFileSync(path.join(repo, 'big.txt'), lines(3100));
   git(repo, 'add', '-A');
   git(repo, 'commit', '-qm', 'task');
@@ -83,13 +85,13 @@ describe('taskDiff / fileHunks（真实 git）', () => {
     assert.equal(by.get('gone.txt')?.deleted, 2);
     assert.equal(by.get('img.bin')?.binary, true);
     assert.equal(by.get('big.txt')?.tooLarge, true);
-    assert.ok(by.has('sp ace\tx.md'));
+    assert.ok(by.has(WEIRD_FILE));
     assert.equal(await fileHunks(repo, d, by.get('img.bin') as never), null);
     assert.equal(await fileHunks(repo, d, by.get('big.txt') as never), null);
     const ha = (await fileHunks(repo, d, by.get('a.ts') as never)) as DiffHunk[];
     assert.ok(ha.some((h) => h.lines.some((l) => l.kind === 'add' && l.new === 5 && l.text === 'L5 changed')));
     assert.ok(ha.some((h) => h.lines.some((l) => l.kind === 'del' && l.old === 5 && l.text === 'L5')));
-    const hs = (await fileHunks(repo, d, by.get('sp ace\tx.md') as never)) as DiffHunk[];
+    const hs = (await fileHunks(repo, d, by.get(WEIRD_FILE) as never)) as DiffHunk[];
     assert.equal(hs[0]?.lines[0]?.text, 'hello');
     // 改名但内容不变：没有 hunk
     assert.deepEqual(await fileHunks(repo, d, by.get('new.md') as never), []);

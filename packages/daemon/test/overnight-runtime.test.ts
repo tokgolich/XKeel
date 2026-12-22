@@ -340,7 +340,10 @@ describe('AC-8.1 两阶段睡前就绪检查（pre_dispatch / pre_execute）', (
   it('pre_execute：即使项目启用无沙箱，基线 verify_cmd 探活仍强制临时 Worktree + 固定 guarded 沙箱，不碰主仓且自动清理', async () => {
     const h = createHarness({
       // verify_cmd 在当前工作目录写入标记文件并成功退出：验证不污染主仓且临时 Worktree 被清理
-      verifyCmd: 'echo probe-temp > .probe-artifact && test -f README.md',
+      verifyCmd:
+        process.platform === 'win32'
+          ? `echo probe-temp > .probe-artifact && node -e "process.exit(require('node:fs').existsSync('README.md')?0:1)"`
+          : 'echo probe-temp > .probe-artifact && test -f README.md',
     });
     const grant = await createUnsandboxedGrant('demo', h.repo, { machineIdHash: h.machineIdHash });
     h.store.upsertProjectTrustGrant(grant);
@@ -1097,8 +1100,12 @@ describe('AC-7 & AC-10 崩溃恢复、进程身份校验、只重验、全终态
   });
 
   it('过夜 VERIFYING 崩溃：recover() 直接经 VERIFYING + AUTO_RESUME 只重跑 verify_cmd，不重跑员工、不消耗 reworkCount', async () => {
+    const verifyVerifiedCmd =
+      process.platform === 'win32'
+        ? `node -e "process.exit(require('node:fs').existsSync('verified.txt')?0:1)"`
+        : 'test -f verified.txt';
     const h1 = createHarness({
-      verifyCmd: 'test -f verified.txt',
+      verifyCmd: verifyVerifiedCmd,
       devScripts: [{ steps: [writeCommitStep({ 'verified.txt': 'ok\n' }), doneStep()] }],
     });
     const { plan, task } = await h1.orchestrator.directDispatch({
@@ -1119,7 +1126,7 @@ describe('AC-7 & AC-10 崩溃恢复、进程身份校验、只重验、全终态
     const h2 = createHarness({
       root: h1.root,
       repo: h1.repo,
-      verifyCmd: 'test -f verified.txt',
+      verifyCmd: verifyVerifiedCmd,
       devScripts: [{ steps: [doneStep('绝不应拉起员工')] }],
     });
     await h2.orchestrator.recover();

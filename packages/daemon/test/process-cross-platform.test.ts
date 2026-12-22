@@ -46,12 +46,28 @@ const SUPERVISOR_SRC = fileURLToPath(new URL('../src/cli/supervisor.ts', import.
 const roots: string[] = [];
 const children: ChildProcessWithoutNullStreams[] = [];
 
-after(() => {
-  for (const c of children) {
-    if (c.exitCode === null) c.kill('SIGKILL');
-  }
+after(async () => {
+  await Promise.all(
+    children.map(
+      (c) =>
+        new Promise<void>((resolve) => {
+          if (c.exitCode !== null || c.signalCode !== null) return resolve();
+          const timer = setTimeout(resolve, 3_000);
+          c.once('exit', () => {
+            clearTimeout(timer);
+            resolve();
+          });
+          try {
+            c.kill('SIGKILL');
+          } catch {
+            clearTimeout(timer);
+            resolve();
+          }
+        }),
+    ),
+  );
   for (const r of roots) {
-    rmSync(r, { recursive: true, force: true });
+    rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -100,22 +116,24 @@ describe('AC-5 claude-adapter formatHookCommand（Windows / POSIX 安全引用�
     );
   });
 
-  it('POSIX：严格单引号转义并经真实 /bin/sh -c 零退化还原（防 $() 与单引号逃逸）', () => {
+  it('POSIX：严格单引号转义并经真实 /bin/sh -c 零退化还原（防 $() 与单引号逃逸）', (t) => {
     const argv = ['/opt/node/bin/node', "/tmp/o'brien/claude-hook.ts", 'http://127.0.0.1:1234/hook', '/tmp/$(echo PWNED)/hook.token'];
     const cmd = formatHookCommand(argv, 'darwin');
     assert.equal(
       cmd,
       `'/opt/node/bin/node' '/tmp/o'\\''brien/claude-hook.ts' 'http://127.0.0.1:1234/hook' '/tmp/$(echo PWNED)/hook.token'`,
     );
-    if (process.platform !== 'win32') {
-      const probeScript = `${formatHookCommand(
-        [process.execPath, '-e', 'process.stdout.write(JSON.stringify(process.argv.slice(1)))', ...argv],
-        process.platform,
-      )}`;
-      const parsed = JSON.parse(execFileSync('/bin/sh', ['-c', probeScript], { encoding: 'utf8' })) as string[];
-      assert.deepEqual(parsed, argv, '/bin/sh -c 必须原样还原每个参数且绝不展开 $(...)');
-    }
     assert.throws(() => formatHookCommand(['/bin/node', 'bad\nline'], 'linux'), /控制字符/);
+    if (process.platform === 'win32') {
+      t.skip('Windows 无 /bin/sh，跳过真实 POSIX /bin/sh -c 还原验证');
+      return;
+    }
+    const probeScript = `${formatHookCommand(
+      [process.execPath, '-e', 'process.stdout.write(JSON.stringify(process.argv.slice(1)))', ...argv],
+      process.platform,
+    )}`;
+    const parsed = JSON.parse(execFileSync('/bin/sh', ['-c', probeScript], { encoding: 'utf8' })) as string[];
+    assert.deepEqual(parsed, argv, '/bin/sh -c 必须原样还原每个参数且绝不展开 $(...)');
   });
 });
 
@@ -481,8 +499,13 @@ describe('AC-5 supervisor & main 跨平台优雅停机与 Windows dataDir ACL �
 
   it('真实 Daemon 非宿主子进程：收到 stdin shutdown\\n 优雅退出（exitCode=0）', { timeout: 30_000 }, async () => {
     const root = makeTmp('xkeel-main-shutdown-');
+    const winSysEnv: Record<string, string> = {};
+    for (const k of ['SystemRoot', 'ComSpec', 'USERPROFILE', 'TEMP', 'TMP', 'APPDATA', 'LOCALAPPDATA']) {
+      if (process.env[k]) winSysEnv[k] = process.env[k] as string;
+    }
     const child = spawn(process.execPath, [MAIN_ENTRY], {
       env: {
+        ...winSysEnv,
         PATH: process.env.PATH ?? '',
         HOME: process.env.HOME ?? root,
         XKEEL_DATA_DIR: path.join(root, 'data'),

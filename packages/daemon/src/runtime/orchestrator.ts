@@ -22,6 +22,7 @@ import {
   runVerifyCmd,
   runWorktreeSetup,
   splitGitLines,
+  stripWindowsVerbatimPrefix,
   TASK_TERMINAL_STATES,
   type AdapterModelOption,
   type AgentEvent,
@@ -669,7 +670,7 @@ export function extractVerifyOk(verify: unknown): boolean | null {
 function sameRealPath(a: string, b: string): boolean {
   const real = (p: string): string => {
     try {
-      return realpathSync(p);
+      return stripWindowsVerbatimPrefix(realpathSync.native(p));
     } catch {
       return path.resolve(p);
     }

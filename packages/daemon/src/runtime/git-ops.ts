@@ -9,7 +9,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { GitError, disablePushForWorktree, normalizePathForComparison, runGit, splitGitLines, type GitResult, type RunGitOptions } from '@xkeel/core';
+import { GitError, disablePushForWorktree, normalizePathForComparison, runGit, splitGitLines, stripWindowsVerbatimPrefix, type GitResult, type RunGitOptions } from '@xkeel/core';
 
 export const planBranch = (planId: string): string => `xkeel/plan-${planId}`;
 export const taskBranch = (taskId: string): string => `xkeel/task-${taskId}`;
@@ -122,7 +122,9 @@ export async function withTempVerifyWorktree<T>(
   fn: (worktreePath: string) => Promise<T>,
   opts?: { readonly tempRoot?: string; readonly copyFiles?: readonly string[] },
 ): Promise<T> {
-  const baseTmp = opts?.tempRoot ? (mkdirSync(opts.tempRoot, { recursive: true }), realpathSync(opts.tempRoot)) : realpathSync(tmpdir());
+  const baseTmp = opts?.tempRoot
+    ? (mkdirSync(opts.tempRoot, { recursive: true }), stripWindowsVerbatimPrefix(realpathSync.native(opts.tempRoot)))
+    : stripWindowsVerbatimPrefix(realpathSync.native(tmpdir()));
   const probeRoot = mkdtempSync(path.join(baseTmp, 'xkeel-verify-probe-'));
   const wtPath = path.join(probeRoot, 'wt');
   let added = false;
@@ -145,7 +147,7 @@ export async function withTempVerifyWorktree<T>(
     if (added) {
       await runSafeGit(['worktree', 'remove', '--force', wtPath], { cwd: repo }).catch(() => undefined);
     }
-    rmSync(probeRoot, { recursive: true, force: true });
+    rmSync(probeRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     await runSafeGit(['worktree', 'prune'], { cwd: repo }).catch(() => undefined);
   }
 }
@@ -281,7 +283,7 @@ export async function integrationContainsTask(integrationPath: string, taskId: s
 function samePath(a: string, b: string): boolean {
   const real = (p: string): string => {
     try {
-      return realpathSync(p);
+      return stripWindowsVerbatimPrefix(realpathSync.native(p));
     } catch {
       return path.resolve(p);
     }

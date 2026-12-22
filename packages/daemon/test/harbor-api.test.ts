@@ -589,7 +589,7 @@ describe('AC-1：Harbor 只读观测、时间线回放、合并预览、知识�
   });
 
   it('POST /api/projects/:id/readiness 不建计划执行预检（含可选沙箱 verify_cmd 与租期检测）', async () => {
-    const h = await bootHarness({ verifyCmd: 'true' });
+    const h = await bootHarness({ verifyCmd: process.platform === 'win32' ? 'echo ok' : 'true' });
 
     // 未鉴权 401，只读 token 403
     assert.equal((await h.req('POST', '/api/projects/demo/readiness', { as: 'none', body: {} })).status, 401);
@@ -858,7 +858,7 @@ describe('AC-2：配置写入 API（PATCH /api/company、PATCH /api/projects/:id
         name: '海港托管项目',
         kind: 'managed',
         executionMode: 'auto_in_sandbox',
-        verifyCmd: 'true',
+        verifyCmd: process.platform === 'win32' ? 'echo ok' : 'true',
       },
     });
     assert.equal(managedRes.status, 201, managedRes.text);
