@@ -15,6 +15,29 @@ import { MIGRATIONS, migrate } from '../src/db/migrations.ts';
 import { chiefEligible } from '../src/http/setup-app.ts';
 import { DEFAULT_WEB_DIR, startDaemon, webDirFromEnv } from '../src/index.ts';
 import { XKEEL_VERSION } from '../src/version.ts';
+import {
+  buildConsoleEnv,
+  expectedTopLevelEntries,
+  findDisallowedBundleEntries,
+  normalizeRelPath,
+} from '../../desktop/scripts/bundle-check.ts';
+import {
+  findCargo,
+  parseCliArgs,
+  resolvePlatformBuildSpec,
+  targetReleaseDir,
+} from '../../desktop/scripts/cargo.ts';
+import {
+  detectHostTarget,
+  extractNodeModulePkgDir,
+  NODE_DIST,
+  NODE_DIST_BY_TARGET,
+  NODE_VERSION,
+  parseTargetArg,
+  resolveNodeDist,
+  resolveTarget,
+  resolveWinSandboxBin,
+} from '../../desktop/scripts/prepare-bundle.ts';
 
 const roots: string[] = [];
 after(() => {
@@ -153,5 +176,255 @@ describe('版本号单一来源（Phase 3c E8）', () => {
     found['tauri.conf.json'] = (JSON.parse(await read('packages/desktop/src-tauri/tauri.conf.json')) as { version: string }).version;
     found['Cargo.toml'] = /^\[package\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(await read('packages/desktop/src-tauri/Cargo.toml'))?.[1];
     for (const [where, v] of Object.entries(found)) assert.equal(v, want, `${where} 的版本号与根 package.json 不一致`);
+  });
+});
+
+describe('跨平台打包脚手架与官方 Node v26.13.0 哈希表（AC-7）', () => {
+  it('NODE_DIST_BY_TARGET 覆盖全部 5 目标且 SHA256 与官方表完全一致', () => {
+    const expected: Record<string, { sha256: string; archiveExt: string; nodeBin: string }> = {
+      'darwin-arm64': {
+        sha256: '6f5b3187d9df9fc007e881167905bc7d69ad26450ddc377c83d63256a2495b6e',
+        archiveExt: 'tar.xz',
+        nodeBin: 'node',
+      },
+      'darwin-x64': {
+        sha256: '8bd636bc981a92e1ab930c02340eece2076eb1aaf94d14e421cdeeddc1292298',
+        archiveExt: 'tar.xz',
+        nodeBin: 'node',
+      },
+      'linux-x64': {
+        sha256: 'd28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997',
+        archiveExt: 'tar.xz',
+        nodeBin: 'node',
+      },
+      'linux-arm64': {
+        sha256: '406fe3fbde1c054adff8b297c16fdb5af6659db327c1ac8acd46b56ef1af9a92',
+        archiveExt: 'tar.xz',
+        nodeBin: 'node',
+      },
+      'win-x64': {
+        sha256: 'dcc60d59a0746999f99064a01c020445d54d84228c691cdbf25b49ac3b59150a',
+        archiveExt: 'zip',
+        nodeBin: 'node.exe',
+      },
+    };
+    assert.deepEqual(Object.keys(NODE_DIST_BY_TARGET).sort(), Object.keys(expected).sort());
+    assert.equal(NODE_VERSION, '26.13.0');
+    assert.equal(NODE_DIST.target, 'darwin-arm64');
+    assert.equal(NODE_DIST.sha256, expected['darwin-arm64']?.sha256);
+
+    for (const [target, want] of Object.entries(expected)) {
+      const dist = resolveNodeDist(target);
+      assert.equal(dist.version, '26.13.0');
+      assert.equal(dist.target, target);
+      assert.equal(dist.sha256, want.sha256);
+      assert.equal(dist.archiveExt, want.archiveExt);
+      assert.equal(dist.nodeBin, want.nodeBin);
+      assert.match(dist.sha256, /^[0-9a-f]{64}$/);
+    }
+  });
+
+  it('目标推导与参数解析支持 5 平台、Rust triple 及异常拦截', () => {
+    assert.equal(detectHostTarget('darwin', 'arm64'), 'darwin-arm64');
+    assert.equal(detectHostTarget('darwin', 'x64'), 'darwin-x64');
+    assert.equal(detectHostTarget('linux', 'x64'), 'linux-x64');
+    assert.equal(detectHostTarget('linux', 'arm64'), 'linux-arm64');
+    assert.equal(detectHostTarget('win32', 'x64'), 'win-x64');
+    assert.throws(() => detectHostTarget('win32', 'arm64'), /不支持的宿主机平台与架构/);
+    assert.throws(() => detectHostTarget('freebsd', 'x64'), /不支持的宿主机平台与架构/);
+
+    assert.equal(resolveTarget('x86_64-apple-darwin'), 'darwin-x64');
+    assert.equal(resolveTarget('aarch64-apple-darwin'), 'darwin-arm64');
+    assert.equal(resolveTarget('x86_64-unknown-linux-gnu'), 'linux-x64');
+    assert.equal(resolveTarget('aarch64-unknown-linux-gnu'), 'linux-arm64');
+    assert.equal(resolveTarget('x86_64-pc-windows-msvc'), 'win-x64');
+    assert.equal(resolveTarget(undefined, 'linux', 'x64'), 'linux-x64');
+    assert.throws(() => resolveTarget('solaris-sparc'), /不支持的打包目标/);
+
+    assert.equal(parseTargetArg([]), undefined);
+    assert.equal(parseTargetArg(['--target', 'darwin-x64']), 'darwin-x64');
+    assert.equal(parseTargetArg(['--target=win-x64']), 'win-x64');
+    assert.throws(() => parseTargetArg(['--target']), /缺少目标值/);
+    assert.throws(() => parseTargetArg(['--unknown']), /不支持的参数/);
+  });
+
+  it('跨平台许可证扫描正则兼容 POSIX 与 Windows 反斜杠及 scoped 包', () => {
+    assert.equal(extractNodeModulePkgDir('/repo/node_modules/hono/dist/index.js'), '/repo/node_modules/hono');
+    assert.equal(
+      extractNodeModulePkgDir('/repo/node_modules/@hono/node-server/dist/index.mjs'),
+      '/repo/node_modules/@hono/node-server',
+    );
+    assert.equal(
+      extractNodeModulePkgDir('C:\\work\\XKeel\\node_modules\\zod\\lib\\index.js'),
+      'C:\\work\\XKeel\\node_modules\\zod',
+    );
+    assert.equal(
+      extractNodeModulePkgDir('C:\\work\\XKeel\\node_modules\\@scope\\pkg\\dist\\index.mjs'),
+      'C:\\work\\XKeel\\node_modules\\@scope\\pkg',
+    );
+    assert.equal(
+      extractNodeModulePkgDir('C:\\repo\\node_modules\\a\\node_modules\\@s\\b\\index.js'),
+      'C:\\repo\\node_modules\\a\\node_modules\\@s\\b',
+    );
+    assert.equal(extractNodeModulePkgDir('/repo/packages/daemon/src/main.ts'), null);
+    assert.equal(extractNodeModulePkgDir('C:\\repo\\packages\\daemon\\src\\main.ts'), null);
+  });
+
+  it('resolveWinSandboxBin 按环境变量优先、自动探测 release 目录并对缺失显式路径报错', () => {
+    const fakeDesktop = tmp();
+    assert.equal(resolveWinSandboxBin({}, fakeDesktop), null);
+    assert.throws(
+      () => resolveWinSandboxBin({ XKEEL_WIN_SANDBOX_BIN: path.join(fakeDesktop, 'missing.exe') }, fakeDesktop),
+      /XKEEL_WIN_SANDBOX_BIN 指向的文件不存在/,
+    );
+
+    const releaseDir = path.join(fakeDesktop, 'win-sandbox', 'target', 'release');
+    mkdirSync(releaseDir, { recursive: true });
+    const helperBin = path.join(releaseDir, 'xkeel-win-sandbox.exe');
+    writeFileSync(helperBin, 'stub');
+    assert.equal(resolveWinSandboxBin({}, fakeDesktop), helperBin);
+
+    const explicitBin = path.join(fakeDesktop, 'custom-helper.exe');
+    writeFileSync(explicitBin, 'custom');
+    assert.equal(resolveWinSandboxBin({ XKEEL_WIN_SANDBOX_BIN: explicitBin }, fakeDesktop), explicitBin);
+  });
+
+  it('bundle-check 跨平台路径归一化、白名单与控制台环境不硬编码 /usr/bin:/bin', () => {
+    assert.equal(normalizeRelPath('web\\assets\\app.js.map'), 'web/assets/app.js.map');
+    const bad = findDisallowedBundleEntries([
+      'node.exe',
+      'xkeel-win-sandbox.exe',
+      'daemon\\main.mjs',
+      'web\\assets\\index.js.map',
+      'daemon\\.env',
+      'data\\secret.token',
+      'daemon\\node_modules\\pkg\\index.js',
+      'data\\xkeel.db',
+      'certs\\dev.pem',
+      'certs\\dev.key',
+    ]);
+    assert.deepEqual(bad, [
+      'web/assets/index.js.map',
+      'daemon/.env',
+      'data/secret.token',
+      'daemon/node_modules/pkg/index.js',
+      'data/xkeel.db',
+      'certs/dev.pem',
+      'certs/dev.key',
+    ]);
+
+    assert.deepEqual(expectedTopLevelEntries(false, false), ['THIRD_PARTY_LICENSES.txt', 'daemon', 'node', 'web']);
+    assert.deepEqual(expectedTopLevelEntries(true, false), ['THIRD_PARTY_LICENSES.txt', 'daemon', 'node.exe', 'web']);
+    assert.deepEqual(expectedTopLevelEntries(true, true), [
+      'THIRD_PARTY_LICENSES.txt',
+      'daemon',
+      'node.exe',
+      'web',
+      'xkeel-win-sandbox.exe',
+    ]);
+
+    const winEnv = buildConsoleEnv('C:\\tmp\\run', 'C:\\app\\web', 'win32', {
+      SystemRoot: 'C:\\Windows',
+      ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+      PATHEXT: '.COM;.EXE;.BAT;.CMD',
+    });
+    assert.equal(winEnv.SystemRoot, 'C:\\Windows');
+    assert.equal(winEnv.ComSpec, 'C:\\Windows\\System32\\cmd.exe');
+    assert.equal(winEnv.PATHEXT, '.COM;.EXE;.BAT;.CMD');
+    assert.ok(!String(winEnv.PATH).includes('/usr/bin:/bin'));
+
+    const linuxEnv = buildConsoleEnv('/tmp/run', '/app/web', 'linux', { PATH: '/custom/bin:/usr/bin' });
+    assert.equal(linuxEnv.PATH, '/custom/bin:/usr/bin');
+    assert.equal(linuxEnv.HOME, '/tmp/run');
+  });
+
+  it('cargo.ts 支持全参数 --target、跨平台 cargo 查找与三端打包配置映射', async () => {
+    assert.deepEqual(parseCliArgs(['check']), { cmd: 'check', extraArgs: [] });
+    assert.deepEqual(parseCliArgs(['build', '--target', 'x86_64-apple-darwin']), {
+      cmd: 'build',
+      target: 'x86_64-apple-darwin',
+      extraArgs: [],
+    });
+    assert.deepEqual(parseCliArgs(['dev', '--target=x86_64-pc-windows-msvc', '--', '--verbose']), {
+      cmd: 'dev',
+      target: 'x86_64-pc-windows-msvc',
+      extraArgs: ['--verbose'],
+    });
+    assert.throws(() => parseCliArgs(['unknown']), /用法/);
+    assert.throws(() => parseCliArgs(['build', '--target']), /缺少 Rust 目标三元组/);
+
+    assert.deepEqual(resolvePlatformBuildSpec('x86_64-apple-darwin', 'darwin', 'arm64'), {
+      os: 'macos',
+      bundleTarget: 'darwin-x64',
+      rustTarget: 'x86_64-apple-darwin',
+      tauriConfig: 'tauri.bundle.macos.conf.json',
+      bundles: 'app,dmg',
+    });
+    assert.deepEqual(resolvePlatformBuildSpec(undefined, 'linux', 'x64'), {
+      os: 'linux',
+      bundleTarget: 'linux-x64',
+      tauriConfig: 'tauri.bundle.linux.conf.json',
+      bundles: 'appimage,deb',
+    });
+    assert.deepEqual(resolvePlatformBuildSpec('x86_64-pc-windows-msvc', 'win32', 'x64'), {
+      os: 'windows',
+      bundleTarget: 'win-x64',
+      rustTarget: 'x86_64-pc-windows-msvc',
+      tauriConfig: 'tauri.bundle.windows.conf.json',
+      bundles: 'nsis',
+    });
+    assert.equal(targetReleaseDir('/app/src-tauri'), path.join('/app/src-tauri', 'target', 'release'));
+    assert.equal(
+      targetReleaseDir('/app/src-tauri', 'x86_64-apple-darwin'),
+      path.join('/app/src-tauri', 'target', 'x86_64-apple-darwin', 'release'),
+    );
+
+    assert.equal(
+      findCargo(
+        'win32',
+        { Path: 'C:\\Tools;C:\\Rust\\bin', USERPROFILE: 'C:\\Users\\dev' },
+        (p) => p === 'C:\\Rust\\bin\\cargo.exe',
+      ),
+      'C:\\Rust\\bin\\cargo.exe',
+    );
+    assert.equal(
+      findCargo(
+        'win32',
+        { Path: 'C:\\Tools', USERPROFILE: 'C:\\Users\\dev' },
+        (p) => p === 'C:\\Users\\dev\\.cargo\\bin\\cargo.exe',
+      ),
+      'C:\\Users\\dev\\.cargo\\bin\\cargo.exe',
+    );
+    assert.equal(
+      findCargo(
+        'linux',
+        { PATH: '/usr/bin', HOME: '/home/dev' },
+        (p) => p === '/home/dev/.cargo/bin/cargo',
+      ),
+      '/home/dev/.cargo/bin/cargo',
+    );
+    assert.throws(
+      () => findCargo('darwin', { PATH: '/usr/bin', HOME: '/Users/dev' }, () => false),
+      /没有找到 cargo/,
+    );
+
+    // 校验三端 Tauri 打包增量配置与兼容别名均合法且包含预期字段
+    const root = fileURLToPath(new URL('../../../', import.meta.url));
+    const readJson = async (rel: string) =>
+      JSON.parse(await (await import('node:fs/promises')).readFile(path.join(root, rel), 'utf8')) as {
+        bundle: { targets: string[]; resources: Record<string, string>; macOS?: { signingIdentity?: string } };
+      };
+    const mac = await readJson('packages/desktop/src-tauri/tauri.bundle.macos.conf.json');
+    const alias = await readJson('packages/desktop/src-tauri/tauri.bundle.conf.json');
+    const linux = await readJson('packages/desktop/src-tauri/tauri.bundle.linux.conf.json');
+    const win = await readJson('packages/desktop/src-tauri/tauri.bundle.windows.conf.json');
+    assert.deepEqual(mac.bundle.targets, ['app', 'dmg']);
+    assert.equal(mac.bundle.macOS?.signingIdentity, '-');
+    assert.deepEqual(mac.bundle.resources, { 'bundle-resources/': 'runtime/' });
+    assert.deepEqual(alias, mac);
+    assert.deepEqual(linux.bundle.targets, ['appimage', 'deb']);
+    assert.deepEqual(linux.bundle.resources, { 'bundle-resources/': 'runtime/' });
+    assert.deepEqual(win.bundle.targets, ['nsis']);
+    assert.deepEqual(win.bundle.resources, { 'bundle-resources/': 'runtime/' });
   });
 });

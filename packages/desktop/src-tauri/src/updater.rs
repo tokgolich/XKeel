@@ -1,12 +1,14 @@
 //! 桌面端轻量更新检查器（方案 A，零新增依赖）：
 //!
-//! - 仅以参数数组调用系统 `/usr/bin/curl` 向 GitHub Releases API 发起只读 HTTPS GET；
+//! - 仅以参数数组调用系统 `curl`（macOS `/usr/bin/curl`、Linux `/usr/bin/curl` 回退 `curl`、
+//!   Windows `%SystemRoot%\System32\curl.exe` 并附 `CREATE_NO_WINDOW`）向 GitHub Releases API 发起只读 HTTPS GET；
 //! - 支持 `ETag` / `If-None-Match` 条件请求与 304 缓存复用、多段 HTTP 响应头解析（3xx/代理）与 256KB 上限防护；
-//! - 严格 SemVer 数值三元组比较，忽略 draft / prerelease / 非法 tag / 不含 `.dmg` 资产的 Release；
+//! - 严格 SemVer 数值三元组比较，忽略 draft / prerelease / 非法 tag / 不含匹配本机 `(os, arch)` 安装包资产的 Release；
 //! - `html_url` 严格匹配固定仓库前缀 `https://github.com/tokgolich/XKeel/releases/tag/v{maj}.{min}.{pat}`，
 //!   绝不向托盘、通知或前端透传远端自由文本。
 
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -16,6 +18,10 @@ use serde::{Deserialize, Serialize};
 pub const GITHUB_REPO: &str = "tokgolich/XKeel";
 pub const LATEST_RELEASE_API: &str = "https://api.github.com/repos/tokgolich/XKeel/releases/latest";
 pub const RELEASE_TAG_PREFIX: &str = "https://github.com/tokgolich/XKeel/releases/tag/";
+
+/// 编译期目标操作系统（`macos` / `linux` / `windows`）与 CPU 架构（`aarch64` / `x86_64`）
+pub const CURRENT_OS: &str = std::env::consts::OS;
+pub const CURRENT_ARCH: &str = std::env::consts::ARCH;
 
 pub const INITIAL_DELAY: Duration = Duration::from_secs(15);
 pub const POLL_INTERVAL: Duration = Duration::from_secs(6 * 3600);
@@ -244,18 +250,32 @@ pub fn parse_published_date(raw: Option<&str>) -> Option<String> {
     Some(prefix.to_owned())
 }
 
-fn is_dmg_asset_name(name: &str) -> bool {
-    name.len() > 4
-        && name.ends_with(".dmg")
-        && !name.contains(['/', '\\', '\0'])
-        && !name.chars().any(char::is_control)
+/// 校验 Release 资产文件名是否严格匹配指定 `(os, arch)` 目标，拒绝路径分隔符、控制字符与空前缀。
+pub fn is_asset_for_target(name: &str, os: &str, arch: &str) -> bool {
+    if name.contains(['/', '\\', '\0']) || name.chars().any(char::is_control) {
+        return false;
+    }
+    let allowed_suffixes: &[&str] = match (os, arch) {
+        ("macos", "aarch64") => &["_aarch64.dmg"],
+        ("macos", "x86_64") => &["_x64.dmg"],
+        ("linux", "x86_64") => &["_amd64.AppImage", "_amd64.deb"],
+        ("linux", "aarch64") => &["_aarch64.AppImage", "_arm64.deb"],
+        ("windows", "x86_64") => &["_x64-setup.exe", "_x64_en-US.msi", "_x64.msi"],
+        _ => return false,
+    };
+    allowed_suffixes.iter().any(|suffix| {
+        name.strip_suffix(suffix)
+            .is_some_and(|prefix| !prefix.trim().is_empty())
+    })
 }
 
-/// 解析 GitHub `/releases/latest` JSON：过滤 draft / prerelease / 非法 tag / 无 `.dmg` 资产，
-/// 按数值三元组比较，并严格校验 `html_url` 白名单。
-pub fn parse_latest_release(
+/// 解析 GitHub `/releases/latest` JSON（可注入 `(os, arch)` 目标）：
+/// 过滤 draft / prerelease / 非法 tag / 无匹配目标平台资产，按数值三元组比较，并严格校验 `html_url` 白名单。
+pub fn parse_latest_release_for_target(
     current: SemVer,
     json_body: &str,
+    os: &str,
+    arch: &str,
 ) -> Result<ReleaseCheckOutcome, &'static str> {
     let release: GithubRelease = serde_json::from_str(json_body).map_err(|_| ERR_BAD_RESPONSE)?;
     if release.draft || release.prerelease {
@@ -267,7 +287,11 @@ pub fn parse_latest_release(
     if remote_ver <= current {
         return Ok(ReleaseCheckOutcome::UpToDate);
     }
-    if !release.assets.iter().any(|a| is_dmg_asset_name(&a.name)) {
+    if !release
+        .assets
+        .iter()
+        .any(|a| is_asset_for_target(&a.name, os, arch))
+    {
         return Ok(ReleaseCheckOutcome::UpToDate);
     }
     let Some(url) = validate_release_url(&release.html_url, remote_ver) else {
@@ -278,6 +302,14 @@ pub fn parse_latest_release(
         release_url: url,
         published_date: parse_published_date(release.published_at.as_deref()),
     }))
+}
+
+/// 解析 GitHub `/releases/latest` JSON（按编译期当前 `(CURRENT_OS, CURRENT_ARCH)` 精确匹配资产）。
+pub fn parse_latest_release(
+    current: SemVer,
+    json_body: &str,
+) -> Result<ReleaseCheckOutcome, &'static str> {
+    parse_latest_release_for_target(current, json_body, CURRENT_OS, CURRENT_ARCH)
 }
 
 fn sanitize_header_value(raw: &str, max_len: usize) -> Option<String> {
@@ -294,7 +326,7 @@ fn sanitize_header_value(raw: &str, max_len: usize) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-/// 构造 `/usr/bin/curl` 参数数组（绝不经 Shell，强制仅 HTTPS、重定向仅 HTTPS、超时与体积上限）
+/// 构造跨平台系统 `curl` 参数数组（绝不经 Shell，强制仅 HTTPS、重定向仅 HTTPS、超时与体积上限）
 pub fn build_curl_args(current_version: &str, etag: Option<&str>) -> Vec<String> {
     let safe_ver = sanitize_header_value(current_version, 64).unwrap_or_else(|| "0.0.0".into());
     let mut args = vec![
@@ -431,16 +463,58 @@ pub fn parse_curl_dump(raw: &[u8]) -> Result<HttpResponse, &'static str> {
     })
 }
 
-/// 通过 `/usr/bin/curl` 请求最新 GitHub Release；在 Rust 侧额外强制读取字节上限防止分块超长响应
+/// 按平台解析系统 `curl` 可执行路径（纯函数便于单元测试）：
+/// - macOS：固定 `/usr/bin/curl`
+/// - Linux：优先 `/usr/bin/curl`，缺失时回退 `curl`
+/// - Windows：`%SystemRoot%\System32\curl.exe`（默认 `C:\Windows\System32\curl.exe`）
+pub fn resolve_curl_path_for(
+    os: &str,
+    system_root: Option<&str>,
+    usr_bin_curl_exists: bool,
+) -> PathBuf {
+    match os {
+        "macos" => PathBuf::from("/usr/bin/curl"),
+        "linux" => {
+            if usr_bin_curl_exists {
+                PathBuf::from("/usr/bin/curl")
+            } else {
+                PathBuf::from("curl")
+            }
+        }
+        "windows" => {
+            let root = system_root
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("C:\\Windows")
+                .trim_end_matches(['\\', '/']);
+            PathBuf::from(format!("{root}\\System32\\curl.exe"))
+        }
+        _ => PathBuf::from("curl"),
+    }
+}
+
+pub fn resolve_curl_path() -> PathBuf {
+    let sys_root = std::env::var("SystemRoot").ok();
+    let usr_bin_exists = Path::new("/usr/bin/curl").is_file();
+    resolve_curl_path_for(CURRENT_OS, sys_root.as_deref(), usr_bin_exists)
+}
+
+/// 通过系统 `curl` 请求最新 GitHub Release；在 Rust 侧额外强制读取字节上限防止分块超长响应
 pub fn fetch_latest_via_curl(current_version: &str, etag: Option<&str>) -> FetchResult {
     let args = build_curl_args(current_version, etag);
-    let mut child = match Command::new("/usr/bin/curl")
-        .args(&args)
+    let curl_bin = resolve_curl_path();
+    let mut cmd = Command::new(&curl_bin);
+    cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return FetchResult::NetworkError(format!("无法启动 curl：{e}")),
     };
@@ -652,7 +726,7 @@ impl UpdateManager {
         true
     }
 
-    /// 生产入口：使用真实 `/usr/bin/curl` 执行更新检查
+    /// 生产入口：使用跨平台系统 `curl` 执行更新检查
     pub fn check_now<F>(&self, trigger: CheckTrigger, on_start: F) -> CheckReport
     where
         F: FnMut(),
@@ -959,9 +1033,24 @@ mod tests {
         }
     }
 
+    fn current_target_asset(version: &str) -> String {
+        match (CURRENT_OS, CURRENT_ARCH) {
+            ("macos", "aarch64") => format!("XKeel_{version}_aarch64.dmg"),
+            ("macos", "x86_64") => format!("XKeel_{version}_x64.dmg"),
+            ("linux", "x86_64") => format!("XKeel_{version}_amd64.AppImage"),
+            ("linux", "aarch64") => format!("XKeel_{version}_aarch64.AppImage"),
+            ("windows", "x86_64") => format!("XKeel_{version}_x64-setup.exe"),
+            _ => format!("XKeel_{version}_aarch64.dmg"),
+        }
+    }
+
     #[test]
-    fn ac2_filters_draft_prerelease_invalid_tag_missing_dmg_and_older() {
+    fn ac2_filters_draft_prerelease_invalid_tag_missing_asset_and_older() {
         let cur = (0, 2, 0);
+        let asset_0_10 = current_target_asset("0.10.0");
+        let asset_0_2 = current_target_asset("0.2.0");
+        let asset_0_3 = current_target_asset("0.3.0");
+
         // 合法新版本（0.10.0 > 0.2.0）
         let newer = release_json(
             "v0.10.0",
@@ -969,7 +1058,7 @@ mod tests {
             false,
             "https://github.com/tokgolich/XKeel/releases/tag/v0.10.0",
             "2026-12-21T14:00:00Z",
-            &["XKeel_0.10.0_aarch64.dmg", "SHA256SUMS"],
+            &[asset_0_10.as_str(), "SHA256SUMS"],
         );
         assert_eq!(
             parse_latest_release(cur, &newer),
@@ -988,7 +1077,7 @@ mod tests {
                 false,
                 &format!("https://github.com/tokgolich/XKeel/releases/tag/{ver}"),
                 "2026-12-21T00:00:00Z",
-                &["XKeel_0.2.0_aarch64.dmg"],
+                &[asset_0_2.as_str()],
             );
             assert_eq!(
                 parse_latest_release(cur, &body),
@@ -1003,7 +1092,7 @@ mod tests {
             false,
             "https://github.com/tokgolich/XKeel/releases/tag/v0.3.0",
             "2026-12-21T00:00:00Z",
-            &["XKeel_0.3.0_aarch64.dmg"],
+            &[asset_0_3.as_str()],
         );
         assert_eq!(
             parse_latest_release(cur, &draft),
@@ -1017,7 +1106,7 @@ mod tests {
             true,
             "https://github.com/tokgolich/XKeel/releases/tag/v0.3.0",
             "2026-12-21T00:00:00Z",
-            &["XKeel_0.3.0_aarch64.dmg"],
+            &[asset_0_3.as_str()],
         );
         assert_eq!(
             parse_latest_release(cur, &pre),
@@ -1031,15 +1120,15 @@ mod tests {
             false,
             "https://github.com/tokgolich/XKeel/releases/tag/v0.3.0-rc.1",
             "2026-12-21T00:00:00Z",
-            &["XKeel_0.3.0_aarch64.dmg"],
+            &[asset_0_3.as_str()],
         );
         assert_eq!(
             parse_latest_release(cur, &bad_tag),
             Ok(ReleaseCheckOutcome::UpToDate)
         );
 
-        // assets 不含 .dmg 忽略
-        let no_dmg = release_json(
+        // assets 不含匹配本机目标的安装包则忽略
+        let no_target_asset = release_json(
             "v0.3.0",
             false,
             false,
@@ -1048,14 +1137,185 @@ mod tests {
             &["SHA256SUMS", "source.tar.gz"],
         );
         assert_eq!(
-            parse_latest_release(cur, &no_dmg),
+            parse_latest_release(cur, &no_target_asset),
             Ok(ReleaseCheckOutcome::UpToDate)
+        );
+    }
+
+    #[test]
+    fn ac8_asset_matching_covers_all_five_targets_and_blocks_cross_platform_false_positives() {
+        let cases: &[(&str, &str, &[&str], &[&str])] = &[
+            (
+                "macos",
+                "aarch64",
+                &["XKeel_0.2.0_aarch64.dmg"],
+                &[
+                    "XKeel_0.2.0_x64.dmg",
+                    "XKeel_0.2.0_universal.dmg",
+                    "XKeel_0.2.0_amd64.AppImage",
+                    "XKeel_0.2.0_x64-setup.exe",
+                    "_aarch64.dmg",
+                    "   _aarch64.dmg",
+                    "../XKeel_0.2.0_aarch64.dmg",
+                    "dir\\XKeel_0.2.0_aarch64.dmg",
+                    "XKeel_0.2.0_aarch64.dmg\0",
+                    "XKeel\n_0.2.0_aarch64.dmg",
+                ],
+            ),
+            (
+                "macos",
+                "x86_64",
+                &["XKeel_0.2.0_x64.dmg"],
+                &[
+                    "XKeel_0.2.0_aarch64.dmg",
+                    "XKeel_0.2.0_x64-setup.exe",
+                    "_x64.dmg",
+                    "sub/XKeel_0.2.0_x64.dmg",
+                ],
+            ),
+            (
+                "linux",
+                "x86_64",
+                &["XKeel_0.2.0_amd64.AppImage", "XKeel_0.2.0_amd64.deb"],
+                &[
+                    "XKeel_0.2.0_aarch64.AppImage",
+                    "XKeel_0.2.0_arm64.deb",
+                    "XKeel_0.2.0_x64.dmg",
+                    "XKeel_0.2.0_x64-setup.exe",
+                    "_amd64.AppImage",
+                    "_amd64.deb",
+                    "a/b_amd64.deb",
+                ],
+            ),
+            (
+                "linux",
+                "aarch64",
+                &["XKeel_0.2.0_aarch64.AppImage", "XKeel_0.2.0_arm64.deb"],
+                &[
+                    "XKeel_0.2.0_amd64.AppImage",
+                    "XKeel_0.2.0_amd64.deb",
+                    "XKeel_0.2.0_aarch64.dmg",
+                    "_aarch64.AppImage",
+                    "_arm64.deb",
+                    "a\\b_arm64.deb",
+                ],
+            ),
+            (
+                "windows",
+                "x86_64",
+                &[
+                    "XKeel_0.2.0_x64-setup.exe",
+                    "XKeel_0.2.0_x64_en-US.msi",
+                    "XKeel_0.2.0_x64.msi",
+                ],
+                &[
+                    "XKeel_0.2.0_x64.dmg",
+                    "XKeel_0.2.0_amd64.deb",
+                    "XKeel_0.2.0_arm64-setup.exe",
+                    "_x64-setup.exe",
+                    "_x64_en-US.msi",
+                    "_x64.msi",
+                    "C:\\XKeel_0.2.0_x64-setup.exe",
+                    "XKeel\r_0.2.0_x64.msi",
+                ],
+            ),
+        ];
+
+        for &(os, arch, positives, negatives) in cases {
+            for &good in positives {
+                assert!(
+                    is_asset_for_target(good, os, arch),
+                    "({os}, {arch}) 应匹配合法资产：{good}"
+                );
+                let body = release_json(
+                    "v0.2.0",
+                    false,
+                    false,
+                    "https://github.com/tokgolich/XKeel/releases/tag/v0.2.0",
+                    "2026-12-22T00:00:00Z",
+                    &[good, "SHA256SUMS"],
+                );
+                assert_eq!(
+                    parse_latest_release_for_target((0, 1, 1), &body, os, arch),
+                    Ok(ReleaseCheckOutcome::Available(ReleaseInfo {
+                        version: "0.2.0".into(),
+                        release_url: "https://github.com/tokgolich/XKeel/releases/tag/v0.2.0"
+                            .into(),
+                        published_date: Some("2026-12-22".into()),
+                    })),
+                    "({os}, {arch}) 含资产 {good} 应返回 Available"
+                );
+            }
+            for &bad in negatives {
+                assert!(
+                    !is_asset_for_target(bad, os, arch),
+                    "({os}, {arch}) 应拒绝非目标或恶意资产：{bad:?}"
+                );
+            }
+            let only_negatives = release_json(
+                "v0.2.0",
+                false,
+                false,
+                "https://github.com/tokgolich/XKeel/releases/tag/v0.2.0",
+                "2026-12-22T00:00:00Z",
+                negatives,
+            );
+            assert_eq!(
+                parse_latest_release_for_target((0, 1, 1), &only_negatives, os, arch),
+                Ok(ReleaseCheckOutcome::UpToDate),
+                "({os}, {arch}) 仅含其他平台或非法资产时不得误报 Available"
+            );
+        }
+
+        // 未支持的平台/架构一律不匹配
+        assert!(!is_asset_for_target(
+            "XKeel_0.2.0_x64-setup.exe",
+            "windows",
+            "aarch64"
+        ));
+        assert!(!is_asset_for_target(
+            "XKeel_0.2.0_amd64.deb",
+            "freebsd",
+            "x86_64"
+        ));
+    }
+
+    #[test]
+    fn ac8_resolves_curl_path_per_platform() {
+        assert_eq!(
+            resolve_curl_path_for("macos", None, false),
+            PathBuf::from("/usr/bin/curl")
+        );
+        assert_eq!(
+            resolve_curl_path_for("linux", None, true),
+            PathBuf::from("/usr/bin/curl")
+        );
+        assert_eq!(
+            resolve_curl_path_for("linux", None, false),
+            PathBuf::from("curl")
+        );
+        assert_eq!(
+            resolve_curl_path_for("windows", Some("C:\\Windows"), false),
+            PathBuf::from("C:\\Windows\\System32\\curl.exe")
+        );
+        assert_eq!(
+            resolve_curl_path_for("windows", Some("D:\\WinSys\\"), false),
+            PathBuf::from("D:\\WinSys\\System32\\curl.exe")
+        );
+        assert_eq!(
+            resolve_curl_path_for("windows", None, false),
+            PathBuf::from("C:\\Windows\\System32\\curl.exe")
+        );
+        assert_eq!(
+            resolve_curl_path_for("windows", Some("   "), false),
+            PathBuf::from("C:\\Windows\\System32\\curl.exe")
         );
     }
 
     #[test]
     fn ac3_rejects_tampered_urls_and_isolates_remote_text() {
         let cur = (0, 1, 0);
+        let asset_0_2 = current_target_asset("0.2.0");
         for evil_url in [
             "https://evil.example/tokgolich/XKeel/releases/tag/v0.2.0",
             "https://github.com/evil/XKeel/releases/tag/v0.2.0",
@@ -1072,7 +1332,7 @@ mod tests {
                 false,
                 evil_url,
                 "2026-12-21T14:00:00Z",
-                &["XKeel_0.2.0_aarch64.dmg"],
+                &[asset_0_2.as_str()],
             );
             assert_eq!(
                 parse_latest_release(cur, &body),
@@ -1213,6 +1473,7 @@ mod tests {
 
         // 2. 200 发现新版本 v0.2.0，保存 ETag
         let t1 = t0 + Duration::from_secs(60);
+        let asset_0_2 = current_target_asset("0.2.0");
         let r200 = mgr.check_with_fetcher(
             CheckTrigger::Auto,
             t1,
@@ -1228,7 +1489,7 @@ mod tests {
                         false,
                         "https://github.com/tokgolich/XKeel/releases/tag/v0.2.0",
                         "2026-12-21T09:30:00Z",
-                        &["XKeel_0.2.0_aarch64.dmg"],
+                        &[asset_0_2.as_str()],
                     ),
                 })
             },

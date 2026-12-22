@@ -21,9 +21,9 @@
     "daemon": "node --disable-sigusr1 packages/daemon/src/main.ts",
     "build": "npm run build -w @xkeel/web",
     "e2e": "npm run e2e -w @xkeel/web",
-    "desktop:check": "sh packages/desktop/cargo.sh check",
-    "desktop:dev": "sh packages/desktop/cargo.sh dev",
-    "desktop:build": "sh packages/desktop/cargo.sh build",
+    "desktop:check": "node packages/desktop/scripts/cargo.ts check",
+    "desktop:dev": "node packages/desktop/scripts/cargo.ts dev",
+    "desktop:build": "node packages/desktop/scripts/cargo.ts build",
     "desktop:bundle-check": "node packages/desktop/scripts/bundle-check.ts"
   },
   "devDependencies": {
