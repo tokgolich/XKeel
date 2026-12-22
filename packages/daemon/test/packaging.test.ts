@@ -215,6 +215,24 @@ describe('版本号单一来源与 Windows 图标资产（Phase 3c E8 / T029）'
       const isPng = magic.equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
       const isBmpDib = buf.readUInt32LE(imageOffset) === 40;
       assert.ok(isPng || isBmpDib, `icon.ico 第 ${i} 帧既不是合法 PNG 也不是合法 BMP DIB`);
+      if (isBmpDib) {
+        const biWidth = buf.readInt32LE(imageOffset + 4);
+        const biHeight = buf.readInt32LE(imageOffset + 8);
+        const biPlanes = buf.readUInt16LE(imageOffset + 12);
+        const biBitCount = buf.readUInt16LE(imageOffset + 14);
+        const biCompression = buf.readUInt32LE(imageOffset + 16);
+        const biSizeImage = buf.readUInt32LE(imageOffset + 20);
+        const expectedBytesInRes = 40 + w * w * 4 + Math.ceil(w / 32) * 4 * w;
+        assert.equal(biWidth, w, `icon.ico ${w}x${w} BMP biWidth 异常`);
+        assert.equal(biHeight, w * 2, `icon.ico ${w}x${w} BMP biHeight 应为 2*H`);
+        assert.equal(biPlanes, 1, `icon.ico ${w}x${w} BMP biPlanes 应为 1`);
+        assert.equal(biBitCount, 32, `icon.ico ${w}x${w} BMP biBitCount 应为 32`);
+        assert.equal(biCompression, 0, `icon.ico ${w}x${w} BMP biCompression 应为 0 (BI_RGB)`);
+        assert.ok(biSizeImage === 0 || biSizeImage === expectedBytesInRes - 40, `icon.ico ${w}x${w} BMP biSizeImage 异常：${biSizeImage}`);
+        assert.equal(bytesInRes, expectedBytesInRes, `icon.ico ${w}x${w} BMP-DIB 字节长度必须严格等于 Windows ICO 规范值`);
+      } else {
+        assert.equal(w, 256, `仅 256x256 帧预期为 PNG 载荷，实际：${w}x${w}`);
+      }
       dims.push(w);
     }
     for (const requiredDim of [16, 32, 48, 64, 128, 256]) {
@@ -517,7 +535,7 @@ describe('跨平台打包脚手架与官方 Node v26.13.0 哈希表（AC-7）', 
           resources: Record<string, string>;
           macOS?: { signingIdentity?: string };
           linux?: { deb?: { recommends?: string[] } };
-          windows?: { nsis?: { installMode?: string; installerIcon?: string } };
+          windows?: { nsis?: { installMode?: string; installerIcon?: string; uninstallerIcon?: string } };
         };
       };
     const mac = await readJson('packages/desktop/src-tauri/tauri.bundle.macos.conf.json');
@@ -535,5 +553,6 @@ describe('跨平台打包脚手架与官方 Node v26.13.0 哈希表（AC-7）', 
     assert.deepEqual(win.bundle.resources, { 'bundle-resources/': 'runtime/' });
     assert.equal(win.bundle.windows?.nsis?.installMode, 'currentUser');
     assert.equal(win.bundle.windows?.nsis?.installerIcon, 'icons/icon.ico');
+    assert.equal(win.bundle.windows?.nsis?.uninstallerIcon, 'icons/icon.ico');
   });
 });

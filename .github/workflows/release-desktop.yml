@@ -231,8 +231,8 @@ jobs:
             exit 1
           fi
           WIN_SANDBOX_BIN="$(node --input-type=module -e "import path from 'node:path'; process.stdout.write(path.resolve('packages/desktop/win-sandbox/target/release/xkeel-win-sandbox.exe'));")"
-          echo "XKEEL_WIN_SANDBOX_BIN=${WIN_SANDBOX_BIN}" >> "${GITHUB_ENV}"
-          echo "已导出 XKEEL_WIN_SANDBOX_BIN=${WIN_SANDBOX_BIN}"
+          printf 'XKEEL_WIN_SANDBOX_BIN=%s\n' "${WIN_SANDBOX_BIN}" >> "${GITHUB_ENV}"
+          printf '已导出 XKEEL_WIN_SANDBOX_BIN=%s\n' "${WIN_SANDBOX_BIN}"
           "./${REL_BIN}" --version
           "./${REL_BIN}" --power-status
 
@@ -427,7 +427,14 @@ jobs:
               echo "::error::${CHECKSUM_FILE} 校验行格式异常"
               exit 1
             fi
-            sha256sum -c --strict "${CHECKSUM_FILE}"
+            IFS= read -r CHECKSUM_LINE < "${CHECKSUM_FILE}"
+            PARSED_HASH="${CHECKSUM_LINE%%  *}"
+            PARSED_FILE="${CHECKSUM_LINE#*  }"
+            if [[ "${PARSED_HASH}" != "${HASH}" || "${PARSED_FILE}" != "${EXPECTED_ASSET}" ]]; then
+              echo "::error::${CHECKSUM_FILE} 回读校验字段异常：${CHECKSUM_LINE}"
+              exit 1
+            fi
+            printf '%s *%s\n' "${PARSED_HASH}" "${PARSED_FILE}" | sha256sum -c --strict -
           )
 
       - name: Upload release artifacts

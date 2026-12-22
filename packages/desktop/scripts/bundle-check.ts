@@ -266,8 +266,11 @@ async function checkConsole(nodeBin: string, mainScript: string, webDir: string,
     child.stdin.end('shutdown\n');
     assert.equal(await exited, 0, '收到 shutdown 应优雅退出');
   } finally {
-    if (child.exitCode === null) child.kill(process.platform === 'win32' ? undefined : 'SIGKILL');
-    rmSync(root, { recursive: true, force: true });
+    if (child.exitCode === null) {
+      child.kill(process.platform === 'win32' ? undefined : 'SIGKILL');
+      await Promise.race([exited, new Promise<void>((r) => setTimeout(r, 3_000))]);
+    }
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
