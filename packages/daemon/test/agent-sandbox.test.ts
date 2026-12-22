@@ -953,7 +953,18 @@ describe('跨平台 SandboxProvider 接入、fail-closed、三端敏感目录与
     const linuxHome = '/home/alice';
     const linuxDataDir = '/home/alice/.xkeel';
     const linuxWt = '/home/alice/.xkeel/worktrees/plan-1/task-1';
-    const linuxExisting = new Set(['/usr/bin/bwrap', linuxHome, linuxDataDir, linuxWt, '/home/alice/.ssh']);
+    const linuxTurnCfgDir = '/tmp/xkeel-claude-test';
+    const expectedTurnCfgDir =
+      process.platform === 'darwin' ? path.posix.join(realpathSync.native('/tmp'), 'xkeel-claude-test') : linuxTurnCfgDir;
+    const linuxExisting = new Set([
+      '/usr/bin/bwrap',
+      linuxHome,
+      linuxDataDir,
+      linuxWt,
+      '/home/alice/.ssh',
+      linuxTurnCfgDir,
+      expectedTurnCfgDir,
+    ]);
     const rawLinuxBwrap = createBubblewrapProvider({
       platform: 'linux',
       bwrapBin: '/usr/bin/bwrap',
@@ -969,31 +980,81 @@ describe('跨平台 SandboxProvider 接入、fail-closed、三端敏感目录与
             wrapCommand: (b, a, policy) => rawLinuxBwrap.wrapCommand(b, a, policy, { runTmpDir: '/tmp/xkeel-mock-bwrap-tmp' }),
           }
         : rawLinuxBwrap;
-    const linuxWrapped = wrapInSandbox('/usr/local/bin/claude', ['--print'], {
-      tool: 'claude',
-      cwd: linuxWt,
-      readOnly: false,
-      protectDirs: [linuxDataDir],
-      homeDir: linuxHome,
-      platform: 'linux',
-      provider: linuxBwrap,
-    });
-    try {
-      assert.equal(linuxWrapped.bin, '/usr/bin/bwrap');
-      assert.ok(linuxWrapped.args.includes('--die-with-parent'));
-      assert.ok(linuxWrapped.args.includes('--unshare-pid'));
-      assert.ok(linuxWrapped.args.includes('--bind'));
-      assert.ok(linuxWrapped.args.includes('--tmpfs'));
-      assert.ok(linuxWrapped.profile.startsWith('/usr/bin/bwrap '));
-      if (process.platform !== 'win32') {
-        assert.equal(existsSync(linuxWrapped.tmpDir), true);
+    for (const readOnly of [false, true]) {
+      const linuxWrapped = wrapInSandbox('/usr/local/bin/claude', ['--print'], {
+        tool: 'claude',
+        cwd: linuxWt,
+        readOnly,
+        protectDirs: [linuxDataDir],
+        homeDir: linuxHome,
+        turnConfigDirs: [linuxTurnCfgDir],
+        platform: 'linux',
+        provider: linuxBwrap,
+      });
+      try {
+        assert.equal(linuxWrapped.bin, '/usr/bin/bwrap');
+        assert.ok(linuxWrapped.args.includes('--die-with-parent'));
+        assert.ok(linuxWrapped.args.includes('--unshare-pid'));
+        assert.ok(linuxWrapped.args.includes('--bind'));
+        assert.ok(linuxWrapped.args.includes('--tmpfs'));
+        assert.ok(linuxWrapped.profile.startsWith('/usr/bin/bwrap '));
+        const tmpfsTmpIdx = linuxWrapped.args.findIndex((a, idx) => a === '--tmpfs' && linuxWrapped.args[idx + 1] === '/tmp');
+        const roBindTurnCfgIdx = linuxWrapped.args.findIndex(
+          (a, idx) => a === '--ro-bind' && linuxWrapped.args[idx + 1] === expectedTurnCfgDir && linuxWrapped.args[idx + 2] === expectedTurnCfgDir,
+        );
+        assert.ok(tmpfsTmpIdx >= 0, 'Linux bwrap 必须先隔离 /tmp');
+        assert.ok(
+          roBindTurnCfgIdx > tmpfsTmpIdx,
+          `turnConfigDirs（readOnly=${readOnly}）必须在 --tmpfs /tmp 之后以 --ro-bind 只读挂载：${linuxWrapped.profile}`,
+        );
+        if (process.platform !== 'win32') {
+          assert.equal(existsSync(linuxWrapped.tmpDir), true);
+        }
+      } finally {
+        linuxWrapped.dispose();
       }
-    } finally {
-      linuxWrapped.dispose();
+      if (process.platform !== 'win32') {
+        assert.equal(existsSync(linuxWrapped.tmpDir), false, 'dispose() 必须清理运行临时目录');
+      }
     }
-    if (process.platform !== 'win32') {
-      assert.equal(existsSync(linuxWrapped.tmpDir), false, 'dispose() 必须清理运行临时目录');
+
+    // 2b. turnConfigDirs 深度防御：拒绝根目录、homeDir、~/.ssh、dataDir 等受保护区域及指向受保护目录的符号链接
+    for (const badTurnDir of ['/', '~', '~/.ssh', '~/.xkeel', linuxDataDir, `${linuxDataDir}/sub`, '/etc/systemd']) {
+      assert.throws(
+        () =>
+          wrapInSandbox('/usr/local/bin/claude', ['--print'], {
+            tool: 'claude',
+            cwd: linuxWt,
+            readOnly: false,
+            protectDirs: [linuxDataDir],
+            dataDir: linuxDataDir,
+            homeDir: linuxHome,
+            turnConfigDirs: [badTurnDir],
+            platform: 'linux',
+            provider: linuxBwrap,
+          }),
+        /turnConfigDirs.*(?:禁止|受保护)/,
+        `turnConfigDirs 必须拒绝：${badTurnDir}`,
+      );
     }
+    const turnLinkToSsh = path.join(root, 'turn-link-to-ssh');
+    if (!existsSync(turnLinkToSsh)) symlinkSync(path.join(home, '.ssh'), turnLinkToSsh);
+    assert.throws(
+      () =>
+        wrapInSandbox('/usr/local/bin/claude', ['--print'], {
+          tool: 'claude',
+          cwd: wt,
+          readOnly: false,
+          protectDirs: [dataDir],
+          dataDir,
+          homeDir: home,
+          turnConfigDirs: [turnLinkToSsh],
+          platform: 'linux',
+          provider: linuxBwrap,
+        }),
+      /turnConfigDirs.*(?:禁止|受保护)/,
+      'turnConfigDirs 必须拒绝指向 ~/.ssh 的符号链接',
+    );
 
     // 3. Linux bubblewrap probe 失败（模拟 AppArmor 限制 userns）→ 严格 fail-closed 抛 SandboxUnavailableError
     const blockedBwrap = createBubblewrapProvider({

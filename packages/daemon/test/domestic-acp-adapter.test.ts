@@ -107,16 +107,19 @@ describe('国产通用 ACP 适配器（GenericAcpAdapter）', () => {
   it('注册清单覆盖 5 款国产工具，且全部具备零信任 OS 沙箱规则', () => {
     const keys = DOMESTIC_ACP_SPECS.map((s) => s.key);
     assert.deepEqual(keys, ['madao', 'codebuddy', 'qoder', 'qwen', 'kimi']);
-    const daemonDataDir = path.join(tmp, 'daemon-data');
+    const workDir = path.join(tmp, 'wt');
+    const fakeHome = path.join(tmp, 'home');
+    const daemonDataDir = path.join(fakeHome, 'daemon-data');
+    mkdirSync(workDir, { recursive: true });
     mkdirSync(daemonDataDir, { recursive: true });
     for (const spec of DOMESTIC_ACP_SPECS) {
       const binForSandbox = process.platform === 'win32' ? process.execPath : spec.bin;
       const sbx = wrapInSandbox(binForSandbox, spec.acpArgs, {
         tool: spec.key,
-        cwd: tmp,
+        cwd: workDir,
         readOnly: false,
         protectDirs: [daemonDataDir],
-        homeDir: tmp,
+        homeDir: fakeHome,
       });
       try {
         if (process.platform === 'darwin') {
@@ -135,11 +138,11 @@ describe('国产通用 ACP 适配器（GenericAcpAdapter）', () => {
             deniedWritePaths: string[];
           };
           assert.ok(
-            policy.writableDirs.some((d) => d.toLowerCase() === tmp.toLowerCase()),
+            policy.writableDirs.some((d) => d.toLowerCase() === workDir.toLowerCase()),
             `${spec.key} Windows 沙箱 writableDirs 必须包含当前工作目录`,
           );
           assert.ok(
-            policy.deniedReadDirs.some((d) => d.toLowerCase().includes('daemon-data')),
+            policy.deniedReadDirs.some((d) => d.toLowerCase() === daemonDataDir.toLowerCase()),
             `${spec.key} Windows 沙箱 deniedReadDirs 必须包含 daemon-data`,
           );
           assert.ok(policy.deniedWritePaths.length > 0, `${spec.key} Windows 沙箱必须锁定工具全局配置禁写`);

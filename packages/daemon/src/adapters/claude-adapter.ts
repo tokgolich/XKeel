@@ -390,6 +390,7 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
               cwd: spec.cwd,
               readOnly: sbxPlan.readOnly,
               protectDirs: sbxPlan.sandboxConfig.protectDirs,
+              turnConfigDirs: [tmp.dir],
               ...(sbxPlan.sandboxConfig.dataDir ? { dataDir: sbxPlan.sandboxConfig.dataDir } : {}),
               ...(sbxPlan.projectCacheDir ? { projectCacheDir: sbxPlan.projectCacheDir } : {}),
               ...(sbxPlan.extraReadPaths ? { extraReadPaths: sbxPlan.extraReadPaths } : {}),
