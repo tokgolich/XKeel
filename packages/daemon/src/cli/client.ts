@@ -1,8 +1,10 @@
 /**
- * 本地 Unix Domain Socket HTTP 客户端（供 xkeel CLI 与测试使用）。
- * 全程仅通过本机 0600 `cli.sock` 通信，不走 TCP、不附带任何浏览器 Origin 或 Cookie。
+ * 本地 IPC HTTP 客户端（供 xkeel CLI 与测试使用，跨平台支持 Unix 0600 `cli.sock` 与 Windows Named Pipe）。
+ * 全程仅通过本机 IPC 端点通信，不走 TCP、不附带任何浏览器 Origin 或 Cookie。
  */
 import http from 'node:http';
+
+import { isWindowsNamedPipePath } from '../http/cli-socket.ts';
 
 export interface UnixHttpResponse<T = unknown> {
   readonly status: number;
@@ -32,17 +34,23 @@ export interface UnixRequestOptions {
   readonly timeoutMs?: number;
 }
 
-/** 经 Unix Socket 发起 HTTP/1.1 请求并返回原始响应与解析后的 JSON */
+/** 经 Unix Socket 或 Windows Named Pipe 发起 HTTP/1.1 请求并返回原始响应与解析后的 JSON */
 export function requestUnixSocket<T = unknown>(
   socketPath: string,
   reqPath: string,
   opts: UnixRequestOptions = {},
 ): Promise<UnixHttpResponse<T>> {
+  if (!socketPath || !socketPath.trim()) {
+    return Promise.reject(new Error('本地 CLI IPC 路径不能为空'));
+  }
+  const normalizedReqPath = reqPath.startsWith('/') ? reqPath : `/${reqPath}`;
+  const isNamedPipe = isWindowsNamedPipePath(socketPath);
   const method = (opts.method ?? (opts.body !== undefined ? 'POST' : 'GET')).toUpperCase();
   const payload = opts.body !== undefined ? Buffer.from(JSON.stringify(opts.body), 'utf8') : null;
   const headers: Record<string, string> = {
     host: 'xkeel.sock',
     accept: 'application/json',
+    connection: 'close',
     ...opts.headers,
   };
   if (payload) {
@@ -54,9 +62,11 @@ export function requestUnixSocket<T = unknown>(
     const req = http.request(
       {
         socketPath,
-        path: reqPath,
+        path: normalizedReqPath,
         method,
         headers,
+        // 禁用连接池复用，避免 Windows Named Pipe 空闲 keep-alive 句柄阻止退出或触发 ECONNRESET
+        agent: false,
       },
       (res) => {
         const chunks: Buffer[] = [];
@@ -79,8 +89,9 @@ export function requestUnixSocket<T = unknown>(
       },
     );
     const timeoutMs = opts.timeoutMs ?? 30_000;
+    const channelLabel = isNamedPipe ? 'CLI Named Pipe' : 'cli.sock';
     req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error(`请求 cli.sock 超时（${timeoutMs}ms）：${method} ${reqPath}`));
+      req.destroy(new Error(`请求 ${channelLabel} 超时（${timeoutMs}ms）：${method} ${normalizedReqPath}`));
     });
     req.on('error', reject);
     if (payload) req.write(payload);
@@ -88,11 +99,16 @@ export function requestUnixSocket<T = unknown>(
   });
 }
 
+/** 跨平台别名：经本地 IPC（Unix Socket / Windows Named Pipe）发起 HTTP 请求 */
+export const requestCliIpc = requestUnixSocket;
+
 export class CliSocketClient {
   readonly socketPath: string;
+  readonly isNamedPipe: boolean;
 
   constructor(socketPath: string) {
     this.socketPath = socketPath;
+    this.isNamedPipe = isWindowsNamedPipePath(socketPath);
   }
 
   async get<T = any>(reqPath: string, timeoutMs?: number): Promise<T> {

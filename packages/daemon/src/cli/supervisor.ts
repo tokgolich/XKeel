@@ -1,36 +1,50 @@
 #!/usr/bin/env node
 /**
- * 轻量监督守护进程 `xkeel-supervisor`（AC-2.1 / AC-7 / design.md §3.4）：
- * 1. 所有 Node 启动命令强制带 `--disable-sigusr1`（封堵 H4 沙箱内 kill -USR1 调试口逃逸）；
+ * 轻量监督守护进程 `xkeel-supervisor`（AC-2.1 / AC-5 / AC-7 / design.md §3.3 & §3.4）：
+ * 1. Unix 上所有 Node 启动命令强制带 `--disable-sigusr1`（封堵 H4 沙箱内 kill -USR1 调试口逃逸），Windows 按平台跳过；
  * 2. 滑动窗口（默认 10 分钟）内最多自动重启 Daemon 2 次；
  * 3. 重启窗口期间若存在活跃过夜 Plan，监督进程持续持有 macOS `caffeinate -i -m -s -w <supervisorPid>`，
  *    不因 Daemon 短暂重启丢失防休眠；
- * 4. 2 次重启耗尽（窗口内第 3 次异常退出）后：
+ * 4. 优雅停机跨平台支持：优先经子进程 stdin 控制通道下发 `shutdown\n`，避免在 Windows 上盲发不可捕获的
+ *    `SIGTERM` 导致 SQLite WAL 未 checkpoint 即被强杀；
+ * 5. 2 次重启耗尽（窗口内第 3 次异常退出）后：
  *    - 写入 `<dataDir>/supervisor-fatal.log`；
  *    - 立即释放 `caffeinate` 防止空占电源；
- *    - 写入 `<dataDir>/supervisor-alert.json` 并尽力触发系统告警。
+ *    - 写入 `<dataDir>/supervisor-alert.json` 并写清晰 stderr 告警日志（零平台专属通知依赖）。
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+
+import { normalizePathForComparison } from '@xkeel/core';
 
 export const SUPERVISOR_MAX_RESTARTS = 2;
 export const SUPERVISOR_WINDOW_MS = 10 * 60_000;
 export const SUPERVISOR_RESTART_BACKOFF_MS = 500;
+export const SUPERVISOR_SHUTDOWN_GRACE_MS = 5_000;
 export const SUPERVISOR_FATAL_LOG = 'supervisor-fatal.log';
 export const SUPERVISOR_ALERT_FILE = 'supervisor-alert.json';
 export const SUPERVISOR_PID_FILE = 'supervisor.pid';
 export const DAEMON_LOG_FILE = 'daemon.log';
 
-/** 强制为所有 Daemon / Supervisor Node 启动参数前置 `--disable-sigusr1`（AC-2.1） */
-export function buildSecureNodeArgs(entryScript: string, extraArgs: readonly string[] = []): string[] {
+/** Unix 平台强制前置 `--disable-sigusr1`（AC-2.1）；Windows 无 SIGUSR1 信号，按平台跳过 */
+export function buildSecureNodeArgs(
+  entryScript: string,
+  extraArgs: readonly string[] = [],
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  if (platform === 'win32') {
+    return [entryScript, ...extraArgs];
+  }
   return ['--disable-sigusr1', entryScript, ...extraArgs];
 }
 
 export interface ManagedChild {
   readonly pid?: number | undefined;
+  /** 经 stdin 控制通道发送 `shutdown\n` 触发跨平台优雅退出（确保 Windows 上 SQLite WAL 正常 checkpoint） */
+  requestShutdown?(): boolean;
   kill(signal?: NodeJS.Signals | number): boolean;
   onExit(cb: (code: number | null, signal: NodeJS.Signals | null) => void): void;
 }
@@ -50,6 +64,7 @@ export interface SupervisorOptions {
   readonly maxRestarts?: number;
   readonly windowMs?: number;
   readonly backoffMs?: number;
+  readonly shutdownGraceMs?: number;
   readonly pollSleepGuardMs?: number;
   readonly platform?: NodeJS.Platform;
   readonly now?: () => number;
@@ -110,9 +125,22 @@ export function hasActiveOvernightPlansInDb(dataDir: string): boolean {
 }
 
 function wrapChildProcess(child: ChildProcess): ManagedChild {
+  child.stdin?.on('error', () => {
+    // 忽略子进程已退出时写入控制通道产生的 EPIPE
+  });
   return {
     get pid() {
       return child.pid;
+    },
+    requestShutdown() {
+      if (!child.stdin || child.stdin.destroyed || !child.stdin.writable) return false;
+      try {
+        child.stdin.write('shutdown\n');
+        child.stdin.end();
+        return true;
+      } catch {
+        return false;
+      }
     },
     kill(signal?: NodeJS.Signals | number) {
       return child.kill(signal);
@@ -122,6 +150,7 @@ function wrapChildProcess(child: ChildProcess): ManagedChild {
       const once = (code: number | null, signal: NodeJS.Signals | null): void => {
         if (called) return;
         called = true;
+        child.stdin?.destroy();
         cb(code, signal);
       };
       child.once('exit', (code, signal) => once(code, signal));
@@ -130,15 +159,15 @@ function wrapChildProcess(child: ChildProcess): ManagedChild {
   };
 }
 
-/** 尽力发送 macOS 系统通知告警（不阻塞、失败静默吞掉） */
-function defaultNotifyFatal(_alert: SupervisorFatalAlert): void {
-  if (process.platform !== 'darwin' || process.env.XKEEL_NO_OS_NOTIFY === '1') return;
+/** 跨平台致命告警：统一输出清晰 stderr 日志（零平台专属通知命令，主告警已落盘 fatal log 与 alert json） */
+export function defaultNotifyFatal(alert: SupervisorFatalAlert, writeErr: (line: string) => void = (line) => console.error(line)): void {
+  if (process.env.XKEEL_NO_OS_NOTIFY === '1') return;
   try {
-    const script = 'display notification "XKeel Daemon 重启耗尽已停止并释放防休眠，请查看 supervisor-fatal.log" with title "XKeel 监督告警"';
-    const child = spawn('/usr/bin/osascript', ['-e', script], { stdio: 'ignore', detached: true });
-    child.unref();
+    writeErr(
+      `[xkeel-supervisor] FATAL ${alert.reason} | alert=${path.join(alert.dataDir, SUPERVISOR_ALERT_FILE)} | log=${alert.fatalLogPath}`,
+    );
   } catch {
-    // 忽略通知失败，主告警已落盘 supervisor-fatal.log 与 supervisor-alert.json
+    // 忽略 stderr 不可写异常，主告警已落盘 supervisor-fatal.log 与 supervisor-alert.json
   }
 }
 
@@ -152,6 +181,7 @@ export class SupervisorController {
   private readonly maxRestarts: number;
   private readonly windowMs: number;
   private readonly backoffMs: number;
+  private readonly shutdownGraceMs: number;
   private readonly pollSleepGuardMs: number;
   private readonly platform: NodeJS.Platform;
   private readonly now: () => number;
@@ -163,6 +193,7 @@ export class SupervisorController {
 
   private stopping = false;
   private currentDaemon: ManagedChild | null = null;
+  private shutdownKillTimer: NodeJS.Timeout | null = null;
   private caffeinate: SleepGuardHandle | null = null;
   private sleepGuardReleasedCount = 0;
   private restartTimestamps: number[] = [];
@@ -178,6 +209,7 @@ export class SupervisorController {
     this.maxRestarts = opts.maxRestarts ?? SUPERVISOR_MAX_RESTARTS;
     this.windowMs = opts.windowMs ?? SUPERVISOR_WINDOW_MS;
     this.backoffMs = opts.backoffMs ?? SUPERVISOR_RESTART_BACKOFF_MS;
+    this.shutdownGraceMs = opts.shutdownGraceMs ?? SUPERVISOR_SHUTDOWN_GRACE_MS;
     this.pollSleepGuardMs = opts.pollSleepGuardMs ?? 5_000;
     this.platform = opts.platform ?? process.platform;
     this.now = opts.now ?? Date.now;
@@ -191,7 +223,8 @@ export class SupervisorController {
         try {
           const child = spawn(this.nodeBin, [...args], {
             env,
-            stdio: ['ignore', logFd, logFd],
+            stdio: ['pipe', logFd, logFd],
+            windowsHide: true,
           });
           return wrapChildProcess(child);
         } finally {
@@ -201,7 +234,7 @@ export class SupervisorController {
     this.spawnCaffeinateFn =
       opts.spawnCaffeinate ??
       ((args) => {
-        const child = spawn('/usr/bin/caffeinate', [...args], { stdio: 'ignore' });
+        const child = spawn('/usr/bin/caffeinate', [...args], { stdio: 'ignore', windowsHide: true });
         return {
           get pid() {
             return child.pid;
@@ -242,17 +275,55 @@ export class SupervisorController {
     }
   }
 
+  private clearShutdownKillTimer(): void {
+    if (this.shutdownKillTimer) {
+      clearTimeout(this.shutdownKillTimer);
+      this.shutdownKillTimer = null;
+    }
+  }
+
   stop(): void {
     this.stopping = true;
     if (this.sleepGuardTimer) {
       clearInterval(this.sleepGuardTimer);
       this.sleepGuardTimer = null;
     }
-    if (this.currentDaemon) {
+    const daemon = this.currentDaemon;
+    if (daemon) {
+      let sentGraceful = false;
       try {
-        this.currentDaemon.kill('SIGTERM');
+        sentGraceful = daemon.requestShutdown?.() === true;
       } catch {
-        // 已退出
+        sentGraceful = false;
+      }
+      if (this.platform === 'win32') {
+        // Windows 上 SIGTERM 不可被子进程捕获，优先经 stdin 控制通道优雅退出以保 SQLite WAL checkpoint；超时再强杀兜底
+        if (sentGraceful) {
+          this.clearShutdownKillTimer();
+          this.shutdownKillTimer = setTimeout(() => {
+            this.shutdownKillTimer = null;
+            if (this.currentDaemon === daemon) {
+              try {
+                daemon.kill();
+              } catch {
+                // 已退出
+              }
+            }
+          }, Math.max(0, this.shutdownGraceMs));
+          this.shutdownKillTimer.unref();
+        } else {
+          try {
+            daemon.kill();
+          } catch {
+            // 已退出
+          }
+        }
+      } else {
+        try {
+          daemon.kill('SIGTERM');
+        } catch {
+          // 已退出
+        }
       }
     }
     this.releaseSleepGuard();
@@ -284,7 +355,7 @@ export class SupervisorController {
           };
         }
 
-        const args = buildSecureNodeArgs(this.daemonEntry);
+        const args = buildSecureNodeArgs(this.daemonEntry, [], this.platform);
         const childEnv: NodeJS.ProcessEnv = {
           ...process.env,
           XKEEL_DATA_DIR: this.dataDir,
@@ -300,6 +371,7 @@ export class SupervisorController {
         const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
           child.onExit((code, signal) => resolve({ code, signal }));
         });
+        this.clearShutdownKillTimer();
         this.currentDaemon = null;
 
         if (this.stopping) {
@@ -314,8 +386,8 @@ export class SupervisorController {
           };
         }
 
-        // 正常退出（exitCode === 0 或收到主动关闭信号 SIGTERM/SIGINT）：不重启并释放防休眠
-        if (exit.code === 0 || exit.signal === 'SIGTERM' || exit.signal === 'SIGINT') {
+        // 正常退出（exitCode === 0 或收到主动关闭信号 SIGTERM/SIGINT/SIGBREAK）：不重启并释放防休眠
+        if (exit.code === 0 || exit.signal === 'SIGTERM' || exit.signal === 'SIGINT' || exit.signal === 'SIGBREAK') {
           this.releaseSleepGuard();
           return {
             outcome: 'clean_exit',
@@ -381,6 +453,7 @@ export class SupervisorController {
         };
       }
     } finally {
+      this.clearShutdownKillTimer();
       if (this.sleepGuardTimer) {
         clearInterval(this.sleepGuardTimer);
         this.sleepGuardTimer = null;
@@ -389,7 +462,7 @@ export class SupervisorController {
   }
 }
 
-/** 由 CLI 后台拉起独立监督进程（强制带 `--disable-sigusr1`） */
+/** 由 CLI 后台拉起独立监督进程（Unix 强制带 `--disable-sigusr1`，Windows 按平台处理并隐藏控制台窗口） */
 export function spawnBackgroundSupervisor(opts: {
   readonly dataDir: string;
   readonly companyDir: string;
@@ -398,15 +471,17 @@ export function spawnBackgroundSupervisor(opts: {
   readonly supervisorEntry?: string;
   readonly daemonEntry?: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly platform?: NodeJS.Platform;
 }): { readonly pid: number | undefined; readonly args: readonly string[] } {
   const dataDir = path.resolve(opts.dataDir);
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const supervisorEntry = opts.supervisorEntry ?? fileURLToPath(import.meta.url);
-  const args = buildSecureNodeArgs(supervisorEntry);
+  const args = buildSecureNodeArgs(supervisorEntry, [], opts.platform ?? process.platform);
   const logFd = openSync(path.join(dataDir, DAEMON_LOG_FILE), 'a', 0o600);
   try {
     const child = spawn(opts.nodeBin ?? process.execPath, args, {
       detached: true,
+      windowsHide: true,
       stdio: ['ignore', logFd, logFd],
       env: {
         ...(opts.env ?? process.env),
@@ -453,6 +528,9 @@ async function runAsMain(): Promise<void> {
   const handleSignal = (): void => controller.stop();
   process.on('SIGINT', handleSignal);
   process.on('SIGTERM', handleSignal);
+  if (process.platform === 'win32') {
+    process.on('SIGBREAK', handleSignal);
+  }
 
   try {
     const result = await controller.run();
@@ -466,7 +544,27 @@ async function runAsMain(): Promise<void> {
   }
 }
 
-const isDirectEntry = process.argv[1] ? import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href : false;
-if (isDirectEntry) {
+/** 跨平台入口守卫：兼容 Windows 盘符大小写差异（`C:` vs `c:`）、`\\?\` 前缀与符号链接 */
+export function isDirectSupervisorEntry(
+  moduleUrl: string,
+  argvEntry: string | undefined,
+  opts?: { readonly platform?: NodeJS.Platform; readonly realpath?: (p: string) => string },
+): boolean {
+  if (!argvEntry) return false;
+  const targetPlatform = opts?.platform ?? process.platform;
+  const realpathFn = opts?.realpath ?? ((p: string) => realpathSync(p));
+  const canonical = (p: string): string => {
+    try {
+      return normalizePathForComparison(realpathFn(p), { platform: targetPlatform });
+    } catch {
+      const resolved = targetPlatform === 'win32' ? path.win32.resolve(p) : path.resolve(p);
+      return normalizePathForComparison(resolved, { platform: targetPlatform });
+    }
+  };
+  const modulePath = moduleUrl.startsWith('file:') ? fileURLToPath(moduleUrl) : moduleUrl;
+  return canonical(modulePath) === canonical(argvEntry);
+}
+
+if (isDirectSupervisorEntry(import.meta.url, process.argv[1])) {
   void runAsMain();
 }

@@ -7,7 +7,7 @@
  * - 每个 Plan 任意时刻至多一个主管轮次（Per-Plan 锁）；轮次运行中到达的唤醒原因进入队列，轮次结束后合并成一次唤醒；
  * - 状态机算出的每个副作用都在这里有明确处理（switch 穷举由类型检查保证），不存在“记了但没人执行”的副作用。
  */
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -16,10 +16,12 @@ import { promisify } from 'node:util';
 
 import {
   MAX_REWORK,
+  normalizePathForComparison,
   PLAN_TERMINAL_STATES,
   RiskPolicyEngine,
   runVerifyCmd,
   runWorktreeSetup,
+  splitGitLines,
   TASK_TERMINAL_STATES,
   type AdapterModelOption,
   type AgentEvent,
@@ -208,50 +210,187 @@ export function parsePsLstartMs(startedAt: string | null): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
-export const defaultProcessControl: ProcessControl = {
-  async inspect(pid: number): Promise<ProcessIdentity | null> {
-    try {
-      // 固定 C locale，避免桌面壳透传 zh_CN.UTF-8 等区域设置导致 lstart 格式变化而解析失败（M1）
-      const { stdout } = await execFileAsync('ps', ['-o', 'lstart=,command=', '-p', String(pid)], {
-        timeout: 5_000,
-        env: C_LOCALE_ENV(),
-      });
-      return parsePsLstartCommand(stdout);
-    } catch {
-      return null;
+/** 解析 RFC 4180 单行 CSV（支持双引号字段与 `""` 转义及字段内逗号，如 Windows `tasklist` 内存列 `"45,678 K"`） */
+function parseCsvRow(line: string): string[] {
+  const cols: string[] = [];
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === '"') {
+      let val = '';
+      i++;
+      while (i < line.length) {
+        if (line[i] === '"') {
+          if (line[i + 1] === '"') {
+            val += '"';
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        val += line[i++];
+      }
+      cols.push(val);
+      while (i < line.length && line[i] !== ',') i++;
+      if (line[i] === ',') i++;
+    } else {
+      const comma = line.indexOf(',', i);
+      if (comma === -1) {
+        cols.push(line.slice(i).trim());
+        break;
+      }
+      cols.push(line.slice(i, comma).trim());
+      i = comma + 1;
     }
-  },
-  async listGroupMembers(pgid: number): Promise<readonly ProcessGroupMember[]> {
-    let pids: number[] = [];
-    try {
-      const { stdout } = await execFileAsync('pgrep', ['-g', String(pgid)], {
-        timeout: 5_000,
-        env: C_LOCALE_ENV(),
-      });
-      pids = stdout
-        .split(/\s+/)
-        .map((s) => Number.parseInt(s, 10))
-        .filter((n) => Number.isInteger(n) && n > 0);
-    } catch {
-      return [];
-    }
-    const members: ProcessGroupMember[] = [];
-    for (const pid of pids) {
-      const identity = await this.inspect(pid);
-      if (identity) members.push({ pid, identity });
-    }
-    return members;
-  },
-  killGroup(pgid: number, signal: NodeJS.Signals): void {
-    try {
-      process.kill(-pgid, signal);
-    } catch {
-      // 进程组已退出
-    }
-  },
-  graceMs: PROCESS_KILL_GRACE_MS,
-  sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)),
-};
+  }
+  return cols;
+}
+
+/**
+ * 解析 Windows `tasklist /FO CSV /NH` 输出中指定 PID 的进程身份：
+ * - 典型合法行：`"node.exe","12345","Console","1","45,678 K"`；
+ * - 无匹配时 `tasklist` 输出本地化提示文本（如 `INFO: No tasks...` / `信息: 没有运行的任务...`），严格返回 null。
+ */
+export function parseWindowsTasklistCsv(stdout: string, pid: number): ProcessIdentity | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith('"')) continue;
+    const cols = parseCsvRow(line);
+    if (cols.length < 4) continue;
+    const imageName = (cols[0] ?? '').trim();
+    const pidStr = (cols[1] ?? '').trim();
+    const sessionName = (cols[2] ?? '').trim() || 'unknown';
+    const sessionNum = (cols[3] ?? '').trim() || '0';
+    if (!imageName || !/^\d+$/.test(pidStr)) continue;
+    if (Number.parseInt(pidStr, 10) !== pid) continue;
+    return {
+      startedAt: `win-session:${sessionName}:${sessionNum}`,
+      command: imageName,
+    };
+  }
+  return null;
+}
+
+export interface DefaultProcessControlOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly execFile?: (
+    file: string,
+    args: readonly string[],
+    options: { readonly timeout: number; readonly env?: NodeJS.ProcessEnv; readonly windowsHide?: boolean },
+  ) => Promise<{ readonly stdout: string }>;
+  readonly killFn?: (pid: number, signal: NodeJS.Signals) => void;
+  readonly taskkillFn?: (
+    file: string,
+    args: readonly string[],
+    options: { readonly windowsHide: true; readonly stdio: 'ignore'; readonly timeout: number },
+  ) => { readonly status: number | null; readonly error?: Error };
+  readonly graceMs?: number;
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * 创建跨平台默认进程控制器（支持全量依赖注入以便在任意宿主机单测 Windows/Unix 行为）：
+ * - Unix：保持 C locale `ps -o lstart=,command= -p <pid>`、`pgrep -g <pgid>` 与 `kill(-pgid, signal)`；
+ * - Windows：使用 `tasklist /FI "PID eq <pid>" /FO CSV /NH` 与 `taskkill /PID <pid> /T /F`（均配 `windowsHide: true`）。
+ */
+export function createDefaultProcessControl(opts: DefaultProcessControlOptions = {}): ProcessControl {
+  const targetPlatform = opts.platform ?? process.platform;
+  const execFn =
+    opts.execFile ??
+    ((file, args, execOpts) => execFileAsync(file, [...args], execOpts));
+  const killFn = opts.killFn ?? ((pid: number, signal: NodeJS.Signals) => process.kill(pid, signal));
+  const taskkillFn =
+    opts.taskkillFn ??
+    ((file, args, execOpts) => {
+      const res = spawnSync(file, [...args], execOpts);
+      return { status: res.status, ...(res.error ? { error: res.error } : {}) };
+    });
+  const graceMs = opts.graceMs ?? PROCESS_KILL_GRACE_MS;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+
+  if (targetPlatform === 'win32') {
+    return {
+      async inspect(pid: number): Promise<ProcessIdentity | null> {
+        if (!Number.isInteger(pid) || pid <= 0) return null;
+        try {
+          const { stdout } = await execFn('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
+            timeout: 5_000,
+            windowsHide: true,
+          });
+          return parseWindowsTasklistCsv(stdout, pid);
+        } catch {
+          return null;
+        }
+      },
+      async listGroupMembers(): Promise<readonly ProcessGroupMember[]> {
+        // Windows 无 POSIX PGID 概念，整棵子进程树由 `taskkill /PID <pid> /T /F` 或 Job Object 回收
+        return [];
+      },
+      killGroup(pgid: number, _signal: NodeJS.Signals): void {
+        if (!Number.isInteger(pgid) || pgid <= 0) return;
+        try {
+          taskkillFn('taskkill', ['/PID', String(pgid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore',
+            timeout: 5_000,
+          });
+        } catch {
+          // 进程树已退出或 taskkill 不可用
+        }
+      },
+      graceMs,
+      sleep,
+    };
+  }
+
+  return {
+    async inspect(pid: number): Promise<ProcessIdentity | null> {
+      try {
+        // 固定 C locale，避免桌面壳透传 zh_CN.UTF-8 等区域设置导致 lstart 格式变化而解析失败（M1）
+        const { stdout } = await execFn('ps', ['-o', 'lstart=,command=', '-p', String(pid)], {
+          timeout: 5_000,
+          env: C_LOCALE_ENV(),
+        });
+        return parsePsLstartCommand(stdout);
+      } catch {
+        return null;
+      }
+    },
+    async listGroupMembers(pgid: number): Promise<readonly ProcessGroupMember[]> {
+      let pids: number[] = [];
+      try {
+        const { stdout } = await execFn('pgrep', ['-g', String(pgid)], {
+          timeout: 5_000,
+          env: C_LOCALE_ENV(),
+        });
+        pids = stdout
+          .split(/\s+/)
+          .map((s) => Number.parseInt(s, 10))
+          .filter((n) => Number.isInteger(n) && n > 0);
+      } catch {
+        return [];
+      }
+      const members: ProcessGroupMember[] = [];
+      for (const pid of pids) {
+        const identity = await this.inspect(pid);
+        if (identity) members.push({ pid, identity });
+      }
+      return members;
+    },
+    killGroup(pgid: number, signal: NodeJS.Signals): void {
+      try {
+        killFn(-pgid, signal);
+      } catch {
+        // 进程组已退出
+      }
+    },
+    graceMs,
+    sleep,
+  };
+}
+
+export const defaultProcessControl: ProcessControl = createDefaultProcessControl();
 
 function normWs(s: string): string {
   return s.replace(/\s+/g, ' ').trim();
@@ -535,7 +674,7 @@ function sameRealPath(a: string, b: string): boolean {
       return path.resolve(p);
     }
   };
-  return real(a) === real(b);
+  return normalizePathForComparison(real(a)) === normalizePathForComparison(real(b));
 }
 
 async function revParseCommitOrNull(repo: string, ref: string): Promise<string | null> {
@@ -558,8 +697,8 @@ async function checkedOutBranchPath(repo: string, branch: string): Promise<strin
   try {
     const out = (await runSafeGit(['worktree', 'list', '--porcelain'], { cwd: repo })).stdout;
     let current: string | null = null;
-    for (const line of out.split('\n')) {
-      if (line.startsWith('worktree ')) current = line.slice(9);
+    for (const line of splitGitLines(out)) {
+      if (line.startsWith('worktree ')) current = line.slice(9).trim();
       if (line === `branch refs/heads/${branch}`) return current;
     }
     return null;

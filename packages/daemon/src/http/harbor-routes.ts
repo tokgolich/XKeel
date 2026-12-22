@@ -11,7 +11,7 @@ import path from 'node:path';
 import type { Hono, MiddlewareHandler } from 'hono';
 import { z } from 'zod';
 
-import { AGENT_CREDENTIAL_PATHS, PROTECTED_HOME_DIRS, TASK_TERMINAL_STATES } from '@xkeel/core';
+import { AGENT_CREDENTIAL_PATHS, isFilesystemRoot, PROTECTED_HOME_DIRS, stripWindowsVerbatimPrefix, TASK_TERMINAL_STATES } from '@xkeel/core';
 
 import { evidenceSuspicions } from '../company/evidence.ts';
 import { loadKnowledge } from '../company/knowledge.ts';
@@ -19,6 +19,8 @@ import {
   canonicalizeSecurityPath,
   CompanySchema,
   ConfigError,
+  foldPathCase,
+  isSecurityPathInside,
   permissionsOf,
   ProjectSchema,
   type CompanyConfig,
@@ -264,17 +266,8 @@ function sanitizeEvent(e: StoredEvent, runtimeSecrets: readonly string[]): Store
   return { ...e, payload: sanitizeEventPayload(e.payload, runtimeSecrets) };
 }
 
-function foldCase(p: string): string {
-  return process.platform === 'darwin' ? p.toLowerCase() : p;
-}
-
-function isPathInside(child: string, parent: string): boolean {
-  const rel = path.relative(foldCase(parent), foldCase(child));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
-
 function securityPathsOverlap(a: string, b: string): boolean {
-  return isPathInside(a, b) || isPathInside(b, a);
+  return isSecurityPathInside(a, b) || isSecurityPathInside(b, a);
 }
 
 function isSafeBranchName(branch: string): boolean {
@@ -763,7 +756,7 @@ export function mountHarborRoutes(
         const normData = canonicalizeSecurityPath(effectiveDataDir);
         const assertSafeRepoPath = (candidatePath: string, displayPath: string): void => {
           const normCandidate = canonicalizeSecurityPath(candidatePath);
-          if (foldCase(normCandidate) === '/' || foldCase(normCandidate) === foldCase(normHome)) {
+          if (isFilesystemRoot(candidatePath) || isFilesystemRoot(normCandidate) || foldPathCase(normCandidate) === foldPathCase(normHome)) {
             throw new CommandInvalidError(`项目仓库不能指向根目录或用户主目录：${displayPath}`);
           }
           if (securityPathsOverlap(normCandidate, normCompany)) {
@@ -788,7 +781,7 @@ export function mountHarborRoutes(
         let repoReal: string;
         try {
           const top = await runSafeGit(['rev-parse', '--show-toplevel'], { cwd: body.repo });
-          repoReal = realpathSync.native(path.resolve(top.stdout.trim()));
+          repoReal = stripWindowsVerbatimPrefix(realpathSync.native(path.resolve(top.stdout.trim())));
         } catch {
           throw new CommandInvalidError(`路径不是有效的 Git 仓库：${body.repo}`);
         }
