@@ -563,7 +563,9 @@ export function isDirectSupervisorEntry(
       return normalizePathForComparison(resolved, { platform: targetPlatform });
     }
   };
-  const modulePath = moduleUrl.startsWith('file:') ? fileURLToPath(moduleUrl) : moduleUrl;
+  const modulePath = moduleUrl.startsWith('file:')
+    ? fileURLToPath(moduleUrl, { windows: targetPlatform === 'win32' })
+    : moduleUrl;
   const normalizedModule = canonical(modulePath);
   const normalizedArgv = canonical(argvEntry);
   if (normalizedModule !== normalizedArgv) return false;

@@ -353,11 +353,19 @@ describe('AC-5 supervisor & main 跨平台优雅停机与 Windows dataDir ACL �
     );
     assert.equal(
       isDirectSupervisorEntry(
-        'C:\\Users\\Alice\\AppData\\Local\\XKeel\\runtime\\daemon\\main.mjs',
+        'file:///C:/Users/Alice/AppData/Local/XKeel/runtime/daemon/main.mjs',
         'c:\\users\\alice\\appdata\\local\\xkeel\\runtime\\daemon\\main.mjs',
         { platform: 'win32', realpath: (p) => p },
       ),
       false,
+    );
+    assert.equal(
+      isDirectSupervisorEntry(
+        'file:///C:/Users/Alice/XKeel/cli/supervisor.ts',
+        'c:\\users\\alice\\xkeel\\cli\\supervisor.ts',
+        { platform: 'win32', realpath: (p) => p },
+      ),
+      true,
     );
     assert.equal(
       isDirectSupervisorEntry('file:///opt/xkeel/supervisor.mjs', '/opt/xkeel/supervisor.mjs', {
