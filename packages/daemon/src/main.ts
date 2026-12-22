@@ -11,7 +11,7 @@ import type { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { normalizePathForComparison } from '@xkeel/core';
+import { normalizePathForComparison, stripWindowsVerbatimPrefix } from '@xkeel/core';
 
 import { detectAdapters } from './adapters/registry.ts';
 import { attachHostControl, hostLine, hostModeOf } from './host.ts';
@@ -167,9 +167,11 @@ export function hardenWindowsDataDirAcl(dataDir: string, opts: HardenWindowsData
   const systemRoot = env.SystemRoot?.trim() || 'C:\\Windows';
   const whoamiBin = path.win32.join(systemRoot, 'System32', 'whoami.exe');
   const icaclsBin = path.win32.join(systemRoot, 'System32', 'icacls.exe');
+  const strippedDir = stripWindowsVerbatimPrefix(dataDir);
+  const cleanDir = /^[A-Za-z]:[\\/]+$/.test(strippedDir) ? `${strippedDir[0]}:\\` : strippedDir.replace(/[\\/]+$/, '');
 
   try {
-    ensureDir(dataDir);
+    ensureDir(cleanDir);
     const whoamiOut = execFn(whoamiBin, ['/user', '/fo', 'csv', '/nh'], {
       encoding: 'utf8',
       timeout: 5_000,
@@ -179,12 +181,16 @@ export function hardenWindowsDataDirAcl(dataDir: string, opts: HardenWindowsData
     if (!sid) {
       throw new Error('未能从 whoami 解析出当前用户 SID');
     }
-    execFn(icaclsBin, [dataDir, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F'], {
-      encoding: 'utf8',
-      timeout: 5_000,
-      windowsHide: true,
-    });
-    log(`[xkeel] 运行态目录位于 %USERPROFILE% 之外，已自动收紧 NTFS ACL 为仅当前用户与 SYSTEM 访问：${dataDir}`);
+    execFn(
+      icaclsBin,
+      [cleanDir, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '/grant:r', '*S-1-5-18:(OI)(CI)F'],
+      {
+        encoding: 'utf8',
+        timeout: 5_000,
+        windowsHide: true,
+      },
+    );
+    log(`[xkeel] 运行态目录位于 %USERPROFILE% 之外，已自动收紧 NTFS ACL 为仅当前用户与 SYSTEM 访问：${cleanDir}`);
     return { status: 'hardened' };
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);

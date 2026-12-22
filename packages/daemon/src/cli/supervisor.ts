@@ -13,10 +13,12 @@
  *    - 写入 `<dataDir>/supervisor-alert.json` 并写清晰 stderr 告警日志（零平台专属通知依赖）。
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+
+import { normalizePathForComparison } from '@xkeel/core';
 
 export const SUPERVISOR_MAX_RESTARTS = 2;
 export const SUPERVISOR_WINDOW_MS = 10 * 60_000;
@@ -542,7 +544,27 @@ async function runAsMain(): Promise<void> {
   }
 }
 
-const isDirectEntry = process.argv[1] ? import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href : false;
-if (isDirectEntry) {
+/** 跨平台入口守卫：兼容 Windows 盘符大小写差异（`C:` vs `c:`）、`\\?\` 前缀与符号链接 */
+export function isDirectSupervisorEntry(
+  moduleUrl: string,
+  argvEntry: string | undefined,
+  opts?: { readonly platform?: NodeJS.Platform; readonly realpath?: (p: string) => string },
+): boolean {
+  if (!argvEntry) return false;
+  const targetPlatform = opts?.platform ?? process.platform;
+  const realpathFn = opts?.realpath ?? ((p: string) => realpathSync(p));
+  const canonical = (p: string): string => {
+    try {
+      return normalizePathForComparison(realpathFn(p), { platform: targetPlatform });
+    } catch {
+      const resolved = targetPlatform === 'win32' ? path.win32.resolve(p) : path.resolve(p);
+      return normalizePathForComparison(resolved, { platform: targetPlatform });
+    }
+  };
+  const modulePath = moduleUrl.startsWith('file:') ? fileURLToPath(moduleUrl) : moduleUrl;
+  return canonical(modulePath) === canonical(argvEntry);
+}
+
+if (isDirectSupervisorEntry(import.meta.url, process.argv[1])) {
   void runAsMain();
 }

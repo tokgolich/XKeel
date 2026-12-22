@@ -98,9 +98,13 @@ describe('公司配置加载', () => {
     assert.equal(foldPathCase('/Users/Boss/.SSH', 'darwin'), '/users/boss/.ssh');
     assert.equal(foldPathCase('/home/Boss/.SSH', 'linux'), '/home/Boss/.SSH');
 
-    // Windows 大小写不敏感与 verbatim 前缀归一化、盘符隔离
+    // Windows 大小写不敏感与 verbatim 前缀归一化、盘符隔离与 `..vault` 子目录防绕过
     assert.equal(isSecurityPathInside('C:\\Users\\Boss\\.SSH\\id_rsa', 'c:\\users\\boss\\.ssh', 'win32'), true);
     assert.equal(isSecurityPathInside('\\\\?\\C:\\Users\\Boss\\.xkeel\\daemon.token', 'c:\\users\\boss\\.xkeel', 'win32'), true);
+    assert.equal(isSecurityPathInside('C:\\Users\\Boss\\.xkeel\\..vault', 'C:\\Users\\Boss\\.xkeel', 'win32'), true, '受保护目录内 ..vault 子目录绝不能绕过包含判定');
+    assert.equal(isSecurityPathInside('/Users/Boss/.xkeel/..vault', '/Users/Boss/.xkeel', 'darwin'), true);
+    assert.equal(isSecurityPathInside('/home/boss/.xkeel/..vault', '/home/boss/.xkeel', 'linux'), true);
+    assert.equal(isSecurityPathInside('/home/boss/.xkeel2', '/home/boss/.xkeel', 'linux'), false);
     assert.equal(isSecurityPathInside('C:\\Users\\Boss\\.ssh2', 'C:\\Users\\Boss\\.ssh', 'win32'), false);
     assert.equal(isSecurityPathInside('D:\\Users\\Boss\\.ssh', 'C:\\Users\\Boss\\.ssh', 'win32'), false);
 

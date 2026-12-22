@@ -370,7 +370,7 @@ export function unwrapShellCommand(command: string): string {
 
 /** 这些写法可能执行任意代码或外发数据：即使 Codex 解析为“读取”，也按 Bash 整体判定 */
 const NOT_PURE_READ_RE =
-  /[>`]|\$\(|<\(|\b(?:curl|wget|nc|ncat|ssh|scp|rsync|ftp|telnet|python3?|node|deno|bun|perl|ruby|php|osascript|open|xargs|eval|source|sudo|iwr|irm|invoke-webrequest|invoke-restmethod|certutil|bitsadmin|start-process|powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?)\b|\s-(?:exec|execdir|delete|ok|fprint)\b/i;
+  /[>`]|\$\(|<\(|\b(?:curl|wget|nc|ncat|ssh|scp|rsync|ftp|telnet|python3?|node|deno|bun|perl|ruby|php|osascript|open|xargs|eval|source|sudo|iwr|irm|invoke-webrequest|invoke-restmethod|certutil|bitsadmin|start-process|powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?|wsl(?:\.exe)?)\b|\s-(?:exec|execdir|delete|ok|fprint)\b/i;
 
 export interface CodexCommandAction {
   readonly type?: unknown;

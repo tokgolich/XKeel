@@ -181,9 +181,9 @@ export async function getWorktreeChangeSummary(
   return { gitStatus, gitDiffStat };
 }
 
-/** 任务分支相对集成分支的变更统计（Daemon 客观采集，不依赖员工自述） */
+/** 任务分支相对集成分支的变更统计（Daemon 客观采集，不依赖员工自述；自动剥离 Windows CRLF） */
 export async function diffStat(taskWorktree: string, planId: string): Promise<string> {
-  return (await runSafeGit(['diff', '--stat', `${planBranch(planId)}...HEAD`], { cwd: taskWorktree })).stdout.trim();
+  return splitGitLines((await runSafeGit(['diff', '--stat', `${planBranch(planId)}...HEAD`], { cwd: taskWorktree })).stdout).join('\n');
 }
 
 /** 存入台账的文件数上限：超大改动只记前 N 个，界面另显示总数 */

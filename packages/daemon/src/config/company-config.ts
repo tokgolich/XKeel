@@ -365,14 +365,14 @@ export function canonicalizeSecurityPath(rawPath: string): string {
   return resolved;
 }
 
-/** 跨平台安全 containment 判定（支持 darwin/win32 大小写折叠与 Windows 盘符隔离） */
+/** 跨平台安全 containment 判定（支持 darwin/win32 大小写折叠、Windows 盘符隔离与 `..foo` 合法目录名防漏判） */
 export function isSecurityPathInside(child: string, parent: string, platform: NodeJS.Platform = process.platform): boolean {
-  const pMod = platform === 'win32' ? path.win32 : path;
+  const pMod = platform === 'win32' ? path.win32 : path.posix;
   const rel = pMod.relative(
     foldPathCase(stripWindowsVerbatimPrefix(parent), platform),
     foldPathCase(stripWindowsVerbatimPrefix(child), platform),
   );
-  return rel === '' || (!rel.startsWith('..') && !pMod.isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${pMod.sep}`) && !pMod.isAbsolute(rel));
 }
 
 function pathsOverlap(a: string, b: string): boolean {
