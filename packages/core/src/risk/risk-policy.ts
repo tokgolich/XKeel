@@ -130,15 +130,14 @@ function isWindowsAbsolutePath(p: string): boolean {
   return WINDOWS_DRIVE_ABS_RE.test(s) || WINDOWS_UNC_RE.test(s);
 }
 
-/** 识别跨平台文件系统根目录（`/`、`C:\`、`C:/`、`\\server\share\` 及带 `\\?\` 前缀形式） */
+/** 识别跨平台文件系统根目录（`/`、`C:\`、`C:/`、`\\server\share\` 及带 `\\?\` 前缀形式；明确拒绝裸驱动器相对路径 `C:`） */
 export function isFilesystemRoot(p: string): boolean {
   const stripped = stripWindowsVerbatimPrefix(p.trim());
   if (!stripped) return false;
   if (/^\/+$/.test(stripped)) return true;
   if (/^[A-Za-z]:[\\/]+$/.test(stripped)) return true;
   if (/^\\\\[^\\/]+[\\/][^\\/]+[\\/]*$/.test(stripped)) return true;
-  const parsed = path.parse(stripped);
-  return parsed.root !== '' && parsed.root === stripped;
+  return false;
 }
 
 export interface NormalizePathComparisonOptions {

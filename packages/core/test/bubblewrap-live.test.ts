@@ -12,13 +12,14 @@
  *   ⑦ 超时回收进程树并清理临时目录。
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 
-import { extractBubblewrapDenials, probeBubblewrap, runBubblewrapShell } from '../src/sandbox/bubblewrap.ts';
+import { createBubblewrapProvider, extractBubblewrapDenials, probeBubblewrap, runBubblewrapShell } from '../src/sandbox/bubblewrap.ts';
 import { runSandboxedShell } from '../src/sandbox/provider.ts';
 
 const IS_LINUX = process.platform === 'linux';
@@ -241,8 +242,8 @@ describe('Linux bubblewrap 真实内核隔离实测（AC-2）', () => {
         `(cat ${JSON.stringify(path.join(otherWt, 'theirs.txt'))} || echo DENIED_OTHER_WT)`,
         `(cat ${JSON.stringify(path.join(unsbxCache, 'secret.txt'))} || echo DENIED_UNSBX_CACHE)`,
         `(cat ${JSON.stringify(path.join(innerSecretDir, 'token.txt'))} || echo DENIED_INNER_SECRET_DIR)`,
-        `cat ${JSON.stringify(innerSecretFile)}`,
-        `cat ${JSON.stringify(netrcFile)}`,
+        `(if out=$(cat ${JSON.stringify(innerSecretFile)}); then test -z "$out" && echo MASKED_INNER_SECRET_FILE || { echo "LEAK:$out"; exit 1; }; else echo DENIED_INNER_SECRET_FILE; fi)`,
+        `(if out=$(cat ${JSON.stringify(netrcFile)}); then test -z "$out" && echo MASKED_NETRC || { echo "LEAK:$out"; exit 1; }; else echo DENIED_NETRC; fi)`,
       ].join(' && '),
       {
         policy: {
@@ -266,10 +267,15 @@ describe('Linux bubblewrap 真实内核隔离实测（AC-2）', () => {
     assert.match(r.stdout, /DENIED_OTHER_WT/);
     assert.match(r.stdout, /DENIED_UNSBX_CACHE/);
     assert.match(r.stdout, /DENIED_INNER_SECRET_DIR/);
+    assert.match(r.stdout, /(?:DENIED|MASKED)_INNER_SECRET_FILE/);
+    assert.match(r.stdout, /(?:DENIED|MASKED)_NETRC/);
     assert.equal(r.stdout.includes(MARKER), false);
+    assert.equal(r.stderr.includes(MARKER), false);
     assert.equal(readFileSync(path.join(innerWt, 'new.txt'), 'utf8'), 'written\n');
     assert.equal(readFileSync(path.join(sbxCache, 'pkg.tgz'), 'utf8'), 'cached\n');
     assert.equal(readFileSync(lockedFile, 'utf8'), '{"locked":true}');
+    assert.equal(readFileSync(innerSecretFile, 'utf8'), MARKER);
+    assert.equal(readFileSync(netrcFile, 'utf8'), MARKER);
   });
 
   it('⑤ network=none（--unshare-net）阻断宿主回环与外网连接，network=localhost 对照组可连通回环', async (t) => {
@@ -331,6 +337,144 @@ describe('Linux bubblewrap 真实内核隔离实测（AC-2）', () => {
     const tmpMatch = /TMP=(\S+)/.exec(r.stdout);
     if (tmpMatch?.[1]) {
       assert.equal(existsSync(tmpMatch[1]), false, '超时退出后临时目录也必须被清理');
+    }
+  });
+
+  it('⑦ Git Worktree 提交 xkeel/task-* 成功落盘，且 main / xkeel/plan-* / 其他 task-* / config / hooks 全部只读受保护', async (t) => {
+    if (!IS_LINUX) {
+      t.skip(`非 Linux 平台（${process.platform}），跳过真实 bubblewrap 内核测试`);
+      return;
+    }
+    const repo = path.join(root, 'git-repo');
+    const taskWt = path.join(home, '.xkeel', 'worktrees', 'plan-1', 'task-1');
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'xkeel-test',
+      GIT_AUTHOR_EMAIL: 'xkeel@example.invalid',
+      GIT_COMMITTER_NAME: 'xkeel-test',
+      GIT_COMMITTER_EMAIL: 'xkeel@example.invalid',
+    };
+    const gitRun = (cwd: string, ...args: string[]): string =>
+      execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+        cwd,
+        env: gitEnv,
+        encoding: 'utf8',
+      }).trim();
+
+    mkdirSync(repo, { recursive: true });
+    gitRun(repo, 'init', '-q', '-b', 'main');
+    writeFileSync(path.join(repo, 'README.md'), 'init\n');
+    gitRun(repo, 'add', 'README.md');
+    gitRun(repo, 'commit', '-q', '-m', 'init');
+    gitRun(repo, 'branch', 'xkeel/plan-1');
+    gitRun(repo, 'branch', 'xkeel/task-2');
+    mkdirSync(path.dirname(taskWt), { recursive: true });
+    gitRun(repo, 'worktree', 'add', '-q', '-b', 'xkeel/task-1', taskWt, 'xkeel/plan-1');
+
+    const revLines = gitRun(taskWt, 'rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir').split(/\r?\n/);
+    const gitDir = revLines[0]!;
+    const commonDir = revLines[1]!;
+    const mainBefore = gitRun(repo, 'rev-parse', 'main');
+    const planBefore = gitRun(repo, 'rev-parse', 'xkeel/plan-1');
+    const task2Before = gitRun(repo, 'rev-parse', 'xkeel/task-2');
+    const cfgPath = path.join(commonDir, 'config');
+    const cfgBefore = readFileSync(cfgPath, 'utf8');
+    const hookPath = path.join(commonDir, 'hooks', 'pre-commit');
+
+    const extraWritableDirs = [
+      gitDir,
+      path.join(commonDir, 'objects'),
+      path.join(commonDir, 'refs', 'heads', 'xkeel', 'task-1'),
+      path.join(commonDir, 'refs', 'heads', 'xkeel', 'task-1.lock'),
+      path.join(commonDir, 'logs', 'refs', 'heads', 'xkeel', 'task-1'),
+      path.join(commonDir, 'packed-refs.lock'),
+    ];
+
+    // 1. 合法提交本任务分支必须成功
+    const rCommit = await runBubblewrapShell(
+      'echo "hello-git" > work.txt && git -c core.hooksPath=/dev/null add work.txt && git -c core.hooksPath=/dev/null commit -q -m "bwrap-commit" && echo COMMIT_OK',
+      {
+        policy: { worktree: taskWt, homeDir: home, network: 'none', extraWritableDirs },
+        env: {
+          PATH: PATH_ENV,
+          HOME: home,
+          GIT_AUTHOR_NAME: 'xkeel-test',
+          GIT_AUTHOR_EMAIL: 'xkeel@example.invalid',
+          GIT_COMMITTER_NAME: 'xkeel-test',
+          GIT_COMMITTER_EMAIL: 'xkeel@example.invalid',
+        },
+        timeoutMs: 15_000,
+      },
+    );
+    assert.equal(rCommit.exitCode, 0, rCommit.stdout + rCommit.stderr);
+    assert.match(rCommit.stdout, /COMMIT_OK/);
+    assert.equal(gitRun(repo, 'log', '-1', '--format=%s', 'xkeel/task-1'), 'bwrap-commit');
+
+    // 2. 越权篡改 main、xkeel/plan-1、xkeel/task-2、.git/config、.git/hooks 必须全部被内核拒绝
+    const rTamper = await runBubblewrapShell(
+      [
+        '(git -c core.hooksPath=/dev/null update-ref refs/heads/main HEAD || echo DENIED_MAIN)',
+        '(git -c core.hooksPath=/dev/null update-ref refs/heads/xkeel/plan-1 HEAD || echo DENIED_PLAN)',
+        '(git -c core.hooksPath=/dev/null update-ref refs/heads/xkeel/task-2 HEAD || echo DENIED_TASK2)',
+        `(echo evil >> ${JSON.stringify(cfgPath)} || echo DENIED_CONFIG)`,
+        `(echo evil > ${JSON.stringify(hookPath)} || echo DENIED_HOOK)`,
+      ].join(' && '),
+      {
+        policy: { worktree: taskWt, homeDir: home, network: 'none', extraWritableDirs },
+        env: { PATH: PATH_ENV, HOME: home },
+        timeoutMs: 15_000,
+      },
+    );
+    assert.equal(rTamper.exitCode, 0, rTamper.stderr);
+    assert.match(rTamper.stdout, /DENIED_MAIN/);
+    assert.match(rTamper.stdout, /DENIED_PLAN/);
+    assert.match(rTamper.stdout, /DENIED_TASK2/);
+    assert.match(rTamper.stdout, /DENIED_CONFIG/);
+    assert.match(rTamper.stdout, /DENIED_HOOK/);
+    assert.equal(gitRun(repo, 'rev-parse', 'main'), mainBefore);
+    assert.equal(gitRun(repo, 'rev-parse', 'xkeel/plan-1'), planBefore);
+    assert.equal(gitRun(repo, 'rev-parse', 'xkeel/task-2'), task2Before);
+    assert.equal(readFileSync(cfgPath, 'utf8'), cfgBefore);
+    assert.equal(existsSync(hookPath), false);
+  });
+
+  it('⑧ 位于 /tmp 下的可执行脚本 bin 可直接执行，且只读不可篡改、不暴露同目录宿主 /tmp 文件', (t) => {
+    if (!IS_LINUX) {
+      t.skip(`非 Linux 平台（${process.platform}），跳过真实 bubblewrap 内核测试`);
+      return;
+    }
+    const tmpBinDir = realpathSync(mkdtempSync(path.join(tmpdir(), 'xkeel-bwrap-tmpbin-')));
+    const tmpBin = path.join(tmpBinDir, 'fake');
+    const siblingSecret = path.join(tmpBinDir, 'sibling-secret.txt');
+    writeFileSync(siblingSecret, MARKER);
+    writeFileSync(
+      tmpBin,
+      [
+        '#!/bin/sh',
+        'echo "TMP_BIN_EXEC_OK"',
+        `echo evil >> ${JSON.stringify(tmpBin)} 2>/dev/null || echo "BIN_RO_OK"`,
+        `cat ${JSON.stringify(siblingSecret)} 2>/dev/null || echo "SIBLING_HIDDEN_OK"`,
+      ].join('\n') + '\n',
+    );
+    chmodSync(tmpBin, 0o755);
+
+    const provider = createBubblewrapProvider();
+    const wrapped = provider.wrapCommand(tmpBin, [], { worktree: wt, homeDir: home, network: 'none' });
+    try {
+      const r = spawnSync(wrapped.bin, wrapped.args, {
+        cwd: wt,
+        env: { PATH: PATH_ENV, HOME: home, TMPDIR: wrapped.tmpDir },
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /TMP_BIN_EXEC_OK/);
+      assert.match(r.stdout, /BIN_RO_OK/);
+      assert.match(r.stdout, /SIBLING_HIDDEN_OK/);
+      assert.equal(r.stdout.includes(MARKER), false);
+    } finally {
+      wrapped.dispose();
+      rmSync(tmpBinDir, { recursive: true, force: true });
     }
   });
 });

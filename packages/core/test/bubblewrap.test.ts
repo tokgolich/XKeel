@@ -557,62 +557,354 @@ describe('buildBubblewrapArgs 参数构造与安全边界', () => {
       /NUL/,
     );
 
-    // 真实文件系统软链逃逸测试：指向 ~/.ssh 的软链（含尚未创建的子路径）必须被 realpath 解析并拒绝
-    const dir = mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-bwrap-symlink-'));
-    try {
-      const fakeHome = path.join(dir, 'home');
-      const fakeWt = path.join(dir, 'wt');
-      const fakeRun = path.join(dir, 'run');
-      const sshDir = path.join(fakeHome, '.ssh');
-      mkdirSync(sshDir, { recursive: true });
-      mkdirSync(fakeWt, { recursive: true });
-      mkdirSync(fakeRun, { recursive: true });
-      writeFileSync(path.join(sshDir, 'id_rsa'), 'SECRET');
-      const sneakyLink = path.join(dir, 'sneaky-link');
-      symlinkSync(sshDir, sneakyLink);
-
-      assert.throws(
-        () =>
-          buildBubblewrapArgs(
-            {
-              worktree: fakeWt,
-              homeDir: fakeHome,
-              network: 'none',
-              isolatedReadWriteDirs: [path.join(sneakyLink, 'nonexistent-child')],
+    // 真实与模拟软链逃逸测试：指向 ~/.ssh 的软链（含尚未创建的子路径）必须被 realpath 解析并拒绝
+    assert.throws(
+      () =>
+        buildBubblewrapArgs(
+          {
+            worktree: '/workspace/wt',
+            homeDir: '/home/dev',
+            network: 'none',
+            isolatedReadWriteDirs: ['/workspace/sneaky-link/nonexistent-child'],
+          },
+          '/tmp/run',
+          '/bin/true',
+          [],
+          {
+            existsFn: () => false,
+            realpathFn: (target) => {
+              if (target === '/workspace/sneaky-link') return '/home/dev/.ssh';
+              if (target === '/workspace/sneaky-link/nonexistent-child') {
+                throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+              }
+              return target;
             },
-            fakeRun,
-            '/bin/true',
-            [],
-          ),
-        /凭据目录/,
-      );
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
+          },
+        ),
+      /凭据目录/,
+    );
+
+    // 拒绝 Windows 盘符路径（bubblewrap 仅接受 POSIX 绝对路径）
+    assert.throws(
+      () => buildBubblewrapArgs({ worktree: 'C:\\workspace\\wt', homeDir: '/home/dev', network: 'none' }, '/tmp/run', '/bin/true', [], deps),
+      /绝对路径/,
+    );
+
+    // POSIX 宿主机下额外执行真实文件系统软链逃逸测试
+    if (process.platform !== 'win32') {
+      const dir = mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-bwrap-symlink-'));
+      try {
+        const fakeHome = path.join(dir, 'home');
+        const fakeWt = path.join(dir, 'wt');
+        const fakeRun = path.join(dir, 'run');
+        const sshDir = path.join(fakeHome, '.ssh');
+        mkdirSync(sshDir, { recursive: true });
+        mkdirSync(fakeWt, { recursive: true });
+        mkdirSync(fakeRun, { recursive: true });
+        writeFileSync(path.join(sshDir, 'id_rsa'), 'SECRET');
+        const sneakyLink = path.join(dir, 'sneaky-link');
+        symlinkSync(sshDir, sneakyLink);
+
+        assert.throws(
+          () =>
+            buildBubblewrapArgs(
+              {
+                worktree: fakeWt,
+                homeDir: fakeHome,
+                network: 'none',
+                isolatedReadWriteDirs: [path.join(sneakyLink, 'nonexistent-child')],
+              },
+              fakeRun,
+              '/bin/true',
+              [],
+            ),
+          /凭据目录/,
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     }
+  });
+
+  it('位于 /tmp 下的可执行 bin 在 --tmpfs /tmp 后以单文件 --ro-bind 挂载，绝不绕过禁读清单或重叠 runTmpDir', () => {
+    const fakeBin = '/tmp/xkeel-matrix-bin-abc/fake';
+    const existingFiles = new Set([
+      fakeBin,
+      '/tmp/home/.ssh/evil-bin',
+      '/tmp/xkeel-sbx-1/tool',
+      '/tmp/link-dir/fake-link',
+      '/tmp/real-dir/fake-real',
+      '/home/dev/.ssh/id_rsa',
+    ]);
+    const existingDirs = new Set(['/tmp/some-dir', '/tmp/home/.ssh']);
+    const args = buildBubblewrapArgs(
+      { worktree: '/workspace/app', homeDir: '/home/dev', network: 'none' },
+      '/tmp/xkeel-sbx-1',
+      fakeBin,
+      ['--version'],
+      {
+        realpathFn: identityRealpath,
+        existsFn: (p) => existingFiles.has(p) || existingDirs.has(p),
+        isDirectoryFn: (p) => existingDirs.has(p),
+      },
+    );
+
+    const tmpfsIdx = findFlagSeq(args, ['--tmpfs', '/tmp']);
+    const binRoIdx = findFlagSeq(args, ['--ro-bind', fakeBin, fakeBin]);
+    assert.ok(tmpfsIdx >= 0 && binRoIdx > tmpfsIdx, '/tmp 下可执行 bin 必须在 --tmpfs /tmp 之后只读绑定');
+    assert.equal(findFlagSeq(args, ['--bind', fakeBin, fakeBin]), -1, 'bin 必须只读绑定而非可写绑定');
+    assert.equal(
+      findFlagSeq(args, ['--ro-bind', '/tmp/xkeel-matrix-bin-abc', '/tmp/xkeel-matrix-bin-abc']),
+      -1,
+      '只绑定 bin 单文件，不得暴露其父目录或宿主 /tmp 其他文件',
+    );
+
+    // /tmp 下符号链接指向 /tmp 内合法可执行文件：同时绑定真实目标与链接路径
+    const linkArgs = buildBubblewrapArgs(
+      { worktree: '/workspace/app', homeDir: '/home/dev', network: 'none' },
+      '/tmp/xkeel-sbx-1',
+      '/tmp/link-dir/fake-link',
+      [],
+      {
+        realpathFn: (p) => (p === '/tmp/link-dir/fake-link' ? '/tmp/real-dir/fake-real' : p),
+        existsFn: (p) => existingFiles.has(p),
+        isDirectoryFn: () => false,
+      },
+    );
+    assert.ok(findFlagSeq(linkArgs, ['--ro-bind', '/tmp/real-dir/fake-real', '/tmp/real-dir/fake-real']) >= 0);
+    assert.ok(findFlagSeq(linkArgs, ['--ro-bind', '/tmp/real-dir/fake-real', '/tmp/link-dir/fake-link']) >= 0);
+
+    // 落在 deniedRead 内的 /tmp 路径（含软链指向 ~/.ssh）绝不得放行
+    const deniedDirectArgs = buildBubblewrapArgs(
+      { worktree: '/workspace/app', homeDir: '/tmp/home', network: 'none' },
+      '/tmp/xkeel-sbx-1',
+      '/tmp/home/.ssh/evil-bin',
+      [],
+      {
+        realpathFn: identityRealpath,
+        existsFn: (p) => existingFiles.has(p) || existingDirs.has(p),
+        isDirectoryFn: (p) => existingDirs.has(p),
+      },
+    );
+    assert.equal(findFlagSeq(deniedDirectArgs, ['--ro-bind', '/tmp/home/.ssh/evil-bin', '/tmp/home/.ssh/evil-bin']), -1);
+
+    const deniedSymlinkArgs = buildBubblewrapArgs(
+      { worktree: '/workspace/app', homeDir: '/home/dev', network: 'none' },
+      '/tmp/xkeel-sbx-1',
+      '/tmp/link-dir/fake-link',
+      [],
+      {
+        realpathFn: (p) => (p === '/tmp/link-dir/fake-link' ? '/home/dev/.ssh/id_rsa' : p),
+        existsFn: (p) => existingFiles.has(p),
+        isDirectoryFn: () => false,
+      },
+    );
+    assert.equal(findFlagSeq(deniedSymlinkArgs, ['--ro-bind', '/home/dev/.ssh/id_rsa', '/tmp/link-dir/fake-link']), -1);
+
+    // 与 runTmpDir 重叠、指向目录、或非 /tmp 路径/相对命令名均不追加 --ro-bind
+    const inRunTmpArgs = buildBubblewrapArgs(
+      { worktree: '/workspace/app', homeDir: '/home/dev', network: 'none' },
+      '/tmp/xkeel-sbx-1',
+      '/tmp/xkeel-sbx-1/tool',
+      [],
+      { realpathFn: identityRealpath, existsFn: (p) => existingFiles.has(p), isDirectoryFn: () => false },
+    );
+    assert.equal(findFlagSeq(inRunTmpArgs, ['--ro-bind', '/tmp/xkeel-sbx-1/tool', '/tmp/xkeel-sbx-1/tool']), -1);
+
+    const dirBinArgs = buildBubblewrapArgs(
+      { worktree: '/workspace/app', homeDir: '/home/dev', network: 'none' },
+      '/tmp/xkeel-sbx-1',
+      '/tmp/some-dir',
+      [],
+      { realpathFn: identityRealpath, existsFn: (p) => existingDirs.has(p), isDirectoryFn: (p) => existingDirs.has(p) },
+    );
+    assert.equal(findFlagSeq(dirBinArgs, ['--ro-bind', '/tmp/some-dir', '/tmp/some-dir']), -1);
+
+    const relBinArgs = buildBubblewrapArgs(
+      { worktree: '/workspace/app', homeDir: '/home/dev', network: 'none' },
+      '/tmp/xkeel-sbx-1',
+      'node',
+      ['-v'],
+      { realpathFn: identityRealpath, existsFn: () => true, isDirectoryFn: () => false },
+    );
+    assert.equal(findFlagSeq(relBinArgs, ['--ro-bind', 'node', 'node']), -1);
+  });
+
+  it('Git Worktree refs/heads/xkeel/task-* 安全挂载父目录可写并立即 --ro-bind 锁定全部兄弟引用，绝不放大到 refs/heads 或 .git 根', () => {
+    const refsXkeel = '/repo/.git/refs/heads/xkeel';
+    const logsXkeel = '/repo/.git/logs/refs/heads/xkeel';
+    const existingDirs = new Set([
+      '/repo/.git',
+      '/repo/.git/worktrees/task-1',
+      '/repo/.git/objects',
+      '/repo/.git/refs/heads',
+      refsXkeel,
+      logsXkeel,
+    ]);
+    const existingFiles = new Set([
+      `${refsXkeel}/task-1`,
+      `${refsXkeel}/plan-1`,
+      `${refsXkeel}/task-2`,
+      `${logsXkeel}/task-1`,
+      `${logsXkeel}/plan-1`,
+      '/repo/.git/refs/heads/main',
+    ]);
+
+    const args = buildBubblewrapArgs(
+      {
+        worktree: '/home/dev/.xkeel/worktrees/plan-1/task-1',
+        homeDir: '/home/dev',
+        network: 'none',
+        extraWritableDirs: [
+          '/repo/.git/worktrees/task-1',
+          '/repo/.git/objects',
+          `${refsXkeel}/task-1`,
+          `${refsXkeel}/task-1.lock`,
+          `${logsXkeel}/task-1`,
+          '/repo/.git/packed-refs.lock',
+        ],
+      },
+      '/tmp/xkeel-sbx-git',
+      '/bin/sh',
+      ['-c', 'git commit -m ok'],
+      {
+        realpathFn: identityRealpath,
+        existsFn: (p) => existingDirs.has(p) || existingFiles.has(p),
+        isDirectoryFn: (p) => existingDirs.has(p),
+        readDirFn: (p) => {
+          if (p === refsXkeel) return ['task-2', 'plan-1', 'task-1'];
+          if (p === logsXkeel) return ['plan-1', 'task-1'];
+          return [];
+        },
+      },
+    );
+
+    const refsBindIdx = findFlagSeq(args, ['--bind', refsXkeel, refsXkeel]);
+    const refsPlanRoIdx = findFlagSeq(args, ['--ro-bind', `${refsXkeel}/plan-1`, `${refsXkeel}/plan-1`]);
+    const refsTask2RoIdx = findFlagSeq(args, ['--ro-bind', `${refsXkeel}/task-2`, `${refsXkeel}/task-2`]);
+    assert.ok(refsBindIdx >= 0, 'refs/heads/xkeel 父目录应挂载可写以支持 lock+rename');
+    assert.ok(refsPlanRoIdx > refsBindIdx, '兄弟引用 plan-1 必须在父目录挂载后立即锁定只读');
+    assert.ok(refsTask2RoIdx > refsBindIdx, '兄弟引用 task-2 必须在父目录挂载后立即锁定只读');
+
+    const logsBindIdx = findFlagSeq(args, ['--bind', logsXkeel, logsXkeel]);
+    const logsPlanRoIdx = findFlagSeq(args, ['--ro-bind', `${logsXkeel}/plan-1`, `${logsXkeel}/plan-1`]);
+    assert.ok(logsBindIdx >= 0, 'logs/refs/heads/xkeel 父目录应挂载可写');
+    assert.ok(logsPlanRoIdx > logsBindIdx, 'logs 兄弟条目 plan-1 必须锁定只读');
+
+    // 本任务 task-1 与 task-1.lock 不得单文件 --bind（防止 rename 触发 EBUSY）也不得 --ro-bind
+    assert.equal(findFlagSeq(args, ['--bind', `${refsXkeel}/task-1`, `${refsXkeel}/task-1`]), -1);
+    assert.equal(findFlagSeq(args, ['--ro-bind', `${refsXkeel}/task-1`, `${refsXkeel}/task-1`]), -1);
+    assert.equal(findFlagSeq(args, ['--ro-bind', `${refsXkeel}/task-1.lock`, `${refsXkeel}/task-1.lock`]), -1);
+
+    // 绝不放大挂载 .git 根、refs/heads 根或 main（保证 main / config / hooks 100% 只读）
+    assert.equal(findFlagSeq(args, ['--bind', '/repo/.git', '/repo/.git']), -1);
+    assert.equal(findFlagSeq(args, ['--bind', '/repo/.git/refs/heads', '/repo/.git/refs/heads']), -1);
+    assert.equal(findFlagSeq(args, ['--bind', '/repo/.git/refs/heads/main', '/repo/.git/refs/heads/main']), -1);
+
+    // 即使松散文件 task-1 暂不存在（如刚 pack-refs），只要父目录存在仍正常挂载并锁死兄弟条目
+    const packedArgs = buildBubblewrapArgs(
+      {
+        worktree: '/workspace/wt',
+        homeDir: '/home/dev',
+        network: 'none',
+        extraWritableDirs: [`${refsXkeel}/task-9`, `${refsXkeel}/task-9.lock`],
+      },
+      '/tmp/xkeel-sbx-git-packed',
+      '/bin/true',
+      [],
+      {
+        realpathFn: identityRealpath,
+        existsFn: (p) => p === refsXkeel || p === `${refsXkeel}/plan-1`,
+        isDirectoryFn: (p) => p === refsXkeel,
+        readDirFn: (p) => (p === refsXkeel ? ['plan-1'] : []),
+      },
+    );
+    assert.ok(findFlagSeq(packedArgs, ['--bind', refsXkeel, refsXkeel]) >= 0);
+    assert.ok(findFlagSeq(packedArgs, ['--ro-bind', `${refsXkeel}/plan-1`, `${refsXkeel}/plan-1`]) >= 0);
+
+    // 负向：refs/heads/main 或 refs/heads/xkeel/plan-1 不得触发父目录可写放大；位于禁读区内的父目录亦被忽略
+    const nonTaskArgs = buildBubblewrapArgs(
+      {
+        worktree: '/workspace/wt',
+        homeDir: '/home/dev',
+        network: 'none',
+        extraWritableDirs: [
+          '/repo/.git/refs/heads/main.lock',
+          `${refsXkeel}/plan-1.lock`,
+          '/home/dev/.xkeel/repo/.git/refs/heads/xkeel/task-1',
+        ],
+      },
+      '/tmp/xkeel-sbx-git-neg',
+      '/bin/true',
+      [],
+      {
+        realpathFn: identityRealpath,
+        existsFn: (p) => existingDirs.has(p) || p === '/home/dev/.xkeel/repo/.git/refs/heads/xkeel',
+        isDirectoryFn: () => true,
+        readDirFn: () => ['plan-1'],
+      },
+    );
+    assert.equal(findFlagSeq(nonTaskArgs, ['--bind', '/repo/.git/refs/heads', '/repo/.git/refs/heads']), -1);
+    assert.equal(findFlagSeq(nonTaskArgs, ['--bind', refsXkeel, refsXkeel]), -1);
+    assert.equal(
+      findFlagSeq(nonTaskArgs, [
+        '--bind',
+        '/home/dev/.xkeel/repo/.git/refs/heads/xkeel',
+        '/home/dev/.xkeel/repo/.git/refs/heads/xkeel',
+      ]),
+      -1,
+    );
   });
 });
 
 describe('bubblewrap wrapCommand 与 extractBubblewrapDenials', () => {
   it('wrapCommand 生成 profileSummary（不含 -- 后子命令参数）且 dispose 清理自建 tmpDir', () => {
-    const provider = createBubblewrapProvider({
+    let removedMockDir = '';
+    const mockProvider = createBubblewrapProvider({
       platform: 'linux',
       existsFn: (p) => p === BWRAP_DEFAULT_BIN,
       probeExecFn: () => ({ status: 0, stdout: '', stderr: '' }),
       realpathFn: (p) => p,
+      mkdtempFn: () => '/tmp/xkeel-sbx-mock',
+      rmDirFn: (dir) => {
+        removedMockDir = dir;
+      },
     });
 
-    const wrapped = provider.wrapCommand(
+    const mockWrapped = mockProvider.wrapCommand(
       '/bin/sh',
       ['-c', 'echo SECRET_ARG_SHOULD_NOT_APPEAR_IN_SUMMARY'],
       { worktree: '/workspace/app', homeDir: '/home/dev', network: 'none' },
     );
-    assert.equal(wrapped.bin, BWRAP_DEFAULT_BIN);
-    assert.ok(wrapped.args.includes('--unshare-net'));
-    assert.match(wrapped.profileSummary, /^\/usr\/bin\/bwrap /);
-    assert.equal(wrapped.profileSummary.includes('SECRET_ARG_SHOULD_NOT_APPEAR_IN_SUMMARY'), false);
-    assert.equal(existsSync(wrapped.tmpDir), true);
-    wrapped.dispose();
-    assert.equal(existsSync(wrapped.tmpDir), false);
+    assert.equal(mockWrapped.bin, BWRAP_DEFAULT_BIN);
+    assert.ok(mockWrapped.args.includes('--unshare-net'));
+    assert.match(mockWrapped.profileSummary, /^\/usr\/bin\/bwrap /);
+    assert.equal(mockWrapped.profileSummary.includes('SECRET_ARG_SHOULD_NOT_APPEAR_IN_SUMMARY'), false);
+    assert.equal(mockWrapped.tmpDir, '/tmp/xkeel-sbx-mock');
+    mockWrapped.dispose();
+    assert.equal(removedMockDir, '/tmp/xkeel-sbx-mock');
+
+    if (process.platform !== 'win32') {
+      const provider = createBubblewrapProvider({
+        platform: 'linux',
+        existsFn: (p) => p === BWRAP_DEFAULT_BIN,
+        probeExecFn: () => ({ status: 0, stdout: '', stderr: '' }),
+        realpathFn: (p) => p,
+      });
+
+      const wrapped = provider.wrapCommand(
+        '/bin/sh',
+        ['-c', 'echo SECRET_ARG_SHOULD_NOT_APPEAR_IN_SUMMARY'],
+        { worktree: '/workspace/app', homeDir: '/home/dev', network: 'none' },
+      );
+      assert.equal(wrapped.bin, BWRAP_DEFAULT_BIN);
+      assert.ok(wrapped.args.includes('--unshare-net'));
+      assert.match(wrapped.profileSummary, /^\/usr\/bin\/bwrap /);
+      assert.equal(wrapped.profileSummary.includes('SECRET_ARG_SHOULD_NOT_APPEAR_IN_SUMMARY'), false);
+      assert.equal(existsSync(wrapped.tmpDir), true);
+      wrapped.dispose();
+      assert.equal(existsSync(wrapped.tmpDir), false);
+    }
   });
 
   it('extractBubblewrapDenials 提取 bwrap / Read-only file system / Permission denied 并去重', () => {
