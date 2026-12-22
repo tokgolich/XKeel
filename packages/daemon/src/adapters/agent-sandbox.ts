@@ -725,25 +725,40 @@ export function resolveTurnSandboxPlan(opts: {
     );
   }
 
-  const availableSandbox = isOsSandboxConfiguredAndAvailable(osSandbox, env, platform) ? osSandbox : null;
+  const explicitlyDisabled = osSandbox === null || agentSandboxDisabledByEnv(env);
+  const avail = agentSandboxAvailability(platform);
+  const platformSandboxUnavailable = !explicitlyDisabled && !avail.available;
 
   if (spec.mode === 'manager') {
+    if (platformSandboxUnavailable) {
+      throw new SandboxUnavailableError(avail.reason ?? `当前平台 ${platform} 无可用 OS 沙箱`, {
+        kind: avail.kind,
+        ...(avail.remediation ? { remediation: avail.remediation } : {}),
+      });
+    }
+    const sandboxConfig = explicitlyDisabled ? null : osSandbox;
     return {
       effectiveMode: 'guarded',
-      useOsSandbox: availableSandbox !== null,
-      sandboxConfig: availableSandbox,
+      useOsSandbox: sandboxConfig !== null,
+      sandboxConfig,
       readOnly: true,
       cacheEnv: {},
     };
   }
 
+  if (platformSandboxUnavailable && requestedMode !== 'unsandboxed') {
+    throw new SandboxUnavailableError(avail.reason ?? `当前平台 ${platform} 无可用 OS 沙箱`, {
+      kind: avail.kind,
+      ...(avail.remediation ? { remediation: avail.remediation } : {}),
+    });
+  }
+
+  const availableSandbox = !explicitlyDisabled && avail.available ? osSandbox : null;
+
   if (requestedMode === 'auto_in_sandbox' && availableSandbox === null) {
-    const avail = agentSandboxAvailability(platform);
     const reason = agentSandboxDisabledByEnv(env)
       ? 'XKEEL_AGENT_SANDBOX=off 已关闭 OS 沙箱'
-      : !avail.available
-        ? (avail.reason ?? `当前平台 ${platform} 无可用 OS 沙箱`)
-        : '当前适配器未配置 OS 沙箱';
+      : '当前适配器未配置 OS 沙箱';
     throw new ExecutionModeRejectedError(
       tool,
       requestedMode,

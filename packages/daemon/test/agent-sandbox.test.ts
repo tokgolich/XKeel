@@ -22,11 +22,13 @@ import {
   agentSandboxAvailable,
   buildProjectCacheEnv,
   claudeProjectDirName,
+  ExecutionModeRejectedError,
   extractSandboxDenials,
   gitWritePaths,
   parseGitWritePathsOutput,
   projectCacheDirFor,
   projectCacheTierFor,
+  resolveTurnSandboxPlan,
   toolTmpDirs,
   validateExtraWritePath,
   validateProjectCacheDir,
@@ -724,6 +726,102 @@ describe('跨平台 SandboxProvider 接入、fail-closed、三端敏感目录与
     }
   });
 
+  it('resolveTurnSandboxPlan：已配置 osSandbox 但平台沙箱不可用时在 manager / guarded / auto_in_sandbox 严格 fail-closed，显式关闭保留既有语义', () => {
+    const baseSpec = {
+      turnId: 'turn-fail-closed',
+      cwd: wt,
+      env: {},
+      prompt: 'check',
+      wallClockMs: 10_000,
+    } as const;
+    const osSandbox = { protectDirs: [dataDir], dataDir };
+
+    // 1. 平台沙箱不可用（如 freebsd 或未就绪的 win32）且未显式关闭：manager / guarded / auto_in_sandbox 全部抛 SandboxUnavailableError
+    for (const platform of ['freebsd', 'win32'] as const) {
+      assert.throws(
+        () =>
+          resolveTurnSandboxPlan({
+            tool: 'claude',
+            spec: { ...baseSpec, mode: 'manager' },
+            osSandbox,
+            env: {},
+            platform,
+          }),
+        (err: unknown) => err instanceof SandboxUnavailableError && Boolean(err.remediation),
+        `${platform} manager 不得静默降级为无沙箱`,
+      );
+      for (const executionMode of ['guarded', 'auto_in_sandbox'] as const) {
+        assert.throws(
+          () =>
+            resolveTurnSandboxPlan({
+              tool: 'claude',
+              spec: { ...baseSpec, mode: 'employee', executionMode },
+              osSandbox,
+              env: {},
+              platform,
+            }),
+          (err: unknown) => err instanceof SandboxUnavailableError && Boolean(err.remediation),
+          `${platform} ${executionMode} 不得静默降级为无沙箱`,
+        );
+      }
+
+      // 显式授权 unsandboxed 的员工轮次不依赖 OS 沙箱，正常放行
+      const unsbxPlan = resolveTurnSandboxPlan({
+        tool: 'claude',
+        spec: { ...baseSpec, mode: 'employee', executionMode: 'unsandboxed' },
+        osSandbox,
+        env: {},
+        platform,
+      });
+      assert.equal(unsbxPlan.effectiveMode, 'unsandboxed');
+      assert.equal(unsbxPlan.useOsSandbox, false);
+      assert.equal(unsbxPlan.sandboxConfig, null);
+    }
+
+    // 2. 显式关闭（osSandbox=null 或 XKEEL_AGENT_SANDBOX=off）：保留既有行为（manager/guarded 关闭沙箱，auto_in_sandbox 抛 ExecutionModeRejectedError）
+    const offByEnvMgr = resolveTurnSandboxPlan({
+      tool: 'claude',
+      spec: { ...baseSpec, mode: 'manager' },
+      osSandbox,
+      env: { XKEEL_AGENT_SANDBOX: 'off' },
+      platform: 'freebsd',
+    });
+    assert.equal(offByEnvMgr.useOsSandbox, false);
+    assert.equal(offByEnvMgr.readOnly, true);
+
+    const offByNullGuarded = resolveTurnSandboxPlan({
+      tool: 'claude',
+      spec: { ...baseSpec, mode: 'employee', executionMode: 'guarded' },
+      osSandbox: null,
+      env: {},
+      platform: 'freebsd',
+    });
+    assert.equal(offByNullGuarded.useOsSandbox, false);
+
+    assert.throws(
+      () =>
+        resolveTurnSandboxPlan({
+          tool: 'claude',
+          spec: { ...baseSpec, mode: 'employee', executionMode: 'auto_in_sandbox' },
+          osSandbox,
+          env: { XKEEL_AGENT_SANDBOX: 'off' },
+          platform: 'freebsd',
+        }),
+      ExecutionModeRejectedError,
+    );
+    assert.throws(
+      () =>
+        resolveTurnSandboxPlan({
+          tool: 'claude',
+          spec: { ...baseSpec, mode: 'employee', executionMode: 'auto_in_sandbox' },
+          osSandbox: null,
+          env: {},
+          platform: 'freebsd',
+        }),
+      ExecutionModeRejectedError,
+    );
+  });
+
   it('三端敏感目录校验、isFilesystemRoot、toolTmpDirs 与 CRLF gitWritePaths', () => {
     const linuxHome = path.join(root, 'linux-home');
     mkdirSync(linuxHome, { recursive: true });
@@ -928,6 +1026,7 @@ describe('process.ts 跨平台环境变量、Windows .cmd 解析与进程树终�
     ].join('\r\n');
 
     const files = new Map<string, string>([
+      [`${npmBin}\\claude`, '#!/bin/sh\n# npm POSIX shim\n'],
       [claudeCmd, npmV10Shim],
       [claudeEntry, '// cli entry'],
     ]);
@@ -941,6 +1040,20 @@ describe('process.ts 跨平台环境变量、Windows .cmd 解析与进程树终�
     assert.deepEqual(resolvedClaude, {
       bin: 'C:\\Program Files\\nodejs\\node.exe',
       args: [claudeEntry, '--print', 'hello & calc.exe'],
+      via: 'cmd-node-shim',
+    });
+
+    // 2b. 显式带路径但无扩展名（同目录同时存在 POSIX 无扩展名 claude 与 claude.cmd）：必须优先按 PATHEXT 命中 claude.cmd
+    const resolvedPathNoExt = resolveSpawnCommand(`${npmBin}\\claude`, ['--version'], {
+      platform: 'win32',
+      env: { PATHEXT: '.COM;.EXE;.BAT;.CMD' },
+      nodeBin: 'C:\\Program Files\\nodejs\\node.exe',
+      existsFn: (p) => files.has(p),
+      readFileFn: (p) => files.get(p) ?? '',
+    });
+    assert.deepEqual(resolvedPathNoExt, {
+      bin: 'C:\\Program Files\\nodejs\\node.exe',
+      args: [claudeEntry, '--version'],
       via: 'cmd-node-shim',
     });
 
@@ -965,8 +1078,8 @@ describe('process.ts 跨平台环境变量、Windows .cmd 解析与进程树终�
       via: 'cmd-node-shim',
     });
 
-    // 4. 无法解析为 Node wrapper 的自定义 .cmd：干净参数受控走 ComSpec /d /s /c，危险元字符直接拒绝
-    const customCmd = 'C:\\tools\\custom.cmd';
+    // 4. 无法解析为 Node wrapper 的自定义 .cmd：干净参数受控走 ComSpec /d /s /c，危险元字符/括号/尾部反斜杠与非法 ComSpec 直接拒绝
+    const customCmd = 'C:\\Program Files (x86)\\tools\\custom.cmd';
     const resolvedFallback = resolveSpawnCommand(customCmd, ['--version', 'safe arg'], {
       platform: 'win32',
       env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
@@ -975,12 +1088,22 @@ describe('process.ts 跨平台环境变量、Windows .cmd 解析与进程树终�
     });
     assert.deepEqual(resolvedFallback, {
       bin: 'C:\\Windows\\System32\\cmd.exe',
-      args: ['/d', '/s', '/c', '"C:\\tools\\custom.cmd --version "safe arg""'],
+      args: ['/d', '/s', '/c', '""C:\\Program Files (x86)\\tools\\custom.cmd" --version "safe arg""'],
       via: 'comspec-fallback',
       windowsVerbatimArguments: true,
     });
 
-    for (const badArg of ['a & calc.exe', 'a | whoami', 'a\ncalc', '%COMSPEC%', '"injected"']) {
+    for (const badArg of [
+      'a & calc.exe',
+      'a | whoami',
+      'a\ncalc',
+      '%COMSPEC%',
+      '"injected"',
+      'foo(bar)',
+      ') & calc',
+      'C:\\my dir\\',
+      'C:\\dir\\',
+    ]) {
       assert.throws(
         () =>
           resolveSpawnCommand(customCmd, [badArg], {
@@ -990,6 +1113,20 @@ describe('process.ts 跨平台环境变量、Windows .cmd 解析与进程树终�
           }),
         /拒绝经 ComSpec/,
         `必须拒绝危险 ComSpec 参数：${badArg}`,
+      );
+    }
+
+    for (const badComSpec of ['C:\\Windows\\System32\\cmd.exe\ncalc', 'C:\\cmd.exe & calc']) {
+      assert.throws(
+        () =>
+          resolveSpawnCommand(customCmd, ['--version'], {
+            platform: 'win32',
+            env: { ComSpec: badComSpec },
+            existsFn: (p) => p === customCmd,
+            readFileFn: () => '@echo off\r\nC:\\tools\\custom.exe %*\r\n',
+          }),
+        /ComSpec 环境变量含非法/,
+        `必须拒绝非法 ComSpec：${JSON.stringify(badComSpec)}`,
       );
     }
   });

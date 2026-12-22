@@ -156,12 +156,12 @@ describe('SleepGuard（AC-7 防休眠守护）', () => {
     assert.match(stMissing.warning ?? '', /未找到/);
   });
 
-  it('Linux systemd-inhibit 启动（绑定 watchPid 防孤儿）、幂等计数、释放与缺失降级', () => {
-    const spawned: Array<{ bin: string; args: readonly string[]; child: FakeChild }> = [];
+  it('Linux systemd-inhibit 启动（独立进程组 + trap + 绑定 watchPid 防孤儿）、幂等计数、整组释放与缺失降级', () => {
+    const spawned: Array<{ bin: string; args: readonly string[]; detached?: boolean; child: FakeChild }> = [];
     let nextPid = 70001;
-    const spawnFn: SleepGuardSpawnFn = (bin, args) => {
+    const spawnFn: SleepGuardSpawnFn = (bin, args, opts) => {
       const child = new FakeChild(nextPid++);
-      spawned.push({ bin, args, child });
+      spawned.push({ bin, args, ...(opts.detached !== undefined ? { detached: opts.detached } : {}), child });
       return child;
     };
 
@@ -179,6 +179,7 @@ describe('SleepGuard（AC-7 防休眠守护）', () => {
     assert.equal(s1.pid, 70001);
     assert.equal(spawned.length, 1);
     assert.equal(spawned[0]!.bin, DEFAULT_SYSTEMD_INHIBIT_BIN);
+    assert.equal(spawned[0]!.detached, true, 'Linux systemd-inhibit 必须独立进程组启动以回收 /bin/sh 与 sleep 子树');
     assert.deepEqual(spawned[0]!.args, [
       '--what=idle:sleep',
       '--who=XKeel',
@@ -187,11 +188,11 @@ describe('SleepGuard（AC-7 防休眠守护）', () => {
       '--',
       '/bin/sh',
       '-c',
-      'while kill -0 4321 2>/dev/null; do sleep 5; done',
+      "trap 'exit 0' TERM INT; while kill -0 4321 2>/dev/null; do sleep 5; done",
     ]);
     assert.equal(spawned[0]!.child.unreffed, true);
 
-    // 幂等防重复启动，归 0 与 releaseAll 终止释放
+    // 幂等防重复启动，归 0 与 releaseAll 终止释放（自定义 spawnFn 未注入 killGroupFn 时保持 child.kill 兼容）
     assert.equal(guard.sync(3).pid, 70001);
     assert.equal(spawned.length, 1);
     const s0 = guard.sync(0);
@@ -204,6 +205,31 @@ describe('SleepGuard（AC-7 防休眠守护）', () => {
     assert.deepEqual(spawned[1]!.child.kills, ['SIGTERM']);
     assert.equal(guard.status().active, false);
 
+    // 注入 killGroupFn：优先终止整个进程组 -pid，killGroupFn 抛错时回退 child.kill('SIGTERM')
+    const groupKills: Array<{ pgid: number; sig: NodeJS.Signals }> = [];
+    let failGroupKill = false;
+    const pgGuard = new SleepGuard({
+      platform: 'linux',
+      watchPid: 4321,
+      existsFn: (p) => p === DEFAULT_SYSTEMD_INHIBIT_BIN,
+      spawnFn,
+      killGroupFn: (pgid, sig) => {
+        groupKills.push({ pgid, sig });
+        if (failGroupKill) throw new Error('ESRCH mock');
+      },
+    });
+    const pgStart = pgGuard.sync(1);
+    assert.equal(pgStart.pid, 70003);
+    pgGuard.releaseAll();
+    assert.deepEqual(groupKills, [{ pgid: -70003, sig: 'SIGTERM' }]);
+    assert.deepEqual(spawned[2]!.child.kills, [], '进程组终止成功时无需再调单进程 kill');
+
+    failGroupKill = true;
+    pgGuard.sync(1);
+    pgGuard.sync(0);
+    assert.deepEqual(groupKills.at(-1), { pgid: -70004, sig: 'SIGTERM' });
+    assert.deepEqual(spawned[3]!.child.kills, ['SIGTERM'], '进程组终止失败时必须回退 child.kill');
+
     // 可通过 PATH 找到非默认位置的 systemd-inhibit
     const pathGuard = new SleepGuard({
       platform: 'linux',
@@ -213,7 +239,7 @@ describe('SleepGuard（AC-7 防休眠守护）', () => {
       spawnFn,
     });
     assert.equal(pathGuard.sync(1).active, true);
-    assert.equal(spawned[2]!.bin, '/opt/systemd/bin/systemd-inhibit');
+    assert.equal(spawned[4]!.bin, '/opt/systemd/bin/systemd-inhibit');
 
     // 缺失 systemd-inhibit 时优雅降级返回 supported: false + 明确告警
     let missingCalls = 0;

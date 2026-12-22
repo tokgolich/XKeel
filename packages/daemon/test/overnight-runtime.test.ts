@@ -470,6 +470,79 @@ describe('AC-8.1 两阶段睡前就绪检查（pre_dispatch / pre_execute）', (
     assert.equal(linuxDesktopPeripheral.source, 'ac');
     assert.equal(linuxDesktopPeripheral.batteryPercent, null);
 
+    // 3b. Linux 空电池槽（present=0）必须跳过，判为台式机 AC
+    const linuxEmptyBay = readLinuxPowerStatus(
+      mockSysfs({
+        'BAT0/type': 'Battery\n',
+        'BAT0/present': '0\n',
+        'BAT0/capacity': '0\n',
+        'BAT0/status': 'Discharging\n',
+      }),
+    );
+    assert.equal(linuxEmptyBay.source, 'ac');
+    assert.equal(linuxEmptyBay.batteryPercent, null);
+
+    // 3c. Linux 现代 USB-C PD 笔记本：空闲端口 online=0 不计离线，接通的 USB_PD/USB_C online=1 计 AC；scope=Device 外设不误判 AC
+    const linuxUsbPdAc = readLinuxPowerStatus(
+      mockSysfs({
+        'ucsi-source-psy-0/type': 'USB_PD\n',
+        'ucsi-source-psy-0/online': '0\n',
+        'ucsi-source-psy-1/type': 'USB_PD\n',
+        'ucsi-source-psy-1/online': '1\n',
+        'BAT0/type': 'Battery\n',
+        'BAT0/present': '1\n',
+        'BAT0/capacity': '76\n',
+        'BAT0/status': 'Charging\n',
+      }),
+    );
+    assert.equal(linuxUsbPdAc.source, 'ac');
+    assert.equal(linuxUsbPdAc.batteryPercent, 76);
+
+    const linuxUsbPdUnplugged = readLinuxPowerStatus(
+      mockSysfs({
+        'ucsi-source-psy-0/type': 'USB_C\n',
+        'ucsi-source-psy-0/online': '0\n',
+        'usb_mouse_dock/type': 'USB_PD\n',
+        'usb_mouse_dock/scope': 'Device\n',
+        'usb_mouse_dock/online': '1\n',
+        'BAT0/type': 'Battery\n',
+        'BAT0/present': '1\n',
+        'BAT0/capacity': '49\n',
+        'BAT0/status': 'Discharging\n',
+      }),
+    );
+    assert.equal(linuxUsbPdUnplugged.source, 'battery');
+    assert.equal(linuxUsbPdUnplugged.batteryPercent, 49);
+
+    // 3d. Linux 充电阈值保护（Not charging，且空闲 USB_PD online=0 不误报离线）→ 判为 AC；双电池中一块 Discharging 仍判 battery
+    const linuxThresholdAc = readLinuxPowerStatus(
+      mockSysfs({
+        'ucsi-source-psy-0/type': 'USB_PD_DRP\n',
+        'ucsi-source-psy-0/online': '0\n',
+        'BAT0/type': 'Battery\n',
+        'BAT0/present': '1\n',
+        'BAT0/capacity': '80\n',
+        'BAT0/status': 'Not charging\n',
+      }),
+    );
+    assert.equal(linuxThresholdAc.source, 'ac');
+    assert.equal(linuxThresholdAc.batteryPercent, 80);
+
+    const linuxDualBattDischarging = readLinuxPowerStatus(
+      mockSysfs({
+        'BAT0/type': 'Battery\n',
+        'BAT0/present': '1\n',
+        'BAT0/capacity': '80\n',
+        'BAT0/status': 'Not charging\n',
+        'BAT1/type': 'Battery\n',
+        'BAT1/present': '1\n',
+        'BAT1/capacity': '60\n',
+        'BAT1/status': 'Discharging\n',
+      }),
+    );
+    assert.equal(linuxDualBattDischarging.source, 'battery');
+    assert.equal(linuxDualBattDischarging.batteryPercent, 70);
+
     // 4. Linux /sys/class/power_supply 缺失 → 优雅返回 unknown
     const linuxMissing = readLinuxPowerStatus({
       readdirFn: () => {

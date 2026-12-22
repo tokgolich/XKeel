@@ -137,11 +137,13 @@ export function parsePmsetBattOutput(stdout: string): ReadinessPowerStatus {
   return { source, batteryPercent, raw: trimmed.slice(0, 300) };
 }
 
+const LINUX_USB_AC_TYPES = new Set(['usb', 'usb_pd', 'usb_c', 'usb_dcp', 'usb_cdp', 'usb_pd_drp']);
+
 /**
  * 读取 Linux `/sys/class/power_supply/` 电源状态（支持目录与读取函数注入，零副作用单测）：
- * - 任一 `type === 'Mains'` 设备 `online === '1'` 判为 AC 供电；
- * - 无任何系统级 `Battery` 设备（排除 `scope === 'Device'` 外设电池）时判为台式机 AC 供电，避免误报电池告警；
- * - 存在系统级 `Battery` 且 `Mains` 离线或电池处于 `Discharging` 时判为电池供电并附电量百分比。
+ * - 任一非 `Device` 作用域的 `Mains` 或 USB-C PD 供电（`USB`/`USB_PD`/`USB_C`/`USB_DCP`/`USB_CDP`/`USB_PD_DRP`）`online === '1'` 判为 AC 供电；
+ * - 跳过 `scope === 'Device'` 外设电源与 `present === '0'` 空电池槽/虚拟电池；无在位系统级 `Battery` 时判为台式机 AC 供电，避免误报电池告警；
+ * - 存在系统级在位电池时：任一电池 `Discharging` 判为电池供电；否则处于 `Charging`/`Full`/`Not charging`（充电阈值保护）判为 AC 供电；其余依据 `Mains` 离线判电池供电。
  */
 export function readLinuxPowerStatus(deps: LinuxPowerSupplyDeps = {}): ReadinessPowerStatus {
   const dir = deps.powerSupplyDir ?? DEFAULT_LINUX_POWER_SUPPLY_DIR;
@@ -163,11 +165,11 @@ export function readLinuxPowerStatus(deps: LinuxPowerSupplyDeps = {}): Readiness
     return { source: 'unknown', batteryPercent: null };
   }
 
-  let mainsOnline = false;
+  let acOnline = false;
   let mainsOffline = false;
   let hasSystemBattery = false;
   let batteryDischarging = false;
-  let batteryChargingOrFull = false;
+  let batteryOnAcStatus = false;
   const batteryCapacities: number[] = [];
   const rawParts: string[] = [];
 
@@ -176,18 +178,28 @@ export function readLinuxPowerStatus(deps: LinuxPowerSupplyDeps = {}): Readiness
     const devType = tryRead(path.join(devDir, 'type'));
     if (!devType) continue;
     const typeLower = devType.toLowerCase();
+    const scope = tryRead(path.join(devDir, 'scope'));
+    if (scope && scope.toLowerCase() === 'device') continue;
 
     if (typeLower === 'mains') {
       const online = tryRead(path.join(devDir, 'online'));
       rawParts.push(`${name}:Mains=${online ?? '?'}`);
-      if (online === '1') mainsOnline = true;
+      if (online === '1') acOnline = true;
       else if (online === '0') mainsOffline = true;
       continue;
     }
 
+    if (LINUX_USB_AC_TYPES.has(typeLower)) {
+      const online = tryRead(path.join(devDir, 'online'));
+      rawParts.push(`${name}:${devType}=${online ?? '?'}`);
+      if (online === '1') acOnline = true;
+      // 空闲 USB-C 端口 online=0 属常态，不记为 mainsOffline
+      continue;
+    }
+
     if (typeLower === 'battery') {
-      const scope = tryRead(path.join(devDir, 'scope'));
-      if (scope && scope.toLowerCase() === 'device') continue;
+      const present = tryRead(path.join(devDir, 'present'));
+      if (present === '0') continue;
       hasSystemBattery = true;
       const capStr = tryRead(path.join(devDir, 'capacity'));
       const statusStr = tryRead(path.join(devDir, 'status'));
@@ -196,7 +208,7 @@ export function readLinuxPowerStatus(deps: LinuxPowerSupplyDeps = {}): Readiness
       if (statusStr) {
         const stLower = statusStr.toLowerCase();
         if (stLower === 'discharging') batteryDischarging = true;
-        else if (stLower === 'charging' || stLower === 'full') batteryChargingOrFull = true;
+        else if (stLower === 'charging' || stLower === 'full' || stLower === 'not charging') batteryOnAcStatus = true;
       }
       rawParts.push(`${name}:Battery=${cap !== null ? `${cap}%` : '?'}${statusStr ? `(${statusStr})` : ''}`);
     }
@@ -208,17 +220,20 @@ export function readLinuxPowerStatus(deps: LinuxPowerSupplyDeps = {}): Readiness
       : null;
   const raw = rawParts.join(', ').slice(0, 300);
 
-  if (mainsOnline) {
+  if (acOnline) {
     return { source: 'ac', batteryPercent, ...(raw ? { raw } : {}) };
   }
   if (!hasSystemBattery) {
     return { source: 'ac', batteryPercent: null, raw: raw || 'desktop (no battery)' };
   }
-  if (mainsOffline || batteryDischarging) {
+  if (batteryDischarging) {
     return { source: 'battery', batteryPercent, ...(raw ? { raw } : {}) };
   }
-  if (batteryChargingOrFull) {
+  if (batteryOnAcStatus) {
     return { source: 'ac', batteryPercent, ...(raw ? { raw } : {}) };
+  }
+  if (mainsOffline) {
+    return { source: 'battery', batteryPercent, ...(raw ? { raw } : {}) };
   }
   return { source: 'unknown', batteryPercent, ...(raw ? { raw } : {}) };
 }

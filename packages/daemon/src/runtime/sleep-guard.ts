@@ -35,12 +35,13 @@ export interface SleepGuardChild {
 export type SleepGuardSpawnFn = (
   bin: string,
   args: readonly string[],
-  opts: { readonly stdio: 'ignore'; readonly windowsHide?: boolean },
+  opts: { readonly stdio: 'ignore'; readonly windowsHide?: boolean; readonly detached?: boolean },
 ) => SleepGuardChild;
 
 export interface SleepGuardOptions {
   readonly platform?: NodeJS.Platform;
   readonly spawnFn?: SleepGuardSpawnFn;
+  readonly killGroupFn?: (pgid: number, signal: NodeJS.Signals) => void;
   readonly caffeinateBin?: string;
   readonly systemdInhibitBin?: string;
   readonly winHelperBin?: string;
@@ -50,7 +51,11 @@ export interface SleepGuardOptions {
 }
 
 const defaultSpawn: SleepGuardSpawnFn = (bin, args, opts) =>
-  spawn(bin, [...args], { stdio: opts.stdio, windowsHide: opts.windowsHide ?? true });
+  spawn(bin, [...args], {
+    stdio: opts.stdio,
+    windowsHide: opts.windowsHide ?? true,
+    ...(opts.detached ? { detached: true } : {}),
+  });
 
 function getEnvCaseInsensitive(env: NodeJS.ProcessEnv, key: string): string | undefined {
   const exact = env[key];
@@ -123,6 +128,7 @@ interface GuardBackend {
   readonly bin: string;
   readonly buildArgs: (watchPid: number) => string[];
   readonly windowsHide?: boolean;
+  readonly detached?: boolean;
 }
 
 function resolveBackend(opts: SleepGuardOptions, platform: NodeJS.Platform): {
@@ -171,8 +177,9 @@ function resolveBackend(opts: SleepGuardOptions, platform: NodeJS.Platform): {
           '--',
           '/bin/sh',
           '-c',
-          `while kill -0 ${pid} 2>/dev/null; do sleep 5; done`,
+          `trap 'exit 0' TERM INT; while kill -0 ${pid} 2>/dev/null; do sleep 5; done`,
         ],
+        detached: true,
       },
     };
   }
@@ -209,6 +216,8 @@ function resolveBackend(opts: SleepGuardOptions, platform: NodeJS.Platform): {
 export class SleepGuard {
   private readonly platform: NodeJS.Platform;
   private readonly spawnFn: SleepGuardSpawnFn;
+  private readonly usesCustomSpawn: boolean;
+  private readonly killGroupFn: ((pgid: number, signal: NodeJS.Signals) => void) | undefined;
   private readonly watchPid: number;
   private readonly backend: GuardBackend | null;
   private readonly supported: boolean;
@@ -220,7 +229,9 @@ export class SleepGuard {
 
   constructor(opts: SleepGuardOptions = {}) {
     this.platform = opts.platform ?? process.platform;
+    this.usesCustomSpawn = opts.spawnFn !== undefined;
     this.spawnFn = opts.spawnFn ?? defaultSpawn;
+    this.killGroupFn = opts.killGroupFn;
     const rawPid = opts.watchPid ?? process.pid;
     if (!Number.isSafeInteger(rawPid) || rawPid <= 0) {
       throw new Error(`watchPid 必须为正整数：${String(rawPid)}`);
@@ -253,8 +264,11 @@ export class SleepGuard {
 
     const { backend } = this;
     const args = backend.buildArgs(this.watchPid);
-    const spawnOpts: { readonly stdio: 'ignore'; readonly windowsHide?: boolean } =
-      backend.windowsHide !== undefined ? { stdio: 'ignore', windowsHide: backend.windowsHide } : { stdio: 'ignore' };
+    const spawnOpts: { readonly stdio: 'ignore'; readonly windowsHide?: boolean; readonly detached?: boolean } = {
+      stdio: 'ignore',
+      ...(backend.windowsHide !== undefined ? { windowsHide: backend.windowsHide } : {}),
+      ...(backend.detached ? { detached: true } : {}),
+    };
     try {
       const child = this.spawnFn(backend.bin, args, spawnOpts);
       this.child = child;
@@ -299,6 +313,14 @@ export class SleepGuard {
     const current = this.child;
     this.child = null;
     if (!current) return;
+    if (this.backend?.detached && current.pid && current.pid > 0 && (!this.usesCustomSpawn || this.killGroupFn)) {
+      try {
+        (this.killGroupFn ?? process.kill)(-current.pid, 'SIGTERM');
+        return;
+      } catch {
+        // 进程组已退出或不可用，回退到单进程终止
+      }
+    }
     try {
       current.kill('SIGTERM');
     } catch {

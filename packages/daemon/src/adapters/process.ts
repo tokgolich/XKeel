@@ -86,8 +86,10 @@ export function agentEnv(extra: Readonly<Record<string, string>>, source: NodeJS
 const CMD_OR_BAT_RE = /\.(?:cmd|bat)$/i;
 const WINDOWS_EXEC_EXT_RE = /\.(?:exe|cmd|bat|com)$/i;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-/** ComSpec 受控回退时拒绝的危险控制符与 cmd.exe 元字符（防止命令注入与引号逃逸） */
-const CMD_UNSAFE_ARG_RE = /[\u0000-\u001f\u007f"&|<>^%!]/;
+/** ComSpec 受控回退时目标路径拒绝的危险字符（允许路径中的括号如 `Program Files (x86)`，通过外层强制加双引号隔离） */
+const CMD_UNSAFE_TARGET_RE = /[\u0000-\u001f\u007f"&|<>^%!]/;
+/** ComSpec 受控回退时参数拒绝的危险控制符与 cmd.exe 元字符（含代码块分组符 `(` `)`，防止命令注入与引号逃逸） */
+const CMD_UNSAFE_ARG_RE = /[\u0000-\u001f\u007f"&|<>^%!()]/;
 const SAFE_NODE_FLAG_RE = /^--[A-Za-z0-9][A-Za-z0-9._=-]*$/;
 
 export interface ResolveSpawnCommandOptions {
@@ -120,7 +122,6 @@ function resolveWindowsCandidatePath(
   const hasSepOrDrive = bin.includes('\\') || bin.includes('/') || /^[A-Za-z]:/.test(bin);
   if (hasSepOrDrive) {
     if (CMD_OR_BAT_RE.test(bin)) return bin;
-    if (existsFn(bin)) return bin;
     if (!WINDOWS_EXEC_EXT_RE.test(bin)) {
       for (const ext of pathExts) {
         const candidate = `${bin}${ext.toLowerCase()}`;
@@ -129,6 +130,7 @@ function resolveWindowsCandidatePath(
         if (candidateOrig !== candidate && existsFn(candidateOrig)) return candidateOrig;
       }
     }
+    if (existsFn(bin)) return bin;
     return null;
   }
 
@@ -165,7 +167,7 @@ function parseNodeCmdWrapper(
   const cmdDir = path.win32.dirname(cmdPath);
   const usesNodeProg =
     /SET\s+"?_prog=(?:[^"\r\n]*[\\/])?node(?:\.exe)?"?/i.test(content) ||
-    /IF\s+EXIST\s+"%~?dp0[\\/]+node\.exe"/i.test(content);
+    /IF\s+EXIST\s+"%(?:~dp0|dp0%)[\\/]+node\.exe"/i.test(content);
 
   // 匹配 node 调用行（支持 `"%_prog%"`、`"%~dp0\node.exe"`、`"%dp0%\node.exe"`、直接 `node` / `node.exe`）
   const invokeRe =
@@ -215,8 +217,8 @@ function parseNodeCmdWrapper(
   return { nodeBin, nodeFlags: matched.flags, scriptPath: resolvedScript };
 }
 
-function quoteCmdToken(token: string): string {
-  return /\s/.test(token) || token === '' ? `"${token}"` : token;
+function quoteCmdToken(token: string, forceQuote = false): string {
+  return forceQuote || /\s/.test(token) || /[()]/.test(token) || token === '' ? `"${token}"` : token;
 }
 
 /**
@@ -271,17 +273,24 @@ export function resolveSpawnCommand(
     // 读取或解析 wrapper 失败时进入受控 ComSpec 校验回退
   }
 
-  if (CMD_UNSAFE_ARG_RE.test(target)) {
+  if (CMD_UNSAFE_TARGET_RE.test(target) || target.endsWith('\\')) {
     throw new Error(`拒绝经 ComSpec 启动含危险字符的批处理路径：${JSON.stringify(target)}`);
   }
   for (const arg of args) {
     if (CMD_UNSAFE_ARG_RE.test(arg)) {
       throw new Error(`拒绝经 ComSpec 启动含危险控制字符或 cmd 元字符的参数：${JSON.stringify(arg)}`);
     }
+    if (arg.endsWith('\\')) {
+      throw new Error(`拒绝经 ComSpec 启动含尾部反斜杠引号逃逸风险的参数：${JSON.stringify(arg)}`);
+    }
   }
 
-  const comSpec = getEnvCaseInsensitive(env, 'ComSpec') || 'C:\\Windows\\System32\\cmd.exe';
-  const innerLine = [quoteCmdToken(target), ...args.map(quoteCmdToken)].join(' ');
+  const rawComSpec = getEnvCaseInsensitive(env, 'ComSpec')?.trim();
+  const comSpec = rawComSpec || 'C:\\Windows\\System32\\cmd.exe';
+  if (CONTROL_CHAR_RE.test(comSpec) || CMD_UNSAFE_TARGET_RE.test(comSpec)) {
+    throw new Error(`ComSpec 环境变量含非法控制字符或危险字符：${JSON.stringify(comSpec)}`);
+  }
+  const innerLine = [quoteCmdToken(target), ...args.map((a) => quoteCmdToken(a))].join(' ');
   return {
     bin: comSpec,
     args: ['/d', '/s', '/c', `"${innerLine}"`],
