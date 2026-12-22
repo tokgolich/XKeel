@@ -1,4 +1,4 @@
-name: XKeel macOS Release
+name: XKeel Desktop Release
 
 on:
   push:
@@ -18,10 +18,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build macOS arm64 DMG
-    runs-on: macos-15
-    timeout-minutes: 60
+  prepare:
+    name: Prepare release metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     defaults:
@@ -30,7 +30,7 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
-      artifact_name: ${{ steps.meta.outputs.artifact_name }}
+      commit_sha: ${{ steps.verify.outputs.commit_sha }}
     steps:
       - name: Resolve and validate release tag
         id: meta
@@ -50,19 +50,29 @@ jobs:
             exit 1
           fi
 
-          if [[ ! "${TAG}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-            echo "::error::发布标签格式非法（须严格匹配 v<major>.<minor>.<patch>）：${TAG}"
+          if [[ ! "${TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::发布标签格式非法（须严格匹配无前导零的 v<major>.<minor>.<patch>）：${TAG}"
             exit 1
           fi
 
           VERSION="${TAG#v}"
-          ARTIFACT_NAME="XKeel-release-macOS-arm64-${VERSION}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           {
             echo "tag=${TAG}"
             echo "version=${VERSION}"
-            echo "artifact_name=${ARTIFACT_NAME}"
           } >> "${GITHUB_OUTPUT}"
           echo "已解析发布标签：tag=${TAG} version=${VERSION}"
+
+      - name: Pre-check release does not already exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" --repo "${GH_REPO}" >/dev/null 2>&1; then
+            echo "::error::GitHub Release ${TAG} 已存在，提前中止构建，拒绝静默覆盖。"
+            exit 1
+          fi
 
       - name: Checkout release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -76,14 +86,15 @@ jobs:
           node-version: '26.13.0'
           package-manager-cache: false
 
-      - name: Verify tag matches package.json version
+      - name: Verify tag matches package.json version and pin commit
+        id: verify
         env:
           TAG: ${{ steps.meta.outputs.tag }}
           EXPECTED_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
           PKG_VERSION="$(node --input-type=module -e "import { readFileSync } from 'node:fs'; const p = JSON.parse(readFileSync('package.json', 'utf8')); if (typeof p.version !== 'string') process.exit(1); process.stdout.write(p.version);")"
-          if [[ ! "${PKG_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [[ ! "${PKG_VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "::error::根 package.json 的 version 格式非法：${PKG_VERSION}"
             exit 1
           fi
@@ -91,12 +102,91 @@ jobs:
             echo "::error::发布标签与根 package.json 版本不一致：tag=${TAG} (expected=${EXPECTED_VERSION}) != package.json=${PKG_VERSION}"
             exit 1
           fi
-          echo "版本一致性初检通过：tag=${TAG} package.json=${PKG_VERSION}"
 
-      - name: Prepare toolchain
+          COMMIT_SHA="$(git rev-parse HEAD)"
+          if [[ ! "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::无法获取合法的 40 位提交 SHA：${COMMIT_SHA}"
+            exit 1
+          fi
+
+          echo "commit_sha=${COMMIT_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "版本一致性与提交锁定通过：tag=${TAG} package.json=${PKG_VERSION} commit=${COMMIT_SHA}"
+
+  build:
+    name: Build (${{ matrix.label }})
+    needs: [prepare]
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target_id: macos-arm64
+            label: macOS arm64
+            os: macos
+            runs_on: macos-15
+            expected_arch: arm64
+            asset_suffix: aarch64.dmg
+          - target_id: macos-x64
+            label: macOS Intel x64
+            os: macos
+            runs_on: macos-15-intel
+            expected_arch: x86_64
+            asset_suffix: x64.dmg
+          # T029 扩展预留（追加矩阵条目后，同步更新 publish 中的 EXPECTED_TARGETS 与 expected_assets_for_target）：
+          # - target_id: linux-x64
+          #   label: Linux x64
+          #   os: linux
+          #   runs_on: ubuntu-24.04
+          #   expected_arch: x86_64
+          #   asset_suffix: amd64.AppImage
+          # - target_id: windows-x64
+          #   label: Windows x64
+          #   os: windows
+          #   runs_on: windows-latest
+          #   expected_arch: x86_64
+          #   asset_suffix: x64-setup.exe
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.13.0'
+          package-manager-cache: false
+
+      - name: Verify checkout commit and prepare toolchain
+        env:
+          EXPECTED_COMMIT: ${{ needs.prepare.outputs.commit_sha }}
+          TARGET_OS: ${{ matrix.os }}
+          EXPECTED_ARCH: ${{ matrix.expected_arch }}
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
+          if [[ ! "${EXPECTED_COMMIT}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::传递的 commit_sha 格式非法：${EXPECTED_COMMIT}"
+            exit 1
+          fi
+          ACTUAL_COMMIT="$(git rev-parse HEAD)"
+          if [[ "${ACTUAL_COMMIT}" != "${EXPECTED_COMMIT}" ]]; then
+            echo "::error::标签指向的提交发生变化（防 TOCTOU 中止）：expected=${EXPECTED_COMMIT} actual=${ACTUAL_COMMIT}"
+            exit 1
+          fi
+
+          ACTUAL_ARCH="$(uname -m)"
+          if [[ "${ACTUAL_ARCH}" != "${EXPECTED_ARCH}" ]]; then
+            echo "::error::构建机架构不匹配：expected=${EXPECTED_ARCH} actual=${ACTUAL_ARCH} (os=${TARGET_OS})"
+            exit 1
+          fi
+
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
           npm ci --no-audit --no-fund
@@ -113,38 +203,66 @@ jobs:
       - name: Build and verify application bundle
         run: npm run desktop:build
 
-      - name: Verify disk image and generate checksum
-        working-directory: packages/desktop/src-tauri/target/release/bundle/dmg
+      - name: Verify macOS disk image and stage release assets
+        if: matrix.os == 'macos'
         env:
-          VERSION: ${{ steps.meta.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET_ID: ${{ matrix.target_id }}
+          ASSET_SUFFIX: ${{ matrix.asset_suffix }}
         run: |
           set -euo pipefail
-          EXPECTED_DMG="XKeel_${VERSION}_aarch64.dmg"
-          shopt -s nullglob
-          dmgs=(*.dmg)
-          if [[ "${#dmgs[@]}" -ne 1 || "${dmgs[0]}" != "${EXPECTED_DMG}" ]]; then
-            echo "::error::预期唯一安装包 ${EXPECTED_DMG}，实际找到：${dmgs[*]:-(无)}"
+          if [[ ! "${VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::传递的版本号格式非法：${VERSION}"
             exit 1
           fi
-          test -s "${EXPECTED_DMG}"
-          hdiutil verify "${EXPECTED_DMG}"
-          shasum -a 256 "${EXPECTED_DMG}" > SHA256SUMS
-          shasum -a 256 -c SHA256SUMS
+
+          BUNDLE_DIR="packages/desktop/src-tauri/target/release/bundle/dmg"
+          EXPECTED_ASSET="XKeel_${VERSION}_${ASSET_SUFFIX}"
+          STAGE_DIR="dist-artifacts"
+          CHECKSUM_FILE="SHA256SUMS.${TARGET_ID}"
+
+          rm -rf "${STAGE_DIR}"
+          mkdir -p "${STAGE_DIR}"
+
+          (
+            cd "${BUNDLE_DIR}"
+            shopt -s nullglob
+            dmgs=(*.dmg)
+            if [[ "${#dmgs[@]}" -ne 1 || "${dmgs[0]}" != "${EXPECTED_ASSET}" ]]; then
+              echo "::error::预期唯一安装包 ${EXPECTED_ASSET}，实际找到：${dmgs[*]:-(无)}"
+              exit 1
+            fi
+            if [[ ! -f "${EXPECTED_ASSET}" || -L "${EXPECTED_ASSET}" || ! -s "${EXPECTED_ASSET}" ]]; then
+              echo "::error::安装包文件无效（不存在、为符号链接或为空）：${EXPECTED_ASSET}"
+              exit 1
+            fi
+            hdiutil verify "${EXPECTED_ASSET}"
+          )
+
+          cp -P "${BUNDLE_DIR}/${EXPECTED_ASSET}" "${STAGE_DIR}/${EXPECTED_ASSET}"
+          (
+            cd "${STAGE_DIR}"
+            shasum -a 256 "${EXPECTED_ASSET}" > "${CHECKSUM_FILE}"
+            shasum -a 256 -c "${CHECKSUM_FILE}"
+            ESCAPED_ASSET="${EXPECTED_ASSET//./\\.}"
+            if ! grep -Eq "^[0-9a-f]{64}  ${ESCAPED_ASSET}$" "${CHECKSUM_FILE}"; then
+              echo "::error::${CHECKSUM_FILE} 校验行格式异常"
+              exit 1
+            fi
+          )
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ steps.meta.outputs.artifact_name }}
-          path: |
-            packages/desktop/src-tauri/target/release/bundle/dmg/XKeel_${{ steps.meta.outputs.version }}_aarch64.dmg
-            packages/desktop/src-tauri/target/release/bundle/dmg/SHA256SUMS
+          name: XKeel-release-${{ matrix.target_id }}-${{ needs.prepare.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist-artifacts/
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
 
   publish:
     name: Publish GitHub Release
-    needs: [build]
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -156,61 +274,236 @@ jobs:
       - name: Download release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.build.outputs.artifact_name }}
-          path: release-assets
+          pattern: XKeel-release-*-${{ needs.prepare.outputs.version }}-${{ github.run_id }}-*
+          path: raw-artifacts
+          merge-multiple: false
           digest-mismatch: error
 
-      - name: Verify downloaded assets and checksum
-        working-directory: release-assets
+      - name: Verify downloaded assets and merge checksums
         env:
-          TAG: ${{ needs.build.outputs.tag }}
-          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
-          if [[ ! "${TAG}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ || "${TAG#v}" != "${VERSION}" ]]; then
+          if [[ ! "${TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ || "${TAG#v}" != "${VERSION}" ]]; then
             echo "::error::传递的发布元数据非法：tag=${TAG} version=${VERSION}"
             exit 1
           fi
-          EXPECTED_DMG="XKeel_${VERSION}_aarch64.dmg"
+          if [[ ! "${RUN_ID}" =~ ^[0-9]+$ ]]; then
+            echo "::error::RUN_ID 格式非法：${RUN_ID}"
+            exit 1
+          fi
+
+          # 预期发布目标清单（T029 扩展 Linux / Windows 时同步在此登记目标及资产文件名）
+          EXPECTED_TARGETS=(
+            "macos-arm64"
+            "macos-x64"
+          )
+
+          expected_assets_for_target() {
+            local target_id="$1"
+            case "${target_id}" in
+              macos-arm64)
+                printf '%s\n' "XKeel_${VERSION}_aarch64.dmg"
+                ;;
+              macos-x64)
+                printf '%s\n' "XKeel_${VERSION}_x64.dmg"
+                ;;
+              *)
+                echo "::error::未知的发布目标：${target_id}" >&2
+                return 1
+                ;;
+            esac
+          }
+
           shopt -s nullglob dotglob
-          entries=(*)
-          if [[ "${#entries[@]}" -ne 2 ]]; then
-            echo "::error::下载产物数量异常，预期 2 个文件，实际：${entries[*]:-(无)}"
+          raw_entries=(raw-artifacts/*)
+          if [[ "${#raw_entries[@]}" -eq 0 ]]; then
+            echo "::error::未下载到任何构建 Artifact"
             exit 1
           fi
-          if [[ ! -f "${EXPECTED_DMG}" || -L "${EXPECTED_DMG}" || ! -s "${EXPECTED_DMG}" ]]; then
-            echo "::error::缺少有效的安装包文件：${EXPECTED_DMG}"
+
+          ALLOWED_TARGETS_RE=""
+          for t in "${EXPECTED_TARGETS[@]}"; do
+            ALLOWED_TARGETS_RE="${ALLOWED_TARGETS_RE:+${ALLOWED_TARGETS_RE}|}${t}"
+          done
+          ESCAPED_VERSION="${VERSION//./\\.}"
+          ARTIFACT_DIR_RE="^XKeel-release-(${ALLOWED_TARGETS_RE})-${ESCAPED_VERSION}-${RUN_ID}-([1-9][0-9]*)$"
+
+          for entry in "${raw_entries[@]}"; do
+            base="$(basename "${entry}")"
+            if [[ ! -d "${entry}" || -L "${entry}" ]]; then
+              echo "::error::Artifact 根目录包含非目录或符号链接条目：${base}"
+              exit 1
+            fi
+            if [[ ! "${base}" =~ ${ARTIFACT_DIR_RE} ]]; then
+              echo "::error::发现未授权或命名异常的 Artifact 目录：${base}"
+              exit 1
+            fi
+          done
+
+          STAGE_DIR="release-assets"
+          PARTS_TMP="${RUNNER_TEMP:-/tmp}/sha256sums-parts-${VERSION}.txt"
+          rm -rf "${STAGE_DIR}"
+          rm -f "${PARTS_TMP}"
+          mkdir -p "${STAGE_DIR}"
+          : > "${PARTS_TMP}"
+
+          ALL_EXPECTED_ASSETS=()
+
+          for target_id in "${EXPECTED_TARGETS[@]}"; do
+            best_attempt=0
+            best_dir=""
+            prefix="XKeel-release-${target_id}-${VERSION}-${RUN_ID}-"
+            for entry in "${raw_entries[@]}"; do
+              base="$(basename "${entry}")"
+              if [[ "${base}" == "${prefix}"* ]]; then
+                attempt_str="${base#"${prefix}"}"
+                if [[ "${attempt_str}" =~ ^[1-9][0-9]*$ ]] && (( 10#${attempt_str} > best_attempt )); then
+                  best_attempt=$((10#${attempt_str}))
+                  best_dir="${entry}"
+                fi
+              fi
+            done
+
+            if [[ -z "${best_dir}" ]]; then
+              echo "::error::缺少必需目标的构建产物：${target_id}"
+              exit 1
+            fi
+            echo "正在核验目标 ${target_id}（目录：$(basename "${best_dir}")，attempt=${best_attempt}）"
+
+            target_assets=()
+            while IFS= read -r asset_name; do
+              [[ -n "${asset_name}" ]] && target_assets+=("${asset_name}")
+            done < <(expected_assets_for_target "${target_id}")
+
+            checksum_part="SHA256SUMS.${target_id}"
+            target_entries=("${best_dir}"/*)
+            expected_entry_count=$(( ${#target_assets[@]} + 1 ))
+            if [[ "${#target_entries[@]}" -ne "${expected_entry_count}" ]]; then
+              echo "::error::目标 ${target_id} 产物数量异常，预期 ${expected_entry_count} 个文件，实际 ${#target_entries[@]} 个：${target_entries[*]:-(无)}"
+              exit 1
+            fi
+
+            checksum_path="${best_dir}/${checksum_part}"
+            if [[ ! -f "${checksum_path}" || -L "${checksum_path}" || ! -s "${checksum_path}" ]]; then
+              echo "::error::目标 ${target_id} 缺少有效的校验文件：${checksum_part}"
+              exit 1
+            fi
+
+            part_lines="$(wc -l < "${checksum_path}" | tr -d '[:space:]')"
+            if [[ "${part_lines}" -ne "${#target_assets[@]}" ]]; then
+              echo "::error::${checksum_part} 预期恰好 ${#target_assets[@]} 行，实际：${part_lines}"
+              exit 1
+            fi
+
+            for asset in "${target_assets[@]}"; do
+              asset_path="${best_dir}/${asset}"
+              if [[ ! -f "${asset_path}" || -L "${asset_path}" || ! -s "${asset_path}" ]]; then
+                echo "::error::目标 ${target_id} 缺少有效的安装包文件：${asset}"
+                exit 1
+              fi
+              escaped_asset="${asset//./\\.}"
+              match_count="$(grep -Ec "^[0-9a-f]{64}  ${escaped_asset}$" "${checksum_path}" || true)"
+              if [[ "${match_count}" -ne 1 ]]; then
+                echo "::error::${checksum_part} 中缺少唯一合法校验行：${asset}（匹配数=${match_count}）"
+                exit 1
+              fi
+              if [[ -e "${STAGE_DIR}/${asset}" ]]; then
+                echo "::error::跨目标安装包文件名冲突：${asset}"
+                exit 1
+              fi
+              cp -P "${asset_path}" "${STAGE_DIR}/${asset}"
+              ALL_EXPECTED_ASSETS+=("${asset}")
+            done
+
+            (
+              cd "${best_dir}"
+              sha256sum -c --strict "${checksum_part}"
+            )
+            cat "${checksum_path}" >> "${PARTS_TMP}"
+          done
+
+          LC_ALL=C sort -k2,2 "${PARTS_TMP}" > "${STAGE_DIR}/SHA256SUMS"
+          rm -f "${PARTS_TMP}"
+
+          staged_entries=("${STAGE_DIR}"/*)
+          expected_total_entries=$(( ${#ALL_EXPECTED_ASSETS[@]} + 1 ))
+          if [[ "${#staged_entries[@]}" -ne "${expected_total_entries}" ]]; then
+            echo "::error::${STAGE_DIR} 文件数量异常，预期 ${expected_total_entries} 个，实际 ${#staged_entries[@]} 个：${staged_entries[*]:-(无)}"
             exit 1
           fi
-          if [[ ! -f SHA256SUMS || -L SHA256SUMS || ! -s SHA256SUMS ]]; then
-            echo "::error::缺少有效的校验文件：SHA256SUMS"
+
+          if [[ ! -f "${STAGE_DIR}/SHA256SUMS" || -L "${STAGE_DIR}/SHA256SUMS" || ! -s "${STAGE_DIR}/SHA256SUMS" ]]; then
+            echo "::error::缺少有效的统一校验文件：${STAGE_DIR}/SHA256SUMS"
             exit 1
           fi
-          LINE_COUNT="$(wc -l < SHA256SUMS | tr -d '[:space:]')"
-          if [[ "${LINE_COUNT}" -ne 1 ]]; then
-            echo "::error::SHA256SUMS 预期恰好 1 行，实际：${LINE_COUNT}"
+
+          total_lines="$(wc -l < "${STAGE_DIR}/SHA256SUMS" | tr -d '[:space:]')"
+          if [[ "${total_lines}" -ne "${#ALL_EXPECTED_ASSETS[@]}" ]]; then
+            echo "::error::统一 SHA256SUMS 预期恰好 ${#ALL_EXPECTED_ASSETS[@]} 行，实际：${total_lines}"
             exit 1
           fi
-          if ! grep -Eq "^[0-9a-f]{64}  ${EXPECTED_DMG//./\\.}$" SHA256SUMS; then
-            echo "::error::SHA256SUMS 格式或目标文件名不匹配：${EXPECTED_DMG}"
+
+          SUM_LINE_RE='^[0-9a-f]{64}  XKeel_[A-Za-z0-9._-]+$'
+          while IFS= read -r line; do
+            if [[ ! "${line}" =~ ${SUM_LINE_RE} ]]; then
+              echo "::error::统一 SHA256SUMS 存在非法校验行：${line}"
+              exit 1
+            fi
+          done < "${STAGE_DIR}/SHA256SUMS"
+
+          expected_sorted="$(printf '%s\n' "${ALL_EXPECTED_ASSETS[@]}" | LC_ALL=C sort)"
+          actual_names="$(awk '{print $2}' "${STAGE_DIR}/SHA256SUMS")"
+          if [[ "${actual_names}" != "${expected_sorted}" ]]; then
+            echo "::error::统一 SHA256SUMS 文件名清单或排序与预期不一致"
             exit 1
           fi
-          sha256sum -c --strict SHA256SUMS
+
+          (
+            cd "${STAGE_DIR}"
+            sha256sum -c --strict SHA256SUMS
+          )
+          echo "全平台产物与统一 SHA256SUMS 校验通过："
+          cat "${STAGE_DIR}/SHA256SUMS"
 
       - name: Create GitHub Release
         working-directory: release-assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.build.outputs.tag }}
-          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          if [[ ! "${TAG}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ || "${TAG#v}" != "${VERSION}" ]]; then
+          if [[ ! "${TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ || "${TAG#v}" != "${VERSION}" ]]; then
             echo "::error::传递的发布元数据非法：tag=${TAG} version=${VERSION}"
             exit 1
           fi
-          EXPECTED_DMG="XKeel_${VERSION}_aarch64.dmg"
+
+          # 严格白名单上传列表（绝不使用通配符，绝不上传 SHA256SUMS.* 中间碎片；T029 扩展时同步追加）
+          ARM64_DMG="XKeel_${VERSION}_aarch64.dmg"
+          X64_DMG="XKeel_${VERSION}_x64.dmg"
+          UPLOAD_FILES=(
+            "${ARM64_DMG}"
+            "${X64_DMG}"
+            "SHA256SUMS"
+          )
+
+          shopt -s nullglob dotglob
+          entries=(*)
+          if [[ "${#entries[@]}" -ne "${#UPLOAD_FILES[@]}" ]]; then
+            echo "::error::待发布目录文件数量异常，预期 ${#UPLOAD_FILES[@]} 个，实际：${entries[*]:-(无)}"
+            exit 1
+          fi
+          for f in "${UPLOAD_FILES[@]}"; do
+            if [[ ! -f "${f}" || -L "${f}" || ! -s "${f}" ]]; then
+              echo "::error::待发布文件无效（不存在、为符号链接或为空）：${f}"
+              exit 1
+            fi
+          done
+
           if gh release view "${TAG}" --repo "${GH_REPO}" >/dev/null 2>&1; then
             echo "::error::GitHub Release ${TAG} 已存在，拒绝静默覆盖。如需重新发布请人工核实并先处理既有 Release。"
             exit 1
@@ -218,20 +511,27 @@ jobs:
 
           NOTES_FILE="${RUNNER_TEMP:-/tmp}/release-notes-${VERSION}.md"
           {
-            printf '## XKeel %s（macOS Apple Silicon）\n\n' "${TAG}"
-            printf -- '- 安装包：`%s`\n- 校验文件：`SHA256SUMS`\n\n' "${EXPECTED_DMG}"
+            printf '## XKeel %s（macOS Apple Silicon & Intel）\n\n' "${TAG}"
+            printf '### 下载安装包\n\n'
+            printf '| 平台 / 架构 | 适用设备 | 安装包 |\n'
+            printf '| --- | --- | --- |\n'
+            printf '| macOS Apple Silicon（`arm64`） | M 系列芯片 Mac | `%s` |\n' "${ARM64_DMG}"
+            printf '| macOS Intel（`x64`） | Intel 处理器 Mac | `%s` |\n' "${X64_DMG}"
+            printf '| 统一校验文件 | 全部安装包 SHA-256 清单 | `SHA256SUMS` |\n\n'
             cat <<'EOF'
           ### 校验完整性
 
-          下载安装包与 `SHA256SUMS` 到同一目录，在终端执行以下命令（应输出 `OK`）：
+          将对应架构的安装包与 `SHA256SUMS` 下载到同一目录，在终端执行以下命令（应输出 `<安装包文件名>: OK`）：
 
           ```sh
-          shasum -a 256 -c SHA256SUMS
+          shasum -a 256 -c --ignore-missing SHA256SUMS
           ```
+
+          > 若同时下载了全部安装包，也可直接执行 `shasum -a 256 -c SHA256SUMS` 一次校验全部文件。
 
           ### 安装与升级
 
-          1. 仅支持 Apple Silicon（arm64）Mac。
+          1. 按本机处理器选择对应安装包：Apple Silicon Mac 使用 `aarch64.dmg`，Intel Mac 使用 `x64.dmg`（可在左上角 **关于本机** 查看芯片型号）。
           2. 打开 DMG，将 **XKeel.app** 拖入「应用程序」目录。
           3. 覆盖升级前请先退出正在运行的 XKeel；若新版本包含数据库结构迁移，Daemon 启动前会自动备份原 SQLite 数据库至运行态目录的 `backups/` 下。
 
@@ -239,12 +539,12 @@ jobs:
 
           当前安装包采用 ad-hoc 签名，未经 Apple 公证。首次从外部下载打开时会被 macOS Gatekeeper 拦截：
 
-          - 请先完成上方 `SHA256SUMS` 校验。
+          - 请先完成上方 `SHA256SUMS` 校验，确认对应安装包输出 `OK`。
           - 首次打开被拦后，前往 **系统设置 → 隐私与安全性**，点击 XKeel 拦截提示旁的 **仍要打开** 即可放行。
           EOF
           } > "${NOTES_FILE}"
 
-          gh release create "${TAG}" "${EXPECTED_DMG}" SHA256SUMS \
+          gh release create "${TAG}" "${UPLOAD_FILES[@]}" \
             --repo "${GH_REPO}" \
             --title "XKeel ${TAG}" \
             --notes-file "${NOTES_FILE}" \
