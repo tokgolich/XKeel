@@ -31,6 +31,7 @@ import {
   extractSeatbeltDenials,
   seatbeltProvider,
 } from '../src/sandbox/seatbelt.ts';
+import { windowsSandboxProvider } from '../src/sandbox/windows-sandbox.ts';
 
 let root: string;
 let home: string;
@@ -53,21 +54,20 @@ after(() => {
 });
 
 describe('SandboxProvider 平台分派与 fail-closed 契约', () => {
-  it('默认平台分派：darwin -> seatbelt，linux -> bubblewrap，win32 未注册 -> null', () => {
+  it('默认平台分派：darwin -> seatbelt，linux -> bubblewrap，win32 -> windows-sandbox，未支持平台 -> null', () => {
     assert.equal(getSandboxProvider('darwin'), seatbeltProvider);
     assert.equal(getSandboxProvider('darwin')?.kind, 'seatbelt');
     assert.equal(getSandboxProvider('linux'), bubblewrapProvider);
     assert.equal(getSandboxProvider('linux')?.kind, 'bubblewrap');
-    assert.equal(getSandboxProvider('win32'), null);
+    assert.equal(getSandboxProvider('win32'), windowsSandboxProvider);
+    assert.equal(getSandboxProvider('win32')?.kind, 'windows-sandbox');
     assert.equal(getSandboxProvider('freebsd'), null);
   });
 
-  it('win32 未注册提供方时 sandboxAvailability 返回 available=false 且 runSandboxedShell 严格 fail-closed', async () => {
-    const avail = sandboxAvailability('win32');
-    assert.equal(avail.available, false);
-    assert.equal(avail.kind, 'none');
-    assert.match(avail.reason ?? '', /Windows|xkeel-win-sandbox\.exe/i);
-    assert.match(avail.remediation ?? '', /xkeel-win-sandbox\.exe|XKEEL_WIN_SANDBOX_BIN/);
+  it('未支持平台（freebsd）与缺 helper 的 win32 均返回 available=false 且 runSandboxedShell 严格 fail-closed', async () => {
+    const freebsdAvail = sandboxAvailability('freebsd');
+    assert.equal(freebsdAvail.available, false);
+    assert.equal(freebsdAvail.kind, 'none');
 
     await assert.rejects(
       () =>
@@ -75,16 +75,41 @@ describe('SandboxProvider 平台分派与 fail-closed 契约', () => {
           policy: { worktree: wt, homeDir: home, network: 'none' },
           env: { PATH: '/usr/bin:/bin', HOME: home },
           timeoutMs: 5_000,
-          platform: 'win32',
+          platform: 'freebsd',
         }),
       (err: unknown) => {
         assert.ok(err instanceof SandboxUnavailableError);
         assert.equal(err.kind, 'none');
-        assert.ok(err.remediation && err.remediation.includes('xkeel-win-sandbox.exe'));
         assert.match(err.message, /OS 级沙箱不可用/);
         return true;
       },
     );
+
+    // 默认 win32 提供方在非 Windows 或缺少 helper 时严格返回 windows-sandbox 不可用并 fail-closed
+    if (process.platform !== 'win32') {
+      const avail = sandboxAvailability('win32');
+      assert.equal(avail.available, false);
+      assert.equal(avail.kind, 'windows-sandbox');
+      assert.match(avail.reason ?? '', /Windows|xkeel-win-sandbox\.exe/i);
+      assert.match(avail.remediation ?? '', /xkeel-win-sandbox\.exe|XKEEL_WIN_SANDBOX_BIN/);
+
+      await assert.rejects(
+        () =>
+          runSandboxedShell('echo should-not-run', {
+            policy: { worktree: wt, homeDir: home, network: 'none' },
+            env: { PATH: '/usr/bin:/bin', HOME: home },
+            timeoutMs: 5_000,
+            platform: 'win32',
+          }),
+        (err: unknown) => {
+          assert.ok(err instanceof SandboxUnavailableError);
+          assert.equal(err.kind, 'windows-sandbox');
+          assert.ok(err.remediation && err.remediation.includes('xkeel-win-sandbox.exe'));
+          assert.match(err.message, /OS 级沙箱不可用/);
+          return true;
+        },
+      );
+    }
   });
 
   it('自定义提供方 probe() 返回不可用时严禁静默降级且不得调用 runShell', async () => {
@@ -132,7 +157,7 @@ describe('SandboxProvider 平台分派与 fail-closed 契约', () => {
     } finally {
       registerSandboxProvider('win32', null);
     }
-    assert.equal(getSandboxProvider('win32'), null);
+    assert.equal(getSandboxProvider('win32'), windowsSandboxProvider);
   });
 
   it('注册自定义提供方后 runSandboxedShell / runVerifyCmd / runWorktreeSetup 均正确分派', async () => {
@@ -225,12 +250,17 @@ describe('Seatbelt 提供方接口与 @xkeel/core 向后兼容导出（AC-1）',
     // 新增跨平台导出
     assert.equal(core.seatbeltProvider.kind, 'seatbelt');
     assert.equal(core.bubblewrapProvider.kind, 'bubblewrap');
+    assert.equal(core.windowsSandboxProvider.kind, 'windows-sandbox');
     assert.equal(typeof core.registerSandboxProvider, 'function');
     assert.equal(typeof core.getSandboxProvider, 'function');
     assert.equal(typeof core.sandboxAvailability, 'function');
     assert.equal(typeof core.createBubblewrapProvider, 'function');
     assert.equal(typeof core.buildBubblewrapArgs, 'function');
     assert.equal(typeof core.probeBubblewrap, 'function');
+    assert.equal(typeof core.createWindowsSandboxProvider, 'function');
+    assert.equal(typeof core.buildWindowsSandboxPolicy, 'function');
+    assert.equal(typeof core.probeWindowsSandbox, 'function');
+    assert.equal(typeof core.resolveWinSandboxBin, 'function');
     assert.equal(core.runSandboxedShell, runSandboxedShell);
   });
 

@@ -1,8 +1,7 @@
 /**
  * 跨平台 OS 级沙箱提供方抽象与注册表 —— 对应多平台规格 AC-1 / AC-2 / AC-3 与 design.md §3.1。
  *
- * - 默认分派：`darwin` → `seatbeltProvider`，`linux` → `bubblewrapProvider`，
- *   `win32` 在 T027 注册 `windows-sandbox` 提供方前返回不可用并严格 fail-closed 抛 `SandboxUnavailableError`；
+ * - 默认分派：`darwin` → `seatbeltProvider`，`linux` → `bubblewrapProvider`，`win32` → `windowsSandboxProvider`；
  * - 任何平台缺失沙箱前提或自检失败时一律 fail-closed，绝不静默降级为无沙箱运行。
  */
 import { bubblewrapProvider } from './bubblewrap.ts';
@@ -14,6 +13,7 @@ import {
   type SandboxRunOptions,
   type SandboxRunResult,
 } from './seatbelt.ts';
+import { windowsSandboxProvider } from './windows-sandbox.ts';
 
 export {
   SandboxUnavailableError,
@@ -70,12 +70,13 @@ export function registerSandboxProvider(platform: NodeJS.Platform, provider: San
   }
 }
 
-/** 获取指定平台当前生效的 OS 沙箱提供方；未注册的平台（如未接入 T027 时的 win32）返回 null */
+/** 获取指定平台当前生效的 OS 沙箱提供方；未受支持的平台返回 null */
 export function getSandboxProvider(platform: NodeJS.Platform = process.platform): SandboxProvider | null {
   const custom = registeredProviders.get(platform);
   if (custom) return custom;
   if (platform === 'darwin') return seatbeltProvider;
   if (platform === 'linux') return bubblewrapProvider;
+  if (platform === 'win32') return windowsSandboxProvider;
   return null;
 }
 
@@ -83,14 +84,6 @@ export function getSandboxProvider(platform: NodeJS.Platform = process.platform)
 export function sandboxAvailability(platform: NodeJS.Platform = process.platform): SandboxAvailability {
   const provider = getSandboxProvider(platform);
   if (!provider) {
-    if (platform === 'win32') {
-      return {
-        available: false,
-        kind: 'none',
-        reason: '当前 Windows 平台尚未注册 OS 沙箱提供方（需要 xkeel-win-sandbox.exe）',
-        remediation: '请安装包含 xkeel-win-sandbox.exe 的 XKeel Windows 版本，或设置环境变量 XKEEL_WIN_SANDBOX_BIN 指向辅助程序',
-      };
-    }
     return {
       available: false,
       kind: 'none',
