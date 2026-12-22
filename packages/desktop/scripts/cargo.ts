@@ -8,7 +8,7 @@
  *
  * 全程采用参数数组调用子进程（不经 Shell），兼容 macOS / Linux / Windows。
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -247,11 +247,96 @@ function formatSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function maybeBuildWinSandbox(cargoBin: string, cargoEnv: NodeJS.ProcessEnv, rustTarget?: string): string | undefined {
+export const REQUIRED_DEB_RUNTIME_ENTRIES = [
+  'runtime/node',
+  'runtime/daemon/main.mjs',
+  'runtime/daemon/claude-hook.mjs',
+  'runtime/web/index.html',
+] as const;
+
+/** 校验 `dpkg-deb -c <pkg.deb>` 输出中包含全部必需随包运行时普通文件（排除目录与符号链接） */
+export function verifyDebPackageListing(listing: string, debLabel = '.deb'): void {
+  const regularFiles = new Set<string>();
+  for (const rawLine of listing.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith('-')) continue;
+    // dpkg-deb -c 标准列：权限 属主/属组 大小 日期 时间 路径
+    const parts = line.split(/\s+/);
+    if (parts.length < 6) continue;
+    const rawPath = parts.slice(5).join(' ').replaceAll('\\', '/');
+    const normalized = rawPath.replace(/^\.?\//, '');
+    if (normalized) regularFiles.add(normalized);
+  }
+
+  const missing: string[] = [];
+  for (const required of REQUIRED_DEB_RUNTIME_ENTRIES) {
+    let found = false;
+    for (const filePath of regularFiles) {
+      if (filePath === required || filePath.endsWith(`/${required}`)) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) missing.push(required);
+  }
+
+  if (missing.length > 0) {
+    throw new Error(`[xkeel] ${debLabel} 缺少必需随包运行时文件：${missing.join(', ')}`);
+  }
+}
+
+function verifyLinuxDebBundles(debDir: string): void {
+  if (!existsSync(debDir)) {
+    throw new Error(`[xkeel] Linux 打包完成后未找到 .deb 输出目录：${debDir}`);
+  }
+  const debs = readdirSync(debDir).filter((f) => f.endsWith('.deb')).sort();
+  if (debs.length === 0) {
+    throw new Error(`[xkeel] Linux 打包完成后未找到 .deb 安装包：${debDir}`);
+  }
+  const probe = spawnSync('dpkg-deb', ['--version'], { stdio: 'ignore', windowsHide: true });
+  if (probe.error || probe.status !== 0) {
+    console.log('[xkeel] 未检测到 dpkg-deb，跳过 .deb 内部文件清单校验');
+    return;
+  }
+  for (const deb of debs) {
+    const debPath = path.join(debDir, deb);
+    const listing = execFileSync('dpkg-deb', ['-c', debPath], { encoding: 'utf8', windowsHide: true });
+    verifyDebPackageListing(listing, debPath);
+    console.log(`[xkeel] .deb 包内容校验通过（含 runtime/node、daemon 与 web）：${debPath}`);
+  }
+}
+
+function checkRustCrate(
+  label: string,
+  crateDir: string,
+  cargoBin: string,
+  cargoEnv: NodeJS.ProcessEnv,
+  targetArgs: readonly string[],
+  extraTestArgs: readonly string[],
+): void {
+  const manifest = path.join(crateDir, 'Cargo.toml');
+  if (!existsSync(manifest)) {
+    throw new Error(`[xkeel] 缺少预期 Rust crate 清单：${manifest}`);
+  }
+  console.log(`[xkeel] 检查 Rust crate：${label} (${crateDir})`);
+  runCommand(cargoBin, ['fmt', '--check'], { cwd: crateDir, env: cargoEnv });
+  runCommand(cargoBin, ['clippy', '--all-targets', ...targetArgs, '--', '-D', 'warnings'], {
+    cwd: crateDir,
+    env: cargoEnv,
+  });
+  runCommand(cargoBin, ['test', ...targetArgs, ...extraTestArgs], {
+    cwd: crateDir,
+    env: cargoEnv,
+  });
+}
+
+function buildWinSandbox(cargoBin: string, cargoEnv: NodeJS.ProcessEnv, rustTarget?: string): string {
   const manifest = path.join(WIN_SANDBOX_DIR, 'Cargo.toml');
-  if (!existsSync(manifest)) return undefined;
-  console.log('[xkeel] 检测到 packages/desktop/win-sandbox/Cargo.toml，开始编译 xkeel-win-sandbox.exe');
-  const args = ['build', '--release'];
+  if (!existsSync(manifest)) {
+    throw new Error(`[xkeel] Windows 打包缺少必需的 win-sandbox 清单（fail-closed）：${manifest}`);
+  }
+  console.log('[xkeel] 编译 Windows 原生沙箱辅助程序 xkeel-win-sandbox.exe（cargo build --release --locked）');
+  const args = ['build', '--release', '--locked'];
   if (rustTarget) args.push('--target', rustTarget);
   runCommand(cargoBin, args, { cwd: WIN_SANDBOX_DIR, env: cargoEnv });
   const binPath = path.join(
@@ -270,15 +355,8 @@ export function runDesktopCargo(parsed: ParsedCliArgs): void {
   const targetArgs = parsed.target ? ['--target', parsed.target] : [];
 
   if (parsed.cmd === 'check') {
-    runCommand(cargoBin, ['fmt', '--check'], { cwd: SRC_TAURI_DIR, env: cargoEnv });
-    runCommand(cargoBin, ['clippy', '--all-targets', ...targetArgs, '--', '-D', 'warnings'], {
-      cwd: SRC_TAURI_DIR,
-      env: cargoEnv,
-    });
-    runCommand(cargoBin, ['test', ...targetArgs, ...parsed.extraArgs], {
-      cwd: SRC_TAURI_DIR,
-      env: cargoEnv,
-    });
+    checkRustCrate('xkeel-desktop', SRC_TAURI_DIR, cargoBin, cargoEnv, targetArgs, parsed.extraArgs);
+    checkRustCrate('xkeel-win-sandbox', WIN_SANDBOX_DIR, cargoBin, cargoEnv, targetArgs, parsed.extraArgs);
     return;
   }
 
@@ -296,12 +374,13 @@ export function runDesktopCargo(parsed: ParsedCliArgs): void {
 
   let winSandboxBin: string | undefined;
   if (spec.os === 'windows') {
-    winSandboxBin = maybeBuildWinSandbox(cargoBin, cargoEnv, spec.rustTarget);
+    winSandboxBin = buildWinSandbox(cargoBin, cargoEnv, spec.rustTarget);
   }
 
-  const prepareEnv: NodeJS.ProcessEnv = winSandboxBin
-    ? { ...process.env, XKEEL_WIN_SANDBOX_BIN: winSandboxBin }
-    : process.env;
+  const prepareEnv: NodeJS.ProcessEnv =
+    spec.os === 'windows' && winSandboxBin
+      ? { ...process.env, XKEEL_WIN_SANDBOX_BIN: winSandboxBin, XKEEL_REQUIRE_WIN_SANDBOX: '1' }
+      : process.env;
   runCommand(
     process.execPath,
     [path.join(SCRIPTS_DIR, 'prepare-bundle.ts'), '--target', spec.bundleTarget],
@@ -309,7 +388,13 @@ export function runDesktopCargo(parsed: ParsedCliArgs): void {
   );
 
   // macOS 打包 DMG 时设 CI=true，跳过用 AppleScript 驱动 Finder 摆图标（避免弹自动化权限/卡死）
-  const tauriEnv = spec.os === 'macos' ? buildCargoEnv(cargoBin, { CI: 'true' }) : cargoEnv;
+  // Linux 打包 AppImage 时默认设 APPIMAGE_EXTRACT_AND_RUN=1，兼容无 FUSE 的 CI/容器环境
+  const tauriEnv =
+    spec.os === 'macos'
+      ? buildCargoEnv(cargoBin, { CI: 'true' })
+      : spec.os === 'linux' && !process.env.APPIMAGE_EXTRACT_AND_RUN
+        ? buildCargoEnv(cargoBin, { APPIMAGE_EXTRACT_AND_RUN: '1' })
+        : cargoEnv;
   const tauriArgs = [
     'tauri',
     'build',
@@ -346,7 +431,14 @@ export function runDesktopCargo(parsed: ParsedCliArgs): void {
   }
 
   // Linux / Windows：对 bundle-resources/ 执行资源与运行时验收
-  runCommand(process.execPath, [bundleCheckScript, '--target', spec.bundleTarget], { cwd: ROOT });
+  runCommand(process.execPath, [bundleCheckScript, '--target', spec.bundleTarget], {
+    cwd: ROOT,
+    env: spec.os === 'windows' ? { ...process.env, XKEEL_REQUIRE_WIN_SANDBOX: '1' } : process.env,
+  });
+
+  if (spec.os === 'linux') {
+    verifyLinuxDebBundles(path.join(releaseDir, 'bundle', 'deb'));
+  }
 
   const artifactDirs =
     spec.os === 'linux'

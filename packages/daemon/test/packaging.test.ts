@@ -17,17 +17,22 @@ import { DEFAULT_WEB_DIR, startDaemon, webDirFromEnv } from '../src/index.ts';
 import { XKEEL_VERSION } from '../src/version.ts';
 import {
   buildConsoleEnv,
+  checkWhitelist,
   expectedTopLevelEntries,
   findDisallowedBundleEntries,
   normalizeRelPath,
+  parseWinSandboxPowerStatus,
+  verifyWinSandboxVersion,
 } from '../../desktop/scripts/bundle-check.ts';
 import {
   findCargo,
   parseCliArgs,
   resolvePlatformBuildSpec,
   targetReleaseDir,
+  verifyDebPackageListing,
 } from '../../desktop/scripts/cargo.ts';
 import {
+  buildRustLicenseNotices,
   detectHostTarget,
   extractNodeModulePkgDir,
   NODE_DIST,
@@ -165,8 +170,8 @@ describe('迁移前备份', () => {
   });
 });
 
-describe('版本号单一来源（Phase 3c E8）', () => {
-  it('根 package.json = 各工作区 package.json = version.ts = Cargo.toml = tauri.conf.json', async () => {
+describe('版本号单一来源与 Windows 图标资产（Phase 3c E8 / T029）', () => {
+  it('根 package.json = 7 处版本号（3 个子包 package.json + version.ts + tauri.conf.json + 2 个 Cargo.toml）', async () => {
     const root = fileURLToPath(new URL('../../../', import.meta.url));
     const read = async (p: string) => (await import('node:fs/promises')).readFile(path.join(root, p), 'utf8');
     const want = (JSON.parse(await read('package.json')) as { version?: string }).version;
@@ -174,8 +179,65 @@ describe('版本号单一来源（Phase 3c E8）', () => {
     const found: Record<string, string | undefined> = { 'version.ts': XKEEL_VERSION };
     for (const p of ['core', 'daemon', 'web']) found[`packages/${p}/package.json`] = (JSON.parse(await read(`packages/${p}/package.json`)) as { version: string }).version;
     found['tauri.conf.json'] = (JSON.parse(await read('packages/desktop/src-tauri/tauri.conf.json')) as { version: string }).version;
-    found['Cargo.toml'] = /^\[package\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(await read('packages/desktop/src-tauri/Cargo.toml'))?.[1];
+    found['src-tauri/Cargo.toml'] = /^\[package\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(await read('packages/desktop/src-tauri/Cargo.toml'))?.[1];
+    found['win-sandbox/Cargo.toml'] = /^\[package\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(await read('packages/desktop/win-sandbox/Cargo.toml'))?.[1];
+    assert.equal(Object.keys(found).length, 7, '版本号一致性校验必须覆盖全部 7 处');
     for (const [where, v] of Object.entries(found)) assert.equal(v, want, `${where} 的版本号与根 package.json 不一致`);
+  });
+
+  it('Windows icon.ico 存在、魔数 00 00 01 00 与 6 档分辨率帧合法，且 tauri.conf.json 已登记 icons/icon.ico', async () => {
+    const root = fileURLToPath(new URL('../../../', import.meta.url));
+    const fsPromises = await import('node:fs/promises');
+    const tauriConf = JSON.parse(await fsPromises.readFile(path.join(root, 'packages/desktop/src-tauri/tauri.conf.json'), 'utf8')) as {
+      bundle?: { icon?: string[] };
+    };
+    assert.ok(tauriConf.bundle?.icon?.includes('icons/icon.ico'), 'tauri.conf.json 的 bundle.icon 必须包含 icons/icon.ico');
+
+    const icoPath = path.join(root, 'packages/desktop/src-tauri/icons/icon.ico');
+    assert.ok(existsSync(icoPath), 'packages/desktop/src-tauri/icons/icon.ico 必须存在');
+    const buf = await fsPromises.readFile(icoPath);
+    assert.ok(buf.length >= 22, 'icon.ico 文件过小');
+    assert.equal(buf.readUInt16LE(0), 0, 'ICO reserved 必须为 0');
+    assert.equal(buf.readUInt16LE(2), 1, 'ICO type 必须为 1（魔数 00 00 01 00）');
+    const count = buf.readUInt16LE(4);
+    assert.ok(count >= 6, `icon.ico 至少应包含 6 个分辨率帧，实际：${count}`);
+
+    const dims: number[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const entryOffset = 6 + i * 16;
+      const w = buf[entryOffset] === 0 ? 256 : (buf[entryOffset] ?? 0);
+      const h = buf[entryOffset + 1] === 0 ? 256 : (buf[entryOffset + 1] ?? 0);
+      const bytesInRes = buf.readUInt32LE(entryOffset + 8);
+      const imageOffset = buf.readUInt32LE(entryOffset + 12);
+      assert.equal(w, h, `icon.ico 第 ${i} 帧宽高应一致：${w}x${h}`);
+      assert.ok(bytesInRes > 0 && imageOffset + bytesInRes <= buf.length, `icon.ico 第 ${i} 帧偏移或长度越界`);
+      const magic = buf.subarray(imageOffset, imageOffset + 8);
+      const isPng = magic.equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      const isBmpDib = buf.readUInt32LE(imageOffset) === 40;
+      assert.ok(isPng || isBmpDib, `icon.ico 第 ${i} 帧既不是合法 PNG 也不是合法 BMP DIB`);
+      if (isBmpDib) {
+        const biWidth = buf.readInt32LE(imageOffset + 4);
+        const biHeight = buf.readInt32LE(imageOffset + 8);
+        const biPlanes = buf.readUInt16LE(imageOffset + 12);
+        const biBitCount = buf.readUInt16LE(imageOffset + 14);
+        const biCompression = buf.readUInt32LE(imageOffset + 16);
+        const biSizeImage = buf.readUInt32LE(imageOffset + 20);
+        const expectedBytesInRes = 40 + w * w * 4 + Math.ceil(w / 32) * 4 * w;
+        assert.equal(biWidth, w, `icon.ico ${w}x${w} BMP biWidth 异常`);
+        assert.equal(biHeight, w * 2, `icon.ico ${w}x${w} BMP biHeight 应为 2*H`);
+        assert.equal(biPlanes, 1, `icon.ico ${w}x${w} BMP biPlanes 应为 1`);
+        assert.equal(biBitCount, 32, `icon.ico ${w}x${w} BMP biBitCount 应为 32`);
+        assert.equal(biCompression, 0, `icon.ico ${w}x${w} BMP biCompression 应为 0 (BI_RGB)`);
+        assert.ok(biSizeImage === 0 || biSizeImage === expectedBytesInRes - 40, `icon.ico ${w}x${w} BMP biSizeImage 异常：${biSizeImage}`);
+        assert.equal(bytesInRes, expectedBytesInRes, `icon.ico ${w}x${w} BMP-DIB 字节长度必须严格等于 Windows ICO 规范值`);
+      } else {
+        assert.equal(w, 256, `仅 256x256 帧预期为 PNG 载荷，实际：${w}x${w}`);
+      }
+      dims.push(w);
+    }
+    for (const requiredDim of [16, 32, 48, 64, 128, 256]) {
+      assert.ok(dims.includes(requiredDim), `icon.ico 缺少 ${requiredDim}x${requiredDim} 分辨率帧（实际：${dims.join(', ')}）`);
+    }
   });
 });
 
@@ -313,15 +375,53 @@ describe('跨平台打包脚手架与官方 Node v26.13.0 哈希表（AC-7）', 
       'certs/dev.key',
     ]);
 
-    assert.deepEqual(expectedTopLevelEntries(false, false), ['THIRD_PARTY_LICENSES.txt', 'daemon', 'node', 'web']);
-    assert.deepEqual(expectedTopLevelEntries(true, false), ['THIRD_PARTY_LICENSES.txt', 'daemon', 'node.exe', 'web']);
-    assert.deepEqual(expectedTopLevelEntries(true, true), [
+    assert.deepEqual(expectedTopLevelEntries(false), ['THIRD_PARTY_LICENSES.txt', 'daemon', 'node', 'web']);
+    assert.deepEqual(expectedTopLevelEntries(true), [
       'THIRD_PARTY_LICENSES.txt',
       'daemon',
       'node.exe',
       'web',
       'xkeel-win-sandbox.exe',
     ]);
+
+    // Windows bundle-resources 缺少 xkeel-win-sandbox.exe 必须 fail-closed
+    const winDirMissingHelper = tmp();
+    mkdirSync(path.join(winDirMissingHelper, 'daemon'), { recursive: true });
+    mkdirSync(path.join(winDirMissingHelper, 'web'), { recursive: true });
+    writeFileSync(path.join(winDirMissingHelper, 'node.exe'), 'stub');
+    writeFileSync(path.join(winDirMissingHelper, 'THIRD_PARTY_LICENSES.txt'), 'MIT');
+    writeFileSync(path.join(winDirMissingHelper, 'daemon', 'main.mjs'), '');
+    writeFileSync(path.join(winDirMissingHelper, 'daemon', 'claude-hook.mjs'), '');
+    writeFileSync(path.join(winDirMissingHelper, 'web', 'index.html'), '<html></html>');
+    assert.throws(
+      () => checkWhitelist(winDirMissingHelper, path.join(winDirMissingHelper, 'web'), NODE_DIST_BY_TARGET['win-x64']),
+      /Windows 安装包必须包含 xkeel-win-sandbox\.exe/,
+    );
+    writeFileSync(path.join(winDirMissingHelper, 'xkeel-win-sandbox.exe'), 'stub');
+    assert.doesNotThrow(() =>
+      checkWhitelist(winDirMissingHelper, path.join(winDirMissingHelper, 'web'), NODE_DIST_BY_TARGET['win-x64']),
+    );
+
+    // Windows 沙箱辅助程序 --version 与 --power-status 输出校验
+    assert.equal(verifyWinSandboxVersion('xkeel-win-sandbox 0.1.1\r\n', '0.1.1'), 'xkeel-win-sandbox 0.1.1');
+    assert.throws(() => verifyWinSandboxVersion('xkeel-win-sandbox 0.1.0', '0.1.1'), /不一致/);
+    assert.throws(() => verifyWinSandboxVersion('unexpected output'), /输出格式非法/);
+    assert.deepEqual(parseWinSandboxPowerStatus('{"acOnline":true}\r\n'), { acOnline: true });
+    assert.deepEqual(parseWinSandboxPowerStatus('{"acOnline":false}'), { acOnline: false });
+    assert.deepEqual(parseWinSandboxPowerStatus('{"acOnline":null}'), { acOnline: null });
+    assert.throws(() => parseWinSandboxPowerStatus('not-json'), /不是合法 JSON/);
+    assert.throws(() => parseWinSandboxPowerStatus('{"acOnline":"yes"}'), /boolean 或 null/);
+    assert.throws(() => parseWinSandboxPowerStatus('{"acOnline":true,"extra":1}'), /仅允许 acOnline/);
+
+    // 随包 Rust 依赖开源声明覆盖桌面壳与 Windows Helper
+    const macNotices = buildRustLicenseNotices('darwin-arm64');
+    assert.match(macNotices, /tauri-plugin-dialog/);
+    assert.match(macNotices, /serde_json/);
+    assert.ok(!macNotices.includes('windows-sys'), '非 Windows 目标不含 windows-sys 声明');
+    const winNotices = buildRustLicenseNotices('win-x64');
+    assert.match(winNotices, /tauri-plugin-dialog/);
+    assert.match(winNotices, /windows-sys/);
+    assert.match(winNotices, /serde_json/);
 
     const winEnv = buildConsoleEnv('C:\\tmp\\run', 'C:\\app\\web', 'win32', {
       SystemRoot: 'C:\\Windows',
@@ -408,11 +508,35 @@ describe('跨平台打包脚手架与官方 Node v26.13.0 哈希表（AC-7）', 
       /没有找到 cargo/,
     );
 
+    // Linux .deb 文件清单校验：普通文件齐全通过，缺失或为符号链接拒绝
+    const validDebListing = [
+      'drwxr-xr-x root/root 0 2026-12-22 00:00 ./usr/lib/XKeel/runtime/',
+      '-rwxr-xr-x root/root 100 2026-12-22 00:00 ./usr/lib/XKeel/runtime/node',
+      '-rw-r--r-- root/root 100 2026-12-22 00:00 ./usr/lib/XKeel/runtime/daemon/main.mjs',
+      '-rw-r--r-- root/root 100 2026-12-22 00:00 ./usr/lib/XKeel/runtime/daemon/claude-hook.mjs',
+      '-rw-r--r-- root/root 100 2026-12-22 00:00 ./usr/lib/XKeel/runtime/web/index.html',
+    ].join('\n');
+    assert.doesNotThrow(() => verifyDebPackageListing(validDebListing, 'XKeel_0.1.1_amd64.deb'));
+    assert.throws(
+      () => verifyDebPackageListing(validDebListing.replace('runtime/daemon/claude-hook.mjs', 'runtime/daemon/other.mjs')),
+      /runtime\/daemon\/claude-hook\.mjs/,
+    );
+    assert.throws(
+      () => verifyDebPackageListing(validDebListing.replace('-rwxr-xr-x root/root 100', 'lrwxrwxrwx root/root 0')),
+      /runtime\/node/,
+    );
+
     // 校验三端 Tauri 打包增量配置与兼容别名均合法且包含预期字段
     const root = fileURLToPath(new URL('../../../', import.meta.url));
     const readJson = async (rel: string) =>
       JSON.parse(await (await import('node:fs/promises')).readFile(path.join(root, rel), 'utf8')) as {
-        bundle: { targets: string[]; resources: Record<string, string>; macOS?: { signingIdentity?: string } };
+        bundle: {
+          targets: string[];
+          resources: Record<string, string>;
+          macOS?: { signingIdentity?: string };
+          linux?: { deb?: { recommends?: string[] } };
+          windows?: { nsis?: { installMode?: string; installerIcon?: string; uninstallerIcon?: string } };
+        };
       };
     const mac = await readJson('packages/desktop/src-tauri/tauri.bundle.macos.conf.json');
     const alias = await readJson('packages/desktop/src-tauri/tauri.bundle.conf.json');
@@ -424,7 +548,11 @@ describe('跨平台打包脚手架与官方 Node v26.13.0 哈希表（AC-7）', 
     assert.deepEqual(alias, mac);
     assert.deepEqual(linux.bundle.targets, ['appimage', 'deb']);
     assert.deepEqual(linux.bundle.resources, { 'bundle-resources/': 'runtime/' });
+    assert.deepEqual(linux.bundle.linux?.deb?.recommends, ['bubblewrap']);
     assert.deepEqual(win.bundle.targets, ['nsis']);
     assert.deepEqual(win.bundle.resources, { 'bundle-resources/': 'runtime/' });
+    assert.equal(win.bundle.windows?.nsis?.installMode, 'currentUser');
+    assert.equal(win.bundle.windows?.nsis?.installerIcon, 'icons/icon.ico');
+    assert.equal(win.bundle.windows?.nsis?.uninstallerIcon, 'icons/icon.ico');
   });
 });

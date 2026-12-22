@@ -1,8 +1,8 @@
 # @xkeel/daemon
 
-- **日期**：2026-12-16
+- **日期**：2026-12-22
 - **依据**：[RFC v1.0](../../docs/architecture-rfc.md) §2、§3、§4、§5、§6、§8.1
-- **启动**：`XKEEL_COMPANY_DIR=<公司目录> npm run daemon`（默认 `127.0.0.1:3737`；所有启动入口含 `npm run daemon`、CLI 监督进程 `xkeel-supervisor` 与桌面壳均强制启用 `--disable-sigusr1`；`XKEEL_PORT`、`XKEEL_DATA_DIR` 可覆盖，护栏变量见根目录 `.env.example`）。启动后终端打印一次性登录链接（10 分钟内有效，用一次即失效）。
+- **启动**：`XKEEL_COMPANY_DIR=<公司目录> npm run daemon`（默认 `127.0.0.1:3737`；Unix 上所有启动入口含 `npm run daemon`、CLI 监督进程 `xkeel-supervisor` 与桌面壳均强制启用 `--disable-sigusr1`，Windows 按平台跳过；`XKEEL_PORT`、`XKEEL_DATA_DIR`、`XKEEL_WIN_SANDBOX_BIN` 可覆盖，护栏变量见根目录 `.env.example`）。启动后终端打印一次性登录链接（10 分钟内有效，用一次即失效）。
 
 ## 当前实现范围
 
@@ -23,6 +23,7 @@
 | **员工人设与工作记忆**（`docs/20261203-员工人设与记忆设计.md`）：`src/company/profile.ts`（人设 `.xkeel/employees/<id>.md`、记忆 `memory/<id>.md`；`profileBlock` 每轮现读注入员工任务 / 自由咨询 / 总控对话 / 主管四处 Prompt，位于岗位职责之后、公司规矩之前，人设 2000 字 / 记忆 4000 字超限截断并注明，文件不存在时 Prompt 逐字节不变；写入只提交这一个文件，`baseSha` 过期或文件有未提交修改返回 409；历史读 `git log -n10`，恢复作为新提交写回）。**只有老板能写**：员工 / 主管 / 总控没有任何写入途径 | 员工「建议记忆」（Q2 本期不做） |
 | **M1 过夜续航、三档权限与极简 CLI**：迁移 v9（`project_trust_grants`、`daemon_git_writes`、计划级 `input_trust`/`overnight_*`/`frozen_reason`、任务 `effective_mode`/`session_adapter`/`active_pgid`/`pre_run_git_snapshot_json`/分离限流与崩溃计数器/`sandbox_denials_json`）；Seatbelt 信号/Mach/Unix Socket 加固与全入口 `--disable-sigusr1`；三档权限（`guarded`/`auto_in_sandbox`/`unsandboxed`）与 3×3 适配器逐轮矩阵；`trust-grants.ts` 四项防护与 5 处冻结检查点；`SleepGuard`（macOS `caffeinate`）与两阶段就绪检查；全链路限流冷却与进程身份校验崩溃恢复；`cli.sock` 隔离路由、`xkeel-supervisor` 监督保活与 `xkeel run/status/diff/approve` | M2 交付证据卡 / PR 导出；v0.3 跨引擎接力 / 出网域名代理 |
 | **Harbor 后端轻量观测与配置写入（T014）**：零数据库迁移（保持 v10）；`src/http/harbor-routes.ts` 集中提供活动流倒序分页（`/api/events/recent`）、单计划时间线回放（`/api/plans/:id/timeline`，上限 2000 条）、只读合并预览（`/api/plans/:id/merge-preview`，显式分离已完成与已取消排除任务）、知识库全文（`/api/knowledge`）、交付中心聚合（`/api/deliverables`）、不建计划的项目级就绪预检（`POST /api/projects/:id/readiness`）与严格脱敏诊断（`/api/diagnostics`）；向后兼容扩展 `/api/overview`（按引擎并发槽 `concurrency.perAdapter`、`sleepGuard`、`projectTasks` 增量字段）与 `/api/usage`（缓存与思考 Token，全空返回 `null`）；受 `boss` Cookie + Zod + 路径安全保护的 `PATCH /api/company`、`PATCH /api/projects/:id`（严禁 `unsandboxed`）、`POST /api/projects`（支持 `external` / `managed` 自动初始化），均自动提交公司 Git 并热重载 | — |
+| **跨平台 OS 沙箱与三端运行态适配（macOS / Linux / Windows，T023–T029）**：`agent-sandbox.ts` 接入 `@xkeel/core` `SandboxProvider`（macOS Seatbelt / Linux `bubblewrap` / Windows `xkeel-win-sandbox.exe`，缺失或受限一律 fail-closed）；`sleep-guard.ts` 支持三端防休眠（`caffeinate` / `systemd-inhibit` / `xkeel-win-sandbox.exe --sleep-guard`）；`readiness.ts` 支持三端电源探测（`pmset` / Linux `/sys/class/power_supply` / Windows `--power-status`）；`trust-grants.ts` 跨平台硬件指纹（macOS `IOPlatformUUID` / Linux `/etc/machine-id` / Windows 注册表 `MachineGuid`）；`cli-socket.ts` 与 `cli/` 兼容 Unix `0600` UDS 与 Windows Named Pipe（`\\.\pipe\xkeel-...`，`PIPE_REJECT_REMOTE_CLIENTS`）；`adapters/process.ts` 支持大小写不敏感环境变量白名单（含 Linux XDG 与 Windows 系统键）、Windows `.cmd`/`.bat` 安全 Node shim 解析（`resolveSpawnCommand`）与 `taskkill /T /F` 进程树清理；`claude-adapter.ts` / `codex-adapter.ts` 适配 Windows Hook 路径与 `cmd.exe`/`powershell`/`pwsh` 解包；`main.ts` / `cli/supervisor.ts` 支持非宿主与宿主双路径经 stdin `shutdown\n` 跨平台优雅停机（保障 Windows SQLite WAL checkpoint）与 `worktree.copy` 反斜杠防穿越 | 出网域名白名单代理（v0.3） |
 
 ## 真实适配器（`src/adapters/`）
 
@@ -33,10 +34,15 @@
 | `codex` | Codex CLI（`codex app-server`） | thread config 注入 xkeel MCP（Bearer 只走 stdin）；纯读取命令拆成 Read / Glob / Grep 判定；其他命令只放行仓库内只读白名单（RFC §3.4 判定 25） | `approvalPolicy: untrusted`；外层沙箱启用时内层 `danger-full-access` | 命令 / 文件修改审批 → `RiskPolicyEngine` / 老板（多个子审批全放行才 accept，不用 `acceptForSession`）；被拒后带原因续跑（≤ 3 次） | 从最终文本提取 JSON 块，缺失时追问 1 次 |
 
 - 启动 Daemon 时自动探测，只注册“已安装且已登录”的工具；`XKEEL_ADAPTERS=claude` 可只启用部分工具。
-- **Agent 进程 OS 沙箱与三档权限（默认 `guarded`，`XKEEL_AGENT_SANDBOX=off` 关闭；无 OS 沙箱环境拒绝 `auto_in_sandbox`）**：
-  - `guarded`（默认）：外层 Seatbelt 加固（`(deny signal)` + 仅放行 `self`/`children`，禁 `launchctl`/`open`/`osascript` 及 LaunchServices/launchd/AppleEvents Mach 服务，默认全拒 `remote unix-socket` 仅放行最小系统白名单如 `/private/var/run/mDNSResponder`，阻断 `docker.sock`、`$SSH_AUTH_SOCK` 与 `cli.sock`）；员工只能写本任务 Worktree、本任务分支与按项目+信任档位隔离的独立缓存目录（`<dataDir>/project-caches/<projectId>/<sandboxed|unsandboxed>/`）；触发 EPERM 时结构化回传给 Agent 告知禁止绕过重试；
+- **Agent 进程跨平台 OS 沙箱与三档权限（统一接入 `@xkeel/core` `SandboxProvider`，默认 `guarded`，`XKEEL_AGENT_SANDBOX=off` 关闭；任一平台沙箱不可用或初始化失败均严格 fail-closed 抛出 `SandboxUnavailableError` 并拒绝 `auto_in_sandbox`，绝不静默裸奔）**：
+  - `guarded`（默认）：
+    - **macOS（Seatbelt）**：`(deny signal)` + 仅放行 `self`/`children`，禁 `launchctl`/`open`/`osascript` 及 LaunchServices/launchd/AppleEvents Mach 服务，默认全拒 `remote unix-socket` 仅放行最小系统白名单如 `/private/var/run/mDNSResponder`，阻断 `docker.sock`、`$SSH_AUTH_SOCK` 与 `cli.sock`；
+    - **Linux（`bubblewrap` / `bwrap`）**：启动前执行 `bwrap --ro-bind / / --unshare-pid -- /bin/true` 探针提前识别缺失或 Ubuntu 24.04 AppArmor `unprivileged_userns` 拦截并返回修复指引；以 `--ro-bind / /`、独立 PID/IPC/UTS 命名空间、`--die-with-parent`、`--tmpfs /tmp`（`network: 'none'` 追加 `--unshare-net`）隔离，并对 `~/.ssh`、`~/.xkeel`、`~/.local/share/keyrings`、`~/.password-store` 等敏感目录用 `--tmpfs` / `/dev/null` 遮蔽，`deniedWritePaths` 用 `--ro-bind` 锁定只读；
+    - **Windows（`xkeel-win-sandbox.exe`）**：通过 `XKEEL_WIN_SANDBOX_BIN`（桌面包由 `<Resources>/runtime/xkeel-win-sandbox.exe` 注入）以 Restricted Token + Low Integrity + 绑定 `KILL_ON_JOB_CLOSE` 的 Job Object 启动子进程（先 `CREATE_SUSPENDED | CREATE_NO_WINDOW` 绑定 Job 再恢复），阻断 Worktree 与白名单外写入、以 `NO_READ_UP` 保护 `~/.ssh` / `~/.xkeel` 等敏感目录并确保超时/取消时整棵子进程树被彻底清理；
+    - 三端统一：员工只能写本任务 Worktree、本任务分支与按项目+信任档位隔离的独立缓存目录（`<dataDir>/project-caches/<projectId>/<sandboxed|unsandboxed>/`）；触发拒绝时结构化回传给 Agent 告知禁止绕过重试；
   - `auto_in_sandbox`：保持外层 OS 沙箱开启，仅当无 `HARD_DENY`、无项目附加 `ASK_BOSS` 且全部命中规则均属于安全降噪项（单段 Worktree 内无符号链接/无变量/无花括号的 `rm` 或显式命中 `sandbox.extraRead` 正向白名单的外部只读）时免审批；
-  - `unsandboxed`（仅限 `claude`/`codex`/`agy` 员工轮次；主管/自由咨询恒定物理只读 + OS 沙箱，5 款国产 ACP 锁定 `guarded`）：关闭外层沙箱但保留审批桥仅拦 `HARD_DENY`，强制配套硬件指纹/路径/脱敏 remote 绑定、30 天绝对租期 + 14 天不活跃回落（仅控制台 `HttpOnly` Cookie 批准计划或显式续期刷新）、本地发布 tag/部署文件变更回落、计划级不可信输入锁定 `guarded`，以及运行前后主仓关键 `.git/config`/hooks/`packed-refs`/受保护分支事后核对异常冻结。规则与边界测试见 `test/agent-sandbox.test.ts`、`test/trust-grants.test.ts`、`test/adapter-mode-matrix.test.ts`。
+  - `unsandboxed`（仅限 `claude`/`codex`/`agy` 员工轮次；主管/自由咨询恒定物理只读 + OS 沙箱，5 款国产 ACP 锁定 `guarded`）：关闭外层沙箱但保留审批桥仅拦 `HARD_DENY`，强制配套跨平台硬件指纹（macOS `IOPlatformUUID` / Linux `/etc/machine-id` / Windows 注册表 `MachineGuid`）+ 仓库路径 + 脱敏 remote 绑定、30 天绝对租期 + 14 天不活跃回落（仅控制台 `HttpOnly` Cookie 批准计划或显式续期刷新）、本地发布 tag/部署文件变更回落、计划级不可信输入锁定 `guarded`，以及运行前后主仓关键 `.git/config`/hooks/`packed-refs`/受保护分支事后核对异常冻结。规则与边界测试见 `test/agent-sandbox.test.ts`、`test/trust-grants.test.ts`、`test/adapter-mode-matrix.test.ts`。
+- **Windows 适配器进程与环境变量适配（`src/adapters/process.ts`）**：`BASE_ENV_KEYS` 按大小写不敏感匹配并增补 Linux XDG 变量与 Windows 系统键（`SystemRoot`/`ComSpec`/`PATHEXT`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA`/`TEMP`/`TMP`）；Windows 上通过 `resolveSpawnCommand` 解析 npm 全局 `.cmd`/`.bat` wrapper 指向的实际 `node.exe` + JS 入口直启（规避 Node 26 `EINVAL` 与 Shell 注入，不可解析时仅走拒绝危险元字符的受控 `ComSpec` 回退）；非沙箱超时清理走 `taskkill /PID <pid> /T /F`（`windowsHide: true`）。
 - 员工配置的 `model` 会传给工具（Claude `--model`，agy `session/set_model`，codex `thread/start.model`）。
 - Codex 只加载 XKeel 注入的 MCP：老板 `~/.codex/config.toml` 里的 MCP 服务器逐个禁用（只读名字），插件 / 应用 / 浏览器 / 电脑控制功能关闭；可用性用 app-server 的 `model/list` 判定（自定义上游渠道下 `codex login status` 不准）。
 - 真实总控试跑（会消耗额度，默认跳过）：`XKEEL_LIVE_CHIEF=claude|agy|codex node --test --test-name-pattern=真实总控 packages/daemon/test/live-adapters.test.ts`，向导 → 对话 → 提议 → 批准 → 拆解，2026-12-02 实测：Claude 约 33 秒、折算约 $0.12；Codex 约 114 秒、约 5.6 万输入 Token。
@@ -123,9 +129,10 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 ## 安装包相关（[Phase 3c 设计 §6](../../docs/20261203-Phase3c-独立安装包设计.md)）
 
 - **`XKEEL_WEB_DIR`**：Web 控制台目录；不设时用仓库里的 `packages/web/dist`。桌面安装包会把它指向包内的产物。
+- **`XKEEL_WIN_SANDBOX_BIN`**：Windows 原生沙箱与电源辅助程序 `xkeel-win-sandbox.exe` 路径；Windows 桌面安装包启动时由壳指向 `<Resources>/runtime/xkeel-win-sandbox.exe`，缺失即 fail-closed 拒绝启动。
 - **Claude 审批 Hook**：与入口同目录、同扩展名。源码运行时是 `src/adapters/claude-hook.ts`，打包后是 `daemon/claude-hook.mjs`。脚本缺失时 claude 适配器标为「不可用」：不注册、不能当总控、拒绝开轮次。绝不在没有 Hook 的情况下运行 claude。
 - **迁移前备份**：库里有待执行的迁移、且不是全新库时，先用 `VACUUM INTO` 备份到 `<运行态目录>/backups/xkeel-v<旧版本>-<时间>.db`（目录 0700、文件 0600），只保留最近 3 份，别的文件不动。备份失败就中止升级、拒绝启动，数据不受影响。降级保护照旧：库的版本比程序新时拒绝启动，此时可以用备份回退。
-- **版本号**：`src/version.ts`，与根目录 `package.json` 等 6 处保持一致，由 `test/packaging.test.ts` 检查。`/api/health` 和 READY 行都带 `version`。
+- **版本号**：`src/version.ts`，与根目录 `package.json` 等 7 处（含 `packages/desktop/win-sandbox/Cargo.toml`）保持一致，由 `test/packaging.test.ts` 检查。`/api/health` 和 READY 行都带 `version`。
 
 ## 鉴权级别
 
@@ -156,7 +163,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | DELETE | `/api/projects/:id/trust/unsandboxed` | **仅 boss Cookie** | 立即撤销项目无沙箱授权并回落 `guarded`，发 `trust.revoked` 事件 |
 | POST | `/api/plans/:id/unfreeze` | **仅 boss Cookie** | 老板核查主仓事后核对差异后显式解冻计划，发 `plan.security_unfrozen` 事件并恢复调度 |
 | POST | `/api/plans/:id/readiness` | boss Cookie / `cli.sock` | 两阶段睡前就绪检查：`{ stage: 'pre_dispatch' \| 'pre_execute', skipVerifyProbe?: boolean }` → `{ ok, stage, blockers[], warnings[], checks }`（`pre_execute` 基线 `verify_cmd` 固定在 `guarded` 沙箱 + 临时 Worktree 试跑，永不碰主工作区） |
-| POST | `/api/plans/:id/overnight` | boss Cookie / `cli.sock` | 开启 / 关闭过夜续航：`{ enabled, deadlineAt?, maxOvernightMs?, maxCrashResumes? }`，联动 macOS `caffeinate` 防休眠守护 |
+| POST | `/api/plans/:id/overnight` | boss Cookie / `cli.sock` | 开启 / 关闭过夜续航：`{ enabled, deadlineAt?, maxOvernightMs?, maxCrashResumes? }`，联动三端防休眠守护（macOS `caffeinate` / Linux `systemd-inhibit` / Windows `xkeel-win-sandbox.exe --sleep-guard`） |
 | POST | `/api/cli/bootstrap-project` | **仅 `cli.sock`** | 在当前 Git 仓库隐式登记项目与默认员工（已存在则复用）；拒绝 HTTP TCP 来源 |
 | GET | `/api/chat?after=N` | read | 和总控的对话（老板 / 总控 / 系统卡片），以及总控是否正在回复 |
 | POST | `/api/chat` | boss | `{ text }`：发消息，202；触发总控轮次（进行中则排队合并）。v5 起两个 `/api/chat` 接口都是总控主聊天线程的兼容代理 |
@@ -209,13 +216,19 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 
 **错误码**：400 请求不合法；401 未鉴权；403 Host / Origin 不符、缺少老板会话或 `cli.sock` 越权调用高危写接口；404 不存在；409 非法状态转移、计划已安全冻结、并发冲突或当前状态下不可执行（如目标分支被检出、需手动合并）；413 请求体过大。
 
-## 本地 `cli.sock` 与极简 `xkeel` CLI（M1）
+## 本地跨平台 CLI IPC（Unix `cli.sock` / Windows Named Pipe）与极简 `xkeel` CLI（M1 / AC-5）
 
-- **Unix Socket 通道（`src/http/cli-socket.ts`）**：权限严格 `0600`，默认路径 `<dataDir>/cli.sock`；若路径超过 96 字节（规避 macOS 104 字节上限），自动回落到 `/tmp/xkeel-<uid>-<sha8(dataDir)>.sock`（目录权限 `0700`，启动时清理陈旧 socket）。沙箱内进程连接任意 `cli.sock` 路径均被 Seatbelt 以 `EPERM` 拦截。
-- **路由白名单硬隔离**：`cli.sock` 仅允许只读查询（`/api/overview`、`/api/plans*`、`/api/tasks*`、`/api/projects/:id/trust`、`/api/inbox`、`diff`）与普通沙箱派活（`/api/cli/bootstrap-project`、普通建计划/直派、`/api/plans/:id/readiness`、`/api/plans/:id/overnight`）。**严禁通过 `cli.sock` 放行高危审批（`APPROVAL_ALLOWED`）、批准 Plan Gate（`PLAN_APPROVED`）、无沙箱授权（`/trust/unsandboxed`）、合并主分支（`BOSS_MERGE_CONFIRMED`）、计划解冻（`/unfreeze`）或获取登录链接/nonce**，一律返回 `403`；且 CLI 派活绝不刷新无沙箱授权的 `last_used_at`。
+- **跨平台本地 IPC 通道（`src/http/cli-socket.ts`）**：
+  - **Unix（macOS / Linux）**：权限严格 `0600`，默认路径 `<dataDir>/cli.sock`；若路径 UTF-8 字节长超过 96 字节（规避 macOS 104 字节 `sun_path` 上限），自动回落到 `/tmp/xkeel-<uid>/xkeel-<uid>-<sha8(dataDir)>.sock`（目录权限 `0700` 且校验属主，启动前仅清理死 socket）；沙箱内进程连接任意 `cli.sock` 均被 OS 沙箱阻断。
+  - **Windows**：使用本机 Named Pipe `\\.\pipe\xkeel-<sha8(user)>-<sha8(absDataDir)>`，由 libuv 以 `PIPE_REJECT_REMOTE_CLIENTS` 拒绝远程 SMB 接入（仅当前用户安全上下文可见），数据目录位于用户主目录外时启动收紧 NTFS ACL 仅允许当前用户 SID 与 `SYSTEM` 访问。
+- **路由白名单硬隔离**：Unix UDS 与 Windows Named Pipe 共享完全一致的 `CLI_GET_ALLOWLIST` / `CLI_POST_ALLOWLIST` 与进程内不可伪造 `WeakSet<Request>` 标记（HTTP TCP 无法通过任何请求头冒充），仅允许只读查询（`/api/overview`、`/api/plans*`、`/api/tasks*`、`/api/projects/:id/trust`、`/api/inbox`、`diff`）与普通沙箱派活（`/api/cli/bootstrap-project`、普通建计划/直派、`/api/plans/:id/readiness`、`/api/plans/:id/overnight`）。**严禁通过本地 CLI IPC 放行高危审批（`APPROVAL_ALLOWED`）、批准 Plan Gate（`PLAN_APPROVED`）、无沙箱授权（`/trust/unsandboxed`）、合并主分支（`BOSS_MERGE_CONFIRMED`）、计划解冻（`/unfreeze`）或获取登录链接/nonce**，一律返回 `403`；且 CLI 派活绝不刷新无沙箱授权的 `last_used_at`。
+- **防休眠、电源预检与优雅停机（`src/runtime/sleep-guard.ts` / `readiness.ts` / `src/cli/supervisor.ts`）**：
+  - 防休眠守护：macOS 走 `/usr/bin/caffeinate -i -m -s -w <pid>`，Linux 走 `systemd-inhibit --what=idle:sleep --mode=block`（绑定父进程 PID 防孤儿），Windows 走 `xkeel-win-sandbox.exe --sleep-guard --watch-pid <pid>`；不支持或缺失时诚实返回 `supported: false` + 告警，不阻断普通任务；
+  - 电源预检：macOS 解析 `pmset -g batt`，Linux 读取 `/sys/class/power_supply/`，Windows 调用 `xkeel-win-sandbox.exe --power-status` 返回 `{"acOnline": true | false | null}`；
+  - 优雅停机：`main.ts`（含非宿主管道模式）与 `xkeel-supervisor` 统一支持经子进程 stdin 下发 `shutdown\n` 触发优雅退出，规避 Windows 无法捕获 `SIGTERM` 导致 SQLite WAL 未 checkpoint 即被强杀的问题（非宿主模式下严格忽略 stdin EOF，防止 CLI/脚本关闭 stdin 误杀 Daemon）。
 - **隐式初始化与监督守护（`src/cli/`）**：
   - 公司目录发现顺序：`XKEEL_COMPANY_DIR` → `<dataDir>/last-company-dir`（失效自动回落）→ `~/XKeel/company`（非空非公司目录或与运行中 Daemon 公司冲突时明确报错中止）；
-  - 后台拉起经 `xkeel-supervisor` 守护（强制带 `--disable-sigusr1`，10 分钟内最多重启 2 次，重启窗口期不丢防休眠，耗尽后写入 `<dataDir>/supervisor-fatal.log` 并释放 `caffeinate` 告警）；
+  - 后台拉起经 `xkeel-supervisor` 守护（Unix 强制带 `--disable-sigusr1`，Windows 按平台跳过；10 分钟内最多重启 2 次，重启窗口期保活防休眠，耗尽后写入 `<dataDir>/supervisor-fatal.log` 与 `<dataDir>/supervisor-alert.json` 并释放电源锁）；
   - 命令集：`xkeel run "<brief>" [--project <path>] [--mode guarded|auto] [--adapter claude|codex|agy] [--overnight] [--skip-verify-probe]`（拒绝 `--mode unsandboxed` 与 `--auto-approve-plan`）、`xkeel status [planId] [--json]`、`xkeel diff <taskId> [--stat]`、`xkeel approve [id]`（只读，输出纯锚点链接 `http://127.0.0.1:<port>/#/inbox?task=<id>`）。
 
 ## 主管 MCP 原语（RFC §3.3）

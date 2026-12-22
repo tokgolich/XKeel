@@ -2,6 +2,11 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "targets": ["appimage", "deb"],
-    "resources": { "bundle-resources/": "runtime/" }
+    "resources": { "bundle-resources/": "runtime/" },
+    "linux": {
+      "deb": {
+        "recommends": ["bubblewrap"]
+      }
+    }
   }
 }

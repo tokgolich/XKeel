@@ -35,19 +35,18 @@ jobs:
             runs_on: macos-15-intel
             expected_arch: x86_64
             asset_suffix: x64.dmg
-          # T029 扩展预留（追加矩阵条目并补充对应 os 的系统依赖与产物收集步骤即可）：
-          # - target_id: linux-x64
-          #   label: Linux x64
-          #   os: linux
-          #   runs_on: ubuntu-24.04
-          #   expected_arch: x86_64
-          #   asset_suffix: amd64.AppImage
-          # - target_id: windows-x64
-          #   label: Windows x64
-          #   os: windows
-          #   runs_on: windows-latest
-          #   expected_arch: x86_64
-          #   asset_suffix: x64-setup.exe
+          - target_id: linux-x64
+            label: Linux x64
+            os: linux
+            runs_on: ubuntu-24.04
+            expected_arch: x86_64
+            asset_suffix: amd64.AppImage
+          - target_id: windows-x64
+            label: Windows x64
+            os: windows
+            runs_on: windows-latest
+            expected_arch: x86_64
+            asset_suffix: x64-setup.exe
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,6 +74,52 @@ jobs:
           rustup default stable
           npm ci --no-audit --no-fund
 
+      - name: Install Linux Tauri dependencies and verify bubblewrap
+        if: matrix.os == 'linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libgtk-3-dev \
+            libxdo-dev \
+            file \
+            curl \
+            wget \
+            bubblewrap
+          echo "bwrap 版本：$(bwrap --version)"
+          USERNS_RESTRICT="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo unknown)"
+          echo "初始 kernel.apparmor_restrict_unprivileged_userns=${USERNS_RESTRICT}"
+          if ! bwrap --ro-bind / / --unshare-pid -- /bin/true; then
+            echo "检测到默认环境 bwrap 自检受限，通过官方 sysctl 临时放开 CI runner 非特权 userns 限制"
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            echo "调整后 kernel.apparmor_restrict_unprivileged_userns=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo unknown)"
+            bwrap --ro-bind / / --unshare-pid -- /bin/true
+          fi
+          echo "bubblewrap 内核自检通过，bubblewrap-live.test.ts 将执行真实内核隔离实测"
+
+      - name: Build Windows sandbox helper for live tests
+        if: matrix.os == 'windows'
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path packages/desktop/win-sandbox/Cargo.toml --release --locked
+          REL_BIN="packages/desktop/win-sandbox/target/release/xkeel-win-sandbox.exe"
+          if [[ ! -f "${REL_BIN}" || -L "${REL_BIN}" || ! -s "${REL_BIN}" ]]; then
+            echo "::error::未找到编译后的 Windows 沙箱辅助程序：${REL_BIN}"
+            exit 1
+          fi
+          WIN_SANDBOX_BIN="$(node --input-type=module -e "import path from 'node:path'; process.stdout.write(path.resolve('packages/desktop/win-sandbox/target/release/xkeel-win-sandbox.exe'));")"
+          printf 'XKEEL_WIN_SANDBOX_BIN=%s\n' "${WIN_SANDBOX_BIN}" >> "${GITHUB_ENV}"
+          printf '已导出 XKEEL_WIN_SANDBOX_BIN=%s\n' "${WIN_SANDBOX_BIN}"
+          "./${REL_BIN}" --version
+          "./${REL_BIN}" --power-status
+
       - name: Check TypeScript and run tests
         run: npm run check
 
@@ -85,7 +130,15 @@ jobs:
         run: cargo install tauri-cli --version '=2.13.0' --locked
 
       - name: Build and verify application bundle
-        run: npm run desktop:build
+        env:
+          TARGET_OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          if [[ "${TARGET_OS}" == "linux" ]]; then
+            export APPIMAGE_EXTRACT_AND_RUN=1
+            export NO_STRIP=true
+          fi
+          npm run desktop:build
 
       - name: Verify macOS disk image and stage checksum
         if: matrix.os == 'macos'
@@ -94,7 +147,7 @@ jobs:
           ASSET_SUFFIX: ${{ matrix.asset_suffix }}
         run: |
           set -euo pipefail
-          PKG_VERSION="$(node --input-type=module -e "import { readFileSync } from 'node:fs'; const p = JSON.parse(readFileSync('package.json', 'utf8')); if (typeof p.version !== 'string') process.exit(1); process.stdout.write(p.version);")"
+          PKG_VERSION="$(node --input-type=module -e "import { readFileSync } from 'node:fs'; const p = JSON.parse(readFileSync('package.json', 'utf8')); if (typeof p.version !== 'string') process.exit(1); process.stdout.write(p.version);" | tr -d '\r')"
           if [[ ! "${PKG_VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "::error::根 package.json 的 version 格式非法：${PKG_VERSION}"
             exit 1
@@ -128,6 +181,139 @@ jobs:
             cd "${STAGE_DIR}"
             shasum -a 256 "${EXPECTED_ASSET}" > "${CHECKSUM_FILE}"
             shasum -a 256 -c "${CHECKSUM_FILE}"
+          )
+
+      - name: Verify Linux packages and stage checksum
+        if: matrix.os == 'linux'
+        env:
+          TARGET_ID: ${{ matrix.target_id }}
+        run: |
+          set -euo pipefail
+          PKG_VERSION="$(node --input-type=module -e "import { readFileSync } from 'node:fs'; const p = JSON.parse(readFileSync('package.json', 'utf8')); if (typeof p.version !== 'string') process.exit(1); process.stdout.write(p.version);" | tr -d '\r')"
+          if [[ ! "${PKG_VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::根 package.json 的 version 格式非法：${PKG_VERSION}"
+            exit 1
+          fi
+
+          APPIMAGE_DIR="packages/desktop/src-tauri/target/release/bundle/appimage"
+          DEB_DIR="packages/desktop/src-tauri/target/release/bundle/deb"
+          EXPECTED_APPIMAGE="XKeel_${PKG_VERSION}_amd64.AppImage"
+          EXPECTED_DEB="XKeel_${PKG_VERSION}_amd64.deb"
+          STAGE_DIR="dist-artifacts"
+          CHECKSUM_FILE="SHA256SUMS.${TARGET_ID}"
+
+          rm -rf "${STAGE_DIR}"
+          mkdir -p "${STAGE_DIR}"
+
+          (
+            cd "${APPIMAGE_DIR}"
+            shopt -s nullglob
+            appimages=(*.AppImage)
+            if [[ "${#appimages[@]}" -ne 1 || "${appimages[0]}" != "${EXPECTED_APPIMAGE}" ]]; then
+              echo "::error::预期唯一 AppImage 安装包 ${EXPECTED_APPIMAGE}，实际找到：${appimages[*]:-(无)}"
+              exit 1
+            fi
+            if [[ ! -f "${EXPECTED_APPIMAGE}" || -L "${EXPECTED_APPIMAGE}" || ! -s "${EXPECTED_APPIMAGE}" ]]; then
+              echo "::error::AppImage 安装包文件无效（不存在、为符号链接或为空）：${EXPECTED_APPIMAGE}"
+              exit 1
+            fi
+          )
+
+          (
+            cd "${DEB_DIR}"
+            shopt -s nullglob
+            debs=(*.deb)
+            if [[ "${#debs[@]}" -ne 1 || "${debs[0]}" != "${EXPECTED_DEB}" ]]; then
+              echo "::error::预期唯一 DEB 安装包 ${EXPECTED_DEB}，实际找到：${debs[*]:-(无)}"
+              exit 1
+            fi
+            if [[ ! -f "${EXPECTED_DEB}" || -L "${EXPECTED_DEB}" || ! -s "${EXPECTED_DEB}" ]]; then
+              echo "::error::DEB 安装包文件无效（不存在、为符号链接或为空）：${EXPECTED_DEB}"
+              exit 1
+            fi
+            dpkg-deb --info "${EXPECTED_DEB}" >/dev/null
+          )
+
+          cp -P "${APPIMAGE_DIR}/${EXPECTED_APPIMAGE}" "${STAGE_DIR}/${EXPECTED_APPIMAGE}"
+          cp -P "${DEB_DIR}/${EXPECTED_DEB}" "${STAGE_DIR}/${EXPECTED_DEB}"
+          (
+            cd "${STAGE_DIR}"
+            sha256sum "${EXPECTED_APPIMAGE}" "${EXPECTED_DEB}" | LC_ALL=C sort -k2,2 > "${CHECKSUM_FILE}"
+            if LC_ALL=C grep -q $'\r' "${CHECKSUM_FILE}"; then
+              echo "::error::${CHECKSUM_FILE} 包含非法 CR 换行符"
+              exit 1
+            fi
+            sha256sum -c --strict "${CHECKSUM_FILE}"
+            for asset in "${EXPECTED_APPIMAGE}" "${EXPECTED_DEB}"; do
+              escaped_asset="${asset//./\\.}"
+              if [[ "$(grep -Ec "^[0-9a-f]{64}  ${escaped_asset}$" "${CHECKSUM_FILE}" || true)" -ne 1 ]]; then
+                echo "::error::${CHECKSUM_FILE} 缺少唯一合法校验行：${asset}"
+                exit 1
+              fi
+            done
+          )
+
+      - name: Verify Windows NSIS installer and stage checksum
+        if: matrix.os == 'windows'
+        env:
+          TARGET_ID: ${{ matrix.target_id }}
+          ASSET_SUFFIX: ${{ matrix.asset_suffix }}
+        run: |
+          set -euo pipefail
+          PKG_VERSION="$(node --input-type=module -e "import { readFileSync } from 'node:fs'; const p = JSON.parse(readFileSync('package.json', 'utf8')); if (typeof p.version !== 'string') process.exit(1); process.stdout.write(p.version);" | tr -d '\r')"
+          if [[ ! "${PKG_VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::根 package.json 的 version 格式非法：${PKG_VERSION}"
+            exit 1
+          fi
+
+          NSIS_DIR="packages/desktop/src-tauri/target/release/bundle/nsis"
+          EXPECTED_ASSET="XKeel_${PKG_VERSION}_${ASSET_SUFFIX}"
+          STAGE_DIR="dist-artifacts"
+          CHECKSUM_FILE="SHA256SUMS.${TARGET_ID}"
+
+          rm -rf "${STAGE_DIR}"
+          mkdir -p "${STAGE_DIR}"
+
+          (
+            cd "${NSIS_DIR}"
+            shopt -s nullglob
+            exes=(*.exe)
+            if [[ "${#exes[@]}" -ne 1 || "${exes[0]}" != "${EXPECTED_ASSET}" ]]; then
+              echo "::error::预期唯一 NSIS 安装包 ${EXPECTED_ASSET}，实际找到：${exes[*]:-(无)}"
+              exit 1
+            fi
+            if [[ ! -f "${EXPECTED_ASSET}" || -L "${EXPECTED_ASSET}" || ! -s "${EXPECTED_ASSET}" ]]; then
+              echo "::error::NSIS 安装包文件无效（不存在、为符号链接或为空）：${EXPECTED_ASSET}"
+              exit 1
+            fi
+          )
+
+          cp -P "${NSIS_DIR}/${EXPECTED_ASSET}" "${STAGE_DIR}/${EXPECTED_ASSET}"
+          (
+            cd "${STAGE_DIR}"
+            HASH="$(sha256sum --binary "${EXPECTED_ASSET}" | awk '{print $1}' | tr -d '\r')"
+            if [[ ! "${HASH}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::无法计算合法的 SHA-256 哈希：${HASH}"
+              exit 1
+            fi
+            printf '%s  %s\n' "${HASH}" "${EXPECTED_ASSET}" > "${CHECKSUM_FILE}"
+            if LC_ALL=C grep -q $'\r' "${CHECKSUM_FILE}"; then
+              echo "::error::${CHECKSUM_FILE} 包含非法 CR 换行符"
+              exit 1
+            fi
+            ESCAPED_ASSET="${EXPECTED_ASSET//./\\.}"
+            if [[ "$(grep -Ec "^[0-9a-f]{64}  ${ESCAPED_ASSET}$" "${CHECKSUM_FILE}" || true)" -ne 1 ]]; then
+              echo "::error::${CHECKSUM_FILE} 校验行格式异常"
+              exit 1
+            fi
+            IFS= read -r CHECKSUM_LINE < "${CHECKSUM_FILE}"
+            PARSED_HASH="${CHECKSUM_LINE%%  *}"
+            PARSED_FILE="${CHECKSUM_LINE#*  }"
+            if [[ "${PARSED_HASH}" != "${HASH}" || "${PARSED_FILE}" != "${EXPECTED_ASSET}" ]]; then
+              echo "::error::${CHECKSUM_FILE} 回读校验字段异常：${CHECKSUM_LINE}"
+              exit 1
+            fi
+            printf '%s *%s\n' "${PARSED_HASH}" "${PARSED_FILE}" | sha256sum -c --strict -
           )
 
       - name: Upload build artifacts

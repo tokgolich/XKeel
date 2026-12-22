@@ -138,19 +138,18 @@ jobs:
             runs_on: macos-15-intel
             expected_arch: x86_64
             asset_suffix: x64.dmg
-          # T029 扩展预留（追加矩阵条目后，同步更新 publish 中的 EXPECTED_TARGETS 与 expected_assets_for_target）：
-          # - target_id: linux-x64
-          #   label: Linux x64
-          #   os: linux
-          #   runs_on: ubuntu-24.04
-          #   expected_arch: x86_64
-          #   asset_suffix: amd64.AppImage
-          # - target_id: windows-x64
-          #   label: Windows x64
-          #   os: windows
-          #   runs_on: windows-latest
-          #   expected_arch: x86_64
-          #   asset_suffix: x64-setup.exe
+          - target_id: linux-x64
+            label: Linux x64
+            os: linux
+            runs_on: ubuntu-24.04
+            expected_arch: x86_64
+            asset_suffix: amd64.AppImage
+          - target_id: windows-x64
+            label: Windows x64
+            os: windows
+            runs_on: windows-latest
+            expected_arch: x86_64
+            asset_suffix: x64-setup.exe
     steps:
       - name: Checkout release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -191,6 +190,52 @@ jobs:
           rustup default stable
           npm ci --no-audit --no-fund
 
+      - name: Install Linux Tauri dependencies and verify bubblewrap
+        if: matrix.os == 'linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libgtk-3-dev \
+            libxdo-dev \
+            file \
+            curl \
+            wget \
+            bubblewrap
+          echo "bwrap 版本：$(bwrap --version)"
+          USERNS_RESTRICT="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo unknown)"
+          echo "初始 kernel.apparmor_restrict_unprivileged_userns=${USERNS_RESTRICT}"
+          if ! bwrap --ro-bind / / --unshare-pid -- /bin/true; then
+            echo "检测到默认环境 bwrap 自检受限，通过官方 sysctl 临时放开 CI runner 非特权 userns 限制"
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            echo "调整后 kernel.apparmor_restrict_unprivileged_userns=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo unknown)"
+            bwrap --ro-bind / / --unshare-pid -- /bin/true
+          fi
+          echo "bubblewrap 内核自检通过，bubblewrap-live.test.ts 将执行真实内核隔离实测"
+
+      - name: Build Windows sandbox helper for live tests
+        if: matrix.os == 'windows'
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path packages/desktop/win-sandbox/Cargo.toml --release --locked
+          REL_BIN="packages/desktop/win-sandbox/target/release/xkeel-win-sandbox.exe"
+          if [[ ! -f "${REL_BIN}" || -L "${REL_BIN}" || ! -s "${REL_BIN}" ]]; then
+            echo "::error::未找到编译后的 Windows 沙箱辅助程序：${REL_BIN}"
+            exit 1
+          fi
+          WIN_SANDBOX_BIN="$(node --input-type=module -e "import path from 'node:path'; process.stdout.write(path.resolve('packages/desktop/win-sandbox/target/release/xkeel-win-sandbox.exe'));")"
+          printf 'XKEEL_WIN_SANDBOX_BIN=%s\n' "${WIN_SANDBOX_BIN}" >> "${GITHUB_ENV}"
+          printf '已导出 XKEEL_WIN_SANDBOX_BIN=%s\n' "${WIN_SANDBOX_BIN}"
+          "./${REL_BIN}" --version
+          "./${REL_BIN}" --power-status
+
       - name: Check TypeScript and run tests
         run: npm run check
 
@@ -201,7 +246,15 @@ jobs:
         run: cargo install tauri-cli --version '=2.13.0' --locked
 
       - name: Build and verify application bundle
-        run: npm run desktop:build
+        env:
+          TARGET_OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          if [[ "${TARGET_OS}" == "linux" ]]; then
+            export APPIMAGE_EXTRACT_AND_RUN=1
+            export NO_STRIP=true
+          fi
+          npm run desktop:build
 
       - name: Verify macOS disk image and stage release assets
         if: matrix.os == 'macos'
@@ -251,6 +304,139 @@ jobs:
             fi
           )
 
+      - name: Verify Linux packages and stage release assets
+        if: matrix.os == 'linux'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET_ID: ${{ matrix.target_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::传递的版本号格式非法：${VERSION}"
+            exit 1
+          fi
+
+          APPIMAGE_DIR="packages/desktop/src-tauri/target/release/bundle/appimage"
+          DEB_DIR="packages/desktop/src-tauri/target/release/bundle/deb"
+          EXPECTED_APPIMAGE="XKeel_${VERSION}_amd64.AppImage"
+          EXPECTED_DEB="XKeel_${VERSION}_amd64.deb"
+          STAGE_DIR="dist-artifacts"
+          CHECKSUM_FILE="SHA256SUMS.${TARGET_ID}"
+
+          rm -rf "${STAGE_DIR}"
+          mkdir -p "${STAGE_DIR}"
+
+          (
+            cd "${APPIMAGE_DIR}"
+            shopt -s nullglob
+            appimages=(*.AppImage)
+            if [[ "${#appimages[@]}" -ne 1 || "${appimages[0]}" != "${EXPECTED_APPIMAGE}" ]]; then
+              echo "::error::预期唯一 AppImage 安装包 ${EXPECTED_APPIMAGE}，实际找到：${appimages[*]:-(无)}"
+              exit 1
+            fi
+            if [[ ! -f "${EXPECTED_APPIMAGE}" || -L "${EXPECTED_APPIMAGE}" || ! -s "${EXPECTED_APPIMAGE}" ]]; then
+              echo "::error::AppImage 安装包文件无效（不存在、为符号链接或为空）：${EXPECTED_APPIMAGE}"
+              exit 1
+            fi
+          )
+
+          (
+            cd "${DEB_DIR}"
+            shopt -s nullglob
+            debs=(*.deb)
+            if [[ "${#debs[@]}" -ne 1 || "${debs[0]}" != "${EXPECTED_DEB}" ]]; then
+              echo "::error::预期唯一 DEB 安装包 ${EXPECTED_DEB}，实际找到：${debs[*]:-(无)}"
+              exit 1
+            fi
+            if [[ ! -f "${EXPECTED_DEB}" || -L "${EXPECTED_DEB}" || ! -s "${EXPECTED_DEB}" ]]; then
+              echo "::error::DEB 安装包文件无效（不存在、为符号链接或为空）：${EXPECTED_DEB}"
+              exit 1
+            fi
+            dpkg-deb --info "${EXPECTED_DEB}" >/dev/null
+          )
+
+          cp -P "${APPIMAGE_DIR}/${EXPECTED_APPIMAGE}" "${STAGE_DIR}/${EXPECTED_APPIMAGE}"
+          cp -P "${DEB_DIR}/${EXPECTED_DEB}" "${STAGE_DIR}/${EXPECTED_DEB}"
+          (
+            cd "${STAGE_DIR}"
+            sha256sum "${EXPECTED_APPIMAGE}" "${EXPECTED_DEB}" | LC_ALL=C sort -k2,2 > "${CHECKSUM_FILE}"
+            if LC_ALL=C grep -q $'\r' "${CHECKSUM_FILE}"; then
+              echo "::error::${CHECKSUM_FILE} 包含非法 CR 换行符"
+              exit 1
+            fi
+            sha256sum -c --strict "${CHECKSUM_FILE}"
+            for asset in "${EXPECTED_APPIMAGE}" "${EXPECTED_DEB}"; do
+              escaped_asset="${asset//./\\.}"
+              if [[ "$(grep -Ec "^[0-9a-f]{64}  ${escaped_asset}$" "${CHECKSUM_FILE}" || true)" -ne 1 ]]; then
+                echo "::error::${CHECKSUM_FILE} 缺少唯一合法校验行：${asset}"
+                exit 1
+              fi
+            done
+          )
+
+      - name: Verify Windows NSIS installer and stage release assets
+        if: matrix.os == 'windows'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET_ID: ${{ matrix.target_id }}
+          ASSET_SUFFIX: ${{ matrix.asset_suffix }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::传递的版本号格式非法：${VERSION}"
+            exit 1
+          fi
+
+          NSIS_DIR="packages/desktop/src-tauri/target/release/bundle/nsis"
+          EXPECTED_ASSET="XKeel_${VERSION}_${ASSET_SUFFIX}"
+          STAGE_DIR="dist-artifacts"
+          CHECKSUM_FILE="SHA256SUMS.${TARGET_ID}"
+
+          rm -rf "${STAGE_DIR}"
+          mkdir -p "${STAGE_DIR}"
+
+          (
+            cd "${NSIS_DIR}"
+            shopt -s nullglob
+            exes=(*.exe)
+            if [[ "${#exes[@]}" -ne 1 || "${exes[0]}" != "${EXPECTED_ASSET}" ]]; then
+              echo "::error::预期唯一 NSIS 安装包 ${EXPECTED_ASSET}，实际找到：${exes[*]:-(无)}"
+              exit 1
+            fi
+            if [[ ! -f "${EXPECTED_ASSET}" || -L "${EXPECTED_ASSET}" || ! -s "${EXPECTED_ASSET}" ]]; then
+              echo "::error::NSIS 安装包文件无效（不存在、为符号链接或为空）：${EXPECTED_ASSET}"
+              exit 1
+            fi
+          )
+
+          cp -P "${NSIS_DIR}/${EXPECTED_ASSET}" "${STAGE_DIR}/${EXPECTED_ASSET}"
+          (
+            cd "${STAGE_DIR}"
+            HASH="$(sha256sum --binary "${EXPECTED_ASSET}" | awk '{print $1}' | tr -d '\r')"
+            if [[ ! "${HASH}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::无法计算合法的 SHA-256 哈希：${HASH}"
+              exit 1
+            fi
+            printf '%s  %s\n' "${HASH}" "${EXPECTED_ASSET}" > "${CHECKSUM_FILE}"
+            if LC_ALL=C grep -q $'\r' "${CHECKSUM_FILE}"; then
+              echo "::error::${CHECKSUM_FILE} 包含非法 CR 换行符"
+              exit 1
+            fi
+            ESCAPED_ASSET="${EXPECTED_ASSET//./\\.}"
+            if [[ "$(grep -Ec "^[0-9a-f]{64}  ${ESCAPED_ASSET}$" "${CHECKSUM_FILE}" || true)" -ne 1 ]]; then
+              echo "::error::${CHECKSUM_FILE} 校验行格式异常"
+              exit 1
+            fi
+            IFS= read -r CHECKSUM_LINE < "${CHECKSUM_FILE}"
+            PARSED_HASH="${CHECKSUM_LINE%%  *}"
+            PARSED_FILE="${CHECKSUM_LINE#*  }"
+            if [[ "${PARSED_HASH}" != "${HASH}" || "${PARSED_FILE}" != "${EXPECTED_ASSET}" ]]; then
+              echo "::error::${CHECKSUM_FILE} 回读校验字段异常：${CHECKSUM_LINE}"
+              exit 1
+            fi
+            printf '%s *%s\n' "${PARSED_HASH}" "${PARSED_FILE}" | sha256sum -c --strict -
+          )
+
       - name: Upload release artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -295,10 +481,12 @@ jobs:
             exit 1
           fi
 
-          # 预期发布目标清单（T029 扩展 Linux / Windows 时同步在此登记目标及资产文件名）
+          # 全 4 平台预期发布目标清单（5 个安装包 + 统一 5 行 SHA256SUMS）
           EXPECTED_TARGETS=(
             "macos-arm64"
             "macos-x64"
+            "linux-x64"
+            "windows-x64"
           )
 
           expected_assets_for_target() {
@@ -309,6 +497,13 @@ jobs:
                 ;;
               macos-x64)
                 printf '%s\n' "XKeel_${VERSION}_x64.dmg"
+                ;;
+              linux-x64)
+                printf '%s\n' "XKeel_${VERSION}_amd64.AppImage"
+                printf '%s\n' "XKeel_${VERSION}_amd64.deb"
+                ;;
+              windows-x64)
+                printf '%s\n' "XKeel_${VERSION}_x64-setup.exe"
                 ;;
               *)
                 echo "::error::未知的发布目标：${target_id}" >&2
@@ -389,6 +584,10 @@ jobs:
             checksum_path="${best_dir}/${checksum_part}"
             if [[ ! -f "${checksum_path}" || -L "${checksum_path}" || ! -s "${checksum_path}" ]]; then
               echo "::error::目标 ${target_id} 缺少有效的校验文件：${checksum_part}"
+              exit 1
+            fi
+            if LC_ALL=C grep -q $'\r' "${checksum_path}"; then
+              echo "::error::${checksum_part} 包含非法 CR 换行符"
               exit 1
             fi
 
@@ -482,12 +681,18 @@ jobs:
             exit 1
           fi
 
-          # 严格白名单上传列表（绝不使用通配符，绝不上传 SHA256SUMS.* 中间碎片；T029 扩展时同步追加）
+          # 严格白名单上传列表（5 个三端安装包 + 1 份统一 SHA256SUMS，绝不上传 SHA256SUMS.* 中间碎片）
           ARM64_DMG="XKeel_${VERSION}_aarch64.dmg"
           X64_DMG="XKeel_${VERSION}_x64.dmg"
+          LINUX_APPIMAGE="XKeel_${VERSION}_amd64.AppImage"
+          LINUX_DEB="XKeel_${VERSION}_amd64.deb"
+          WINDOWS_EXE="XKeel_${VERSION}_x64-setup.exe"
           UPLOAD_FILES=(
             "${ARM64_DMG}"
             "${X64_DMG}"
+            "${LINUX_APPIMAGE}"
+            "${LINUX_DEB}"
+            "${WINDOWS_EXE}"
             "SHA256SUMS"
           )
 
@@ -511,36 +716,40 @@ jobs:
 
           NOTES_FILE="${RUNNER_TEMP:-/tmp}/release-notes-${VERSION}.md"
           {
-            printf '## XKeel %s（macOS Apple Silicon & Intel）\n\n' "${TAG}"
+            printf '## XKeel %s（macOS · Linux · Windows）\n\n' "${TAG}"
             printf '### 下载安装包\n\n'
             printf '| 平台 / 架构 | 适用设备 | 安装包 |\n'
             printf '| --- | --- | --- |\n'
             printf '| macOS Apple Silicon（`arm64`） | M 系列芯片 Mac | `%s` |\n' "${ARM64_DMG}"
             printf '| macOS Intel（`x64`） | Intel 处理器 Mac | `%s` |\n' "${X64_DMG}"
-            printf '| 统一校验文件 | 全部安装包 SHA-256 清单 | `SHA256SUMS` |\n\n'
+            printf '| Linux x64（`AppImage`） | 通用 Linux 桌面（x86_64） | `%s` |\n' "${LINUX_APPIMAGE}"
+            printf '| Linux x64（`DEB`） | Debian / Ubuntu（amd64） | `%s` |\n' "${LINUX_DEB}"
+            printf '| Windows x64（`NSIS`） | Windows 10 / 11（64 位，用户态免提权安装） | `%s` |\n' "${WINDOWS_EXE}"
+            printf '| 统一校验文件 | 全部 5 个安装包 SHA-256 清单 | `SHA256SUMS` |\n\n'
+            printf '### 校验完整性\n\n'
+            printf '将对应平台的安装包与 `SHA256SUMS` 下载到同一目录，按系统执行校验：\n\n'
+            printf -- '- **macOS**（应输出 `<安装包文件名>: OK`）：\n\n'
+            printf '  ```sh\n  shasum -a 256 -c --ignore-missing SHA256SUMS\n  ```\n\n'
+            printf -- '- **Linux**（应输出 `<安装包文件名>: OK`）：\n\n'
+            printf '  ```sh\n  sha256sum -c --ignore-missing SHA256SUMS\n  ```\n\n'
+            printf -- '- **Windows（PowerShell）**（比对输出的 `Hash` 与 `SHA256SUMS` 中 `%s` 对应行，忽略大小写）：\n\n' "${WINDOWS_EXE}"
+            printf '  ```powershell\n  Get-FileHash .\\%s -Algorithm SHA256\n  Select-String -Path .\\SHA256SUMS -Pattern "%s"\n  ```\n\n' "${WINDOWS_EXE}" "${WINDOWS_EXE}"
             cat <<'EOF'
-          ### 校验完整性
+          ### 安装与运行前提
 
-          将对应架构的安装包与 `SHA256SUMS` 下载到同一目录，在终端执行以下命令（应输出 `<安装包文件名>: OK`）：
+          - **macOS**：按芯片选择 `aarch64.dmg`（Apple Silicon）或 `x64.dmg`（Intel），打开 DMG 将 **XKeel.app** 拖入「应用程序」目录。
+          - **Linux**：
+            - `.AppImage`：执行 `chmod +x XKeel_*_amd64.AppImage` 后运行；`.deb`：执行 `sudo apt install ./XKeel_*_amd64.deb`。
+            - **沙箱运行前提（`bubblewrap`）**：Linux 默认 `guarded` / `auto_in_sandbox` 档位依赖系统 `bubblewrap`（`bwrap`）实现 OS 级隔离，缺失或被 AppArmor 拦截时严格 fail-closed（绝不静默裸奔）。请先安装发行版官方包（Debian/Ubuntu：`sudo apt install bubblewrap`；Fedora：`sudo dnf install bubblewrap`；Arch：`sudo pacman -S bubblewrap`）；在 Ubuntu 24.04+ 上请保留发行版随包附带的 `/etc/apparmor.d/bwrap` 配置。
+          - **Windows**：双击运行 `XKeel_*_x64-setup.exe` 完成用户态安装（无需管理员提权，安装包已随附 `node.exe` 与原生沙箱辅助程序 `xkeel-win-sandbox.exe`）。
+          - **覆盖升级**：升级前请先退出正在运行的 XKeel；若新版本包含数据库结构迁移，Daemon 启动前会自动备份原 SQLite 数据库至运行态目录的 `backups/` 下。
 
-          ```sh
-          shasum -a 256 -c --ignore-missing SHA256SUMS
-          ```
+          ### 首次打开说明（未购买付费商业签名证书）
 
-          > 若同时下载了全部安装包，也可直接执行 `shasum -a 256 -c SHA256SUMS` 一次校验全部文件。
+          本版本沿用免费分发方案（不含 Apple 公证或 Windows EV 代码签名证书），请务必先完成上方 `SHA256SUMS` 校验后再放行系统拦截提示：
 
-          ### 安装与升级
-
-          1. 按本机处理器选择对应安装包：Apple Silicon Mac 使用 `aarch64.dmg`，Intel Mac 使用 `x64.dmg`（可在左上角 **关于本机** 查看芯片型号）。
-          2. 打开 DMG，将 **XKeel.app** 拖入「应用程序」目录。
-          3. 覆盖升级前请先退出正在运行的 XKeel；若新版本包含数据库结构迁移，Daemon 启动前会自动备份原 SQLite 数据库至运行态目录的 `backups/` 下。
-
-          ### 首次打开说明（ad-hoc 签名）
-
-          当前安装包采用 ad-hoc 签名，未经 Apple 公证。首次从外部下载打开时会被 macOS Gatekeeper 拦截：
-
-          - 请先完成上方 `SHA256SUMS` 校验，确认对应安装包输出 `OK`。
-          - 首次打开被拦后，前往 **系统设置 → 隐私与安全性**，点击 XKeel 拦截提示旁的 **仍要打开** 即可放行。
+          - **macOS Gatekeeper（ad-hoc 签名）**：首次打开被拦后，前往 **系统设置 → 隐私与安全性**，点击 XKeel 拦截提示旁的 **仍要打开**。
+          - **Windows SmartScreen（未签名安装程序）**：双击安装程序若弹出 **Windows 已保护你的电脑**，先核对上方 `Get-FileHash` 结果无误，再点击 **更多信息（More info）→ 仍要运行（Run anyway）**。
           EOF
           } > "${NOTES_FILE}"
 

@@ -2,8 +2,8 @@
 /**
  * 安装包资源验收（跨平台全 5 目标）：`npm run desktop:bundle-check`。
  * 不启动 GUI，只检查 prepare-bundle.ts 的产物，零 Token（XKEEL_ADAPTERS=none，临时目录）：
- *   1. 白名单：只有 node(.exe) / [Windows 可选 xkeel-win-sandbox.exe] / daemon/{main,claude-hook}.mjs / web/ / THIRD_PARTY_LICENSES.txt，没有 sourcemap、凭据、node_modules
- *   2. 包内 Node：版本与 NODE_DIST_BY_TARGET 一致；macOS 校验 Node.js Foundation 原签名
+ *   1. 白名单：只有 node(.exe) / [Windows 必含 xkeel-win-sandbox.exe] / daemon/{main,claude-hook}.mjs / web/ / THIRD_PARTY_LICENSES.txt，没有 sourcemap、凭据、node_modules
+ *   2. 包内 Node：版本与 NODE_DIST_BY_TARGET 一致；macOS 校验 Node.js Foundation 原签名；Windows 另实跑 xkeel-win-sandbox.exe --version 与 --power-status 校验合法 JSON
  *   3. 包内 Hook：凭据不可用时 fail closed（输出 deny）
  *   4. 宿主协议：用包内 Node + main.mjs 跑 packages/daemon/test/host-mode.test.ts 全套子进程测试
  *   5. 控制台：宿主模式 + XKEEL_WEB_DIR 指向包内 web，登录后首页与静态资源可用
@@ -12,7 +12,7 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -39,10 +39,38 @@ export function findDisallowedBundleEntries(entries: readonly string[]): string[
   return entries.map(normalizeRelPath).filter((f) => BLACKLIST_RE.test(f));
 }
 
-export function expectedTopLevelEntries(isWindowsBundle: boolean, hasWinSandbox: boolean): string[] {
+export function expectedTopLevelEntries(isWindowsBundle: boolean): string[] {
   const base = ['THIRD_PARTY_LICENSES.txt', 'daemon', isWindowsBundle ? 'node.exe' : 'node', 'web'];
-  if (isWindowsBundle && hasWinSandbox) base.push('xkeel-win-sandbox.exe');
+  if (isWindowsBundle) base.push('xkeel-win-sandbox.exe');
   return base.sort();
+}
+
+export function verifyWinSandboxVersion(raw: string, expectedVersion?: string): string {
+  const trimmed = raw.trim();
+  const match = /^xkeel-win-sandbox (\d+\.\d+\.\d+)$/.exec(trimmed);
+  assert.ok(match, `xkeel-win-sandbox.exe --version 输出格式非法：${JSON.stringify(raw)}`);
+  if (expectedVersion) {
+    assert.equal(match[1], expectedVersion, `xkeel-win-sandbox.exe 版本（${match[1]}）与期望（${expectedVersion}）不一致`);
+  }
+  return trimmed;
+}
+
+export function parseWinSandboxPowerStatus(raw: string): { readonly acOnline: boolean | null } {
+  const trimmed = raw.trim();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    assert.fail(`xkeel-win-sandbox.exe --power-status 输出不是合法 JSON：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
+  }
+  assert.ok(parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed), `电源状态必须为 JSON 对象：${trimmed}`);
+  const obj = parsed as Record<string, unknown>;
+  assert.deepEqual(Object.keys(obj), ['acOnline'], `电源状态 JSON 仅允许 acOnline 字段：${trimmed}`);
+  assert.ok(
+    typeof obj.acOnline === 'boolean' || obj.acOnline === null,
+    `acOnline 必须为 boolean 或 null：${trimmed}`,
+  );
+  return { acOnline: obj.acOnline };
 }
 
 function getEnvCaseInsensitive(env: NodeJS.ProcessEnv, key: string): string | undefined {
@@ -110,22 +138,37 @@ function walk(dir: string, base = dir): string[] {
   });
 }
 
-function checkWhitelist(dir: string, webDir: string, dist: NodeDistEntry): void {
+export function checkWhitelist(dir: string, webDir: string, dist: NodeDistEntry): void {
   assert.ok(existsSync(dir), `没有资源目录 ${dir}：先运行 npm run desktop:build（或 node packages/desktop/scripts/prepare-bundle.ts）`);
   const entries = readdirSync(dir).sort();
   const isWindowsBundle = dist.target === 'win-x64';
-  const hasWinSandbox = isWindowsBundle && entries.includes('xkeel-win-sandbox.exe');
-  if (isWindowsBundle && process.env.XKEEL_REQUIRE_WIN_SANDBOX === '1') {
-    assert.ok(hasWinSandbox, '已启用 XKEEL_REQUIRE_WIN_SANDBOX=1，但包内缺少 xkeel-win-sandbox.exe');
+  if (isWindowsBundle) {
+    assert.ok(
+      entries.includes('xkeel-win-sandbox.exe'),
+      'Windows 安装包必须包含 xkeel-win-sandbox.exe（缺少原生沙箱辅助程序，fail-closed）',
+    );
   }
-  assert.deepEqual(entries, expectedTopLevelEntries(isWindowsBundle, hasWinSandbox));
+  assert.deepEqual(entries, expectedTopLevelEntries(isWindowsBundle));
   assert.deepEqual(readdirSync(path.join(dir, 'daemon')).sort(), ['claude-hook.mjs', 'main.mjs']);
   assert.ok(existsSync(path.join(webDir, 'index.html')));
+  const licensePath = path.join(dir, 'THIRD_PARTY_LICENSES.txt');
+  assert.ok(statSync(licensePath).size > 0, 'THIRD_PARTY_LICENSES.txt 不能为空');
   const allEntries = walk(dir);
   const bad = findDisallowedBundleEntries(allEntries);
   assert.deepEqual(bad, [], `安装包里不该有这些文件：${bad.join(', ')}`);
-  const extraNote = hasWinSandbox ? '，含 xkeel-win-sandbox.exe' : '';
+  const extraNote = isWindowsBundle ? '，含 node.exe 与 xkeel-win-sandbox.exe' : '';
   ok(`白名单（${allEntries.filter((f) => !f.endsWith('/')).length} 个文件${extraNote}，无 sourcemap / 凭据 / node_modules）`);
+}
+
+export function checkWinSandbox(helperBin: string, expectedVersion?: string): void {
+  assert.ok(existsSync(helperBin), `缺少 Windows 沙箱辅助程序：${helperBin}`);
+  const st = statSync(helperBin);
+  assert.ok(st.isFile() && st.size > 0, `Windows 沙箱辅助程序无效或为空：${helperBin}`);
+  const versionRaw = execFileSync(helperBin, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 5_000 });
+  const versionLine = verifyWinSandboxVersion(versionRaw, expectedVersion);
+  const powerRaw = execFileSync(helperBin, ['--power-status'], { encoding: 'utf8', windowsHide: true, timeout: 5_000 });
+  const power = parseWinSandboxPowerStatus(powerRaw);
+  ok(`Windows 沙箱辅助程序 ${versionLine}，--power-status 合法 JSON（acOnline=${String(power.acOnline)}）`);
 }
 
 function checkNode(nodeBin: string, dist: NodeDistEntry): void {
@@ -186,11 +229,13 @@ async function checkHostProtocol(nodeBin: string, mainScript: string): Promise<v
   ok(`宿主协议：host-mode.test.ts ${pass} 条通过（包内 Node + main.mjs）`);
 }
 
-async function checkConsole(nodeBin: string, mainScript: string, webDir: string): Promise<void> {
+async function checkConsole(nodeBin: string, mainScript: string, webDir: string, winSandboxBin?: string): Promise<void> {
   const root = mkdtempSync(path.join(tmpdir(), 'xkeel-bundle-'));
+  const consoleEnv = buildConsoleEnv(root, webDir);
+  if (winSandboxBin) consoleEnv.XKEEL_WIN_SANDBOX_BIN = winSandboxBin;
   const child = spawn(nodeBin, [mainScript], {
     cwd: root,
-    env: buildConsoleEnv(root, webDir),
+    env: consoleEnv,
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   });
@@ -221,8 +266,11 @@ async function checkConsole(nodeBin: string, mainScript: string, webDir: string)
     child.stdin.end('shutdown\n');
     assert.equal(await exited, 0, '收到 shutdown 应优雅退出');
   } finally {
-    if (child.exitCode === null) child.kill(process.platform === 'win32' ? undefined : 'SIGKILL');
-    rmSync(root, { recursive: true, force: true });
+    if (child.exitCode === null) {
+      child.kill(process.platform === 'win32' ? undefined : 'SIGKILL');
+      await Promise.race([exited, new Promise<void>((r) => setTimeout(r, 3_000))]);
+    }
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -234,12 +282,17 @@ export async function runBundleCheck(opts: { readonly dir?: string; readonly tar
   const mainScript = path.join(dir, 'daemon', 'main.mjs');
   const hookScript = path.join(dir, 'daemon', 'claude-hook.mjs');
   const webDir = path.join(dir, 'web');
+  const winSandboxBin = dist.target === 'win-x64' ? path.join(dir, 'xkeel-win-sandbox.exe') : undefined;
 
   checkWhitelist(dir, webDir, dist);
   checkNode(nodeBin, dist);
+  if (winSandboxBin) {
+    const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as { version?: string };
+    checkWinSandbox(winSandboxBin, pkg.version);
+  }
   await checkHook(nodeBin, hookScript);
   await checkHostProtocol(nodeBin, mainScript);
-  await checkConsole(nodeBin, mainScript, webDir);
+  await checkConsole(nodeBin, mainScript, webDir, winSandboxBin);
   console.log(`[bundle-check] 全部通过：${dir}`);
 }
 
