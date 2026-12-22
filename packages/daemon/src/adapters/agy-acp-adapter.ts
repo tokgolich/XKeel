@@ -48,6 +48,19 @@ const ACCOUNT_ERROR = /verification required|not eligible|verify your account|si
 /** 上游拒绝请求（2026-12-03 实测：如 “⚠ INVALID_ARGUMENT (code 400): …”，end_turn、无用量）：只认零用量时以 ⚠ 开头的回复 */
 const UPSTREAM_ERROR = /^\s*⚠/;
 const CANCEL_GRACE_MS = 1000;
+const CLOSED_PIPE_ERROR_CODES = new Set([
+  'EPIPE',
+  'ERR_STREAM_DESTROYED',
+  'ERR_STREAM_WRITE_AFTER_END',
+  'ECONNRESET',
+  'EOF',
+]);
+
+function isClosedPipeError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === 'string' && CLOSED_PIPE_ERROR_CODES.has(code);
+}
 
 /**
  * 强账单 / 消费上限类致命错误信号（AC-9.1 / AC-9.2）：
@@ -472,6 +485,14 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
     const raw = spec.recordRawLog === true ? (this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null) : null;
     const env = agentEnv({ ...spec.env, ...sbxPlan.cacheEnv, ...(sbx ? { TMPDIR: sbx.tmpDir } : {}) });
     const proc = sbx ? spawnAgent(sbx.bin, sbx.args, { cwd: spec.cwd, env, raw }) : spawnAgent(this.bin, args, { cwd: spec.cwd, env, raw });
+    const logUnexpectedStdinError = (err: unknown): void => {
+      this.debugRaw?.('out', `[stdin-error] ${err instanceof Error ? err.message : String(err)}`);
+    };
+    proc.child.stdin.on('error', (err: unknown) => {
+      if (!isClosedPipeError(err)) {
+        logUnexpectedStdinError(err);
+      }
+    });
     const pending = new Map<number, { resolve: (r: Record<string, unknown>) => void; reject: (e: Error) => void }>();
     let nextId = 0;
 
@@ -484,11 +505,29 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
       denials: [],
       runDone: Promise.resolve(),
       send: (msg) => {
-        if (!proc.child.stdin.writable) return;
+        const stdin = proc.child.stdin;
+        if (
+          stdin.destroyed ||
+          stdin.writableEnded ||
+          !stdin.writable ||
+          proc.child.exitCode !== null ||
+          proc.child.signalCode !== null ||
+          proc.child.killed
+        ) {
+          return;
+        }
         const line = JSON.stringify({ jsonrpc: '2.0', ...msg });
         this.debugRaw?.('out', line);
         raw?.write('out', line);
-        proc.child.stdin.write(`${line}\n`);
+        try {
+          stdin.write(`${line}\n`, (err) => {
+            if (err && !isClosedPipeError(err)) {
+              logUnexpectedStdinError(err);
+            }
+          });
+        } catch (err: unknown) {
+          if (!isClosedPipeError(err)) throw err;
+        }
       },
     };
     this.turns.set(spec.turnId, turn);

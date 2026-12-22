@@ -275,7 +275,8 @@ mod tests {
         let cmd = build_command(&launch);
         assert_eq!(cmd.get_program(), OsStr::new("/opt/homebrew/bin/node"));
         let args: Vec<&OsStr> = cmd.get_args().collect();
-        let expected_entry = dir.join("packages/daemon/src/main.ts");
+        let expected_entry =
+            platform::strip_verbatim_prefix(&dir).join("packages/daemon/src/main.ts");
         if cfg!(unix) {
             assert_eq!(
                 args,
@@ -289,6 +290,9 @@ mod tests {
                 "Windows 开发模式不传 Unix 专属 --disable-sigusr1"
             );
         }
+        // Windows NTFS 下必须先释放 DaemonLog 持有的打开文件句柄，否则 remove_dir_all 会触发 ERROR_DIR_NOT_EMPTY
+        drop(cmd);
+        drop(launch);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -343,6 +347,8 @@ mod tests {
                 "非 Windows 模式不应注入 XKEEL_WIN_SANDBOX_BIN"
             );
         }
+        drop(cmd);
+        drop(launch);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -397,6 +403,9 @@ mod tests {
             unix_args,
             vec![OsStr::new(DISABLE_SIGUSR1_FLAG), expected_entry.as_os_str()]
         );
+        drop(unix_cmd);
+        drop(win_cmd);
+        drop(launch);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

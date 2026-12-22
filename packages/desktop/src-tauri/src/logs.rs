@@ -75,6 +75,8 @@ mod tests {
         let text = std::fs::read_to_string(&log.path).unwrap();
         assert!(!text.contains("SECRETSECRET"));
         assert!(text.contains("nonce=***"));
+        // Windows NTFS 下必须先释放打开的日志文件句柄，否则 prune 后 remove_dir_all 会因 delete-pending 报 ERROR_DIR_NOT_EMPTY
+        drop(log);
         std::fs::write(dir.join("other.txt"), "x").unwrap();
         let future = SystemTime::now() + Duration::from_secs(8 * 24 * 3600);
         assert_eq!(prune(&dir, future, RETENTION), 1, "只删 daemon-*.log");
