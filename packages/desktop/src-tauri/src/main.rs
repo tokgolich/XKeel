@@ -941,11 +941,9 @@ fn main() {
     app.run(|app, e| {
         #[allow(clippy::single_match)]
         match e {
-            RunEvent::ExitRequested { api, .. } => {
-                if !shared(app).quitting.load(Ordering::SeqCst) {
-                    api.prevent_exit();
-                    quit_flow(app.clone());
-                }
+            RunEvent::ExitRequested { api, .. } if !shared(app).quitting.load(Ordering::SeqCst) => {
+                api.prevent_exit();
+                quit_flow(app.clone());
             }
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => show_main(app),
