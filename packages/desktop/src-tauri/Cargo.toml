@@ -1,6 +1,6 @@
 [package]
 name = "xkeel-desktop"
-version = "0.2.0"
+version = "0.2.1"
 description = "XKeel 桌面壳（Tauri v2）：拉起并监管本机 Daemon，原生窗口加载同源控制台"
 edition = "2021"
 rust-version = "1.85"
