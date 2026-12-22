@@ -1,6 +1,6 @@
 {
   "name": "@xkeel/web",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "description": "XKeel Web 控制台（React + Vite，构建产物由 Daemon 同源托管）",
