@@ -13,6 +13,7 @@ mod daemon;
 mod env;
 mod http;
 mod logs;
+mod platform;
 mod protocol;
 mod runtime;
 mod settings;
@@ -29,9 +30,9 @@ use std::time::{Duration, Instant};
 use tauri::ipc::CapabilityBuilder;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{
-    AppHandle, Manager, RunEvent, TitleBarStyle, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
-};
+#[cfg(target_os = "macos")]
+use tauri::TitleBarStyle;
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_notification::NotificationExt;
 
 use daemon::{Daemon, Event, Launch};
@@ -93,21 +94,23 @@ struct Shared {
     notify_seq: AtomicI32,
 }
 
-/// 只在 Daemon 同源页面上：标记 data-host（CSS 给交通灯留位置），并定义 HostBridge（设计 §7）。
+/// 只在 Daemon 同源页面上：标记 data-host / data-platform（CSS 按平台决定留白），并定义 HostBridge（设计 §7）。
 /// spike 实测注入不受页面 CSP 限制；真正的防线是能力白名单 + Rust 侧参数校验，包装层只是方便调用。
-fn init_script(port: u16, ide: Option<&str>) -> String {
+fn init_script_for(port: u16, ide: Option<&str>, plat: &str, arch: &str) -> String {
     let ide = ide.and_then(bridge::ide).map(|(_, label)| label);
     let ide_json = serde_json::to_string(&ide).unwrap_or_else(|_| "null".into());
     let version =
         serde_json::to_string(env!("CARGO_PKG_VERSION")).unwrap_or_else(|_| "\"\"".into());
+    let platform_json = serde_json::to_string(plat).unwrap_or_else(|_| "\"macos\"".into());
+    let arch_json = serde_json::to_string(arch).unwrap_or_else(|_| "\"x64\"".into());
     format!(
         r#"(()=>{{try{{
 if(location.protocol!=='http:'||location.hostname!=='127.0.0.1'||location.port!=='{port}')return;
-const mark=()=>{{const el=document.documentElement;if(el)el.dataset.host='desktop';return !!el;}};
+const mark=()=>{{const el=document.documentElement;if(el){{el.dataset.host='desktop';el.dataset.platform={platform_json};}}return !!el;}};
 if(!mark())document.addEventListener('DOMContentLoaded',mark,{{once:true}});
 const inv=(cmd,args)=>window.__TAURI_INTERNALS__.invoke(cmd,args);
 Object.defineProperty(window,'__XKEEL_HOST__',{{value:Object.freeze({{
-kind:'desktop',version:{version},ide:{ide_json},
+kind:'desktop',version:{version},platform:{platform_json},arch:{arch_json},ide:{ide_json},
 revealTask:(taskId)=>inv('reveal_task',{{taskId:String(taskId)}}),
 openTaskInIde:(taskId)=>inv('open_task_in_ide',{{taskId:String(taskId)}}),
 openExternal:(url)=>inv('open_external',{{url:String(url)}}),
@@ -116,6 +119,15 @@ checkForUpdates:()=>inv('check_for_updates'),
 openUpdatePage:()=>inv('open_update_page')
 }}),writable:false,configurable:false}});
 }}catch(e){{}}}})();"#
+    )
+}
+
+fn init_script(port: u16, ide: Option<&str>) -> String {
+    init_script_for(
+        port,
+        ide,
+        platform::CURRENT_PLATFORM,
+        platform::CURRENT_ARCH,
     )
 }
 
@@ -180,9 +192,13 @@ fn resolve_runtime(
     if !repo.join("packages/web/dist/index.html").is_file() {
         return Err("web_not_built");
     }
-    let node = env::which("node", &shell_env.path).ok_or("node_missing")?;
-    let ver = Command::new(&node)
-        .arg("--version")
+    let node = env::which(runtime::NODE_BIN, &shell_env.path)
+        .or_else(|| env::which("node", &shell_env.path))
+        .ok_or("node_missing")?;
+    let mut ver_cmd = Command::new(&node);
+    ver_cmd.arg("--version");
+    platform::hide_console_window(&mut ver_cmd);
+    let ver = ver_cmd
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
@@ -363,18 +379,6 @@ fn busy_count(s: &Shared) -> usize {
         .unwrap_or(0)
 }
 
-/// 原生确认框（osascript；文案固定，只插入一个整数）
-fn confirm_quit(busy: usize) -> bool {
-    let script = format!(
-        "display dialog \"还有 {busy} 位员工正在工作。退出 XKeel 会停止 Daemon，正在进行的轮次会中断。确定退出吗？\" buttons {{\"取消\", \"退出\"}} default button \"取消\" cancel button \"取消\" with title \"退出 XKeel\" with icon caution"
-    );
-    Command::new("/usr/bin/osascript")
-        .args(["-e", &script])
-        .status()
-        .map(|st| st.success())
-        .unwrap_or(false)
-}
-
 fn quit_flow(app: AppHandle) {
     std::thread::spawn(move || {
         let s = shared(&app);
@@ -382,7 +386,10 @@ fn quit_flow(app: AppHandle) {
             return;
         }
         let busy = busy_count(&s);
-        if busy > 0 && !confirm_quit(busy) {
+        let msg = format!(
+            "还有 {busy} 位员工正在工作。退出 XKeel 会停止 Daemon，正在进行的轮次会中断。确定退出吗？"
+        );
+        if busy > 0 && !platform::confirm_quit(&app, &msg) {
             return;
         }
         s.quitting.store(true, Ordering::SeqCst);
@@ -411,14 +418,14 @@ fn reveal_task(app: AppHandle, task_id: String) -> Result<(), String> {
 #[tauri::command(async)]
 fn open_task_in_ide(app: AppHandle, task_id: String) -> Result<(), String> {
     let s = shared(&app);
-    let (app_name, _) = s
+    let ide_key = s
         .settings
         .ide
         .as_deref()
-        .and_then(bridge::ide)
+        .filter(|k| bridge::ide(k).is_some())
         .ok_or("没有设置 IDE（desktop.json 的 ide）")?;
     let path = bridge::task_worktree(&current_ready(&app)?, &task_id)?;
-    bridge::open_in(app_name, &path)
+    bridge::open_in(ide_key, &path)
 }
 
 #[tauri::command(async)]
@@ -778,14 +785,19 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             });
         }
         "logs" => {
-            let s = shared(app);
-            let target = s
-                .last_log
-                .lock()
-                .unwrap()
-                .clone()
-                .unwrap_or_else(|| s.log_dir.clone());
-            let _ = Command::new("/usr/bin/open").arg("-R").arg(target).status();
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let s = shared(&app);
+                let target = s
+                    .last_log
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or_else(|| s.log_dir.clone());
+                if let Err(e) = platform::reveal_path(&target) {
+                    host_log(&app, &format!("打开日志位置失败：{e}"));
+                }
+            });
         }
         "update_status" => {
             let app = app.clone();
@@ -815,6 +827,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             reveal_task,
             open_task_in_ide,
@@ -894,14 +907,17 @@ fn main() {
                     NotifyAction::Inbox => route(&tap, "#/inbox"),
                 }
             })?;
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("XKeel")
-                .inner_size(1360.0, 860.0)
-                .min_inner_size(960.0, 600.0)
+            let builder =
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                    .title("XKeel")
+                    .inner_size(1360.0, 860.0)
+                    .min_inner_size(960.0, 600.0)
+                    .initialization_script(init_script(port, ide.as_deref()));
+            #[cfg(target_os = "macos")]
+            let builder = builder
                 .title_bar_style(TitleBarStyle::Overlay)
-                .hidden_title(true)
-                .initialization_script(init_script(port, ide.as_deref()))
-                .build()?;
+                .hidden_title(true);
+            builder.build()?;
             build_tray(&h)?;
             if settings_err {
                 show_error(&h, "settings_invalid");
@@ -922,15 +938,19 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("启动 XKeel 桌面壳失败");
 
-    app.run(|app, e| match e {
-        RunEvent::ExitRequested { api, .. } => {
-            if !shared(app).quitting.load(Ordering::SeqCst) {
-                api.prevent_exit();
-                quit_flow(app.clone());
+    app.run(|app, e| {
+        #[allow(clippy::single_match)]
+        match e {
+            RunEvent::ExitRequested { api, .. } => {
+                if !shared(app).quitting.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                    quit_flow(app.clone());
+                }
             }
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => show_main(app),
+            _ => {}
         }
-        RunEvent::Reopen { .. } => show_main(app),
-        _ => {}
     });
 }
 
@@ -943,6 +963,16 @@ mod tests {
         let s = init_script(3737, None);
         assert!(s.contains("location.port!=='3737'"));
         assert!(s.contains("location.hostname!=='127.0.0.1'"));
+        assert!(s.contains("el.dataset.host='desktop'"));
+        assert!(s.contains(&format!(
+            "el.dataset.platform={}",
+            serde_json::to_string(platform::CURRENT_PLATFORM).unwrap()
+        )));
+        assert!(s.contains(&format!(
+            "platform:{},arch:{}",
+            serde_json::to_string(platform::CURRENT_PLATFORM).unwrap(),
+            serde_json::to_string(platform::CURRENT_ARCH).unwrap()
+        )));
         assert!(s.contains("ide:null"), "默认不设 IDE");
         let cmds: Vec<&str> = s
             .match_indices("inv('")
@@ -968,6 +998,13 @@ mod tests {
             init_script(3737, Some("/bin/sh")).contains("ide:null"),
             "白名单外的 IDE 当作没设"
         );
+
+        let linux = init_script_for(3737, None, "linux", "x64");
+        assert!(linux.contains(r#"el.dataset.platform="linux""#));
+        assert!(linux.contains(r#"platform:"linux",arch:"x64""#));
+        let win = init_script_for(3737, Some("cursor"), "windows", "x64");
+        assert!(win.contains(r#"el.dataset.platform="windows""#));
+        assert!(win.contains(r#"platform:"windows",arch:"x64",ide:"Cursor""#));
     }
 
     #[test]

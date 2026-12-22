@@ -575,4 +575,74 @@ async function run(): Promise<void> {
     '全流程不得产生未预期 console error',
   );
   await ctx.close();
+
+  // ── 7. 三端宿主 data-platform="macos"|"linux"|"windows" 顶部留白与防休眠文案切换验证（AC-6） ──
+  const platformCases: ReadonlyArray<{
+    readonly platform: 'macos' | 'linux' | 'windows';
+    readonly expectedInset: string;
+    readonly expectedHeadPaddingTop: string;
+    readonly expectedNightGuard: string;
+  }> = [
+    { platform: 'macos', expectedInset: '28px', expectedHeadPaddingTop: '32px', expectedNightGuard: 'caffeinate' },
+    { platform: 'linux', expectedInset: '0px', expectedHeadPaddingTop: '4px', expectedNightGuard: 'systemd-inhibit' },
+    { platform: 'windows', expectedInset: '0px', expectedHeadPaddingTop: '4px', expectedNightGuard: 'Windows 电源防休眠' },
+  ];
+  for (const pc of platformCases) {
+    const pCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await pCtx.addInitScript((plat: 'macos' | 'linux' | 'windows') => {
+      Object.defineProperty(window, '__XKEEL_HOST__', {
+        value: Object.freeze({
+          kind: 'desktop',
+          version: '0.1.1',
+          platform: plat,
+          arch: plat === 'macos' ? 'arm64' : 'x64',
+          ide: null,
+          revealTask: () => Promise.resolve(),
+          openTaskInIde: () => Promise.resolve(),
+          openExternal: () => Promise.resolve(),
+        }),
+      });
+      const mark = () => {
+        const el = document.documentElement;
+        if (el) {
+          el.dataset.host = 'desktop';
+          el.dataset.platform = plat;
+        }
+        return !!el;
+      };
+      if (!mark()) document.addEventListener('DOMContentLoaded', mark, { once: true });
+    }, pc.platform);
+    const pPage = await pCtx.newPage();
+    const pErrors: string[] = [];
+    pPage.on('pageerror', (e) => pErrors.push(e.stack ?? String(e)));
+
+    await pPage.goto(d.newLoginUrl());
+    await pPage.getByTestId('harbor-home-view').waitFor();
+    const layout = await pPage.evaluate(() => {
+      const rootEl = document.querySelector<HTMLElement>('.xkharbor');
+      const headEl = document.querySelector<HTMLElement>('.hb-side-head');
+      return {
+        inset: rootEl ? getComputedStyle(rootEl).getPropertyValue('--hb-titlebar-inset').trim() : '',
+        headPaddingTop: headEl ? getComputedStyle(headEl).paddingTop : '',
+      };
+    });
+    assert.equal(layout.inset, pc.expectedInset, `${pc.platform} --hb-titlebar-inset 应为 ${pc.expectedInset}`);
+    assert.equal(layout.headPaddingTop, pc.expectedHeadPaddingTop, `${pc.platform} .hb-side-head paddingTop 应为 ${pc.expectedHeadPaddingTop}`);
+    await assertNoHorizontalOverflow(pPage, `desktop-${pc.platform} #/home`);
+
+    // 过夜派发页与运行调度页防休眠文案按平台切换
+    await pPage.goto(`${base}/#/night`);
+    await pPage.getByTestId('harbor-night-view').waitFor();
+    const nightText = await pPage.getByTestId('harbor-night-view').innerText();
+    assert.ok(nightText.includes(pc.expectedNightGuard), `${pc.platform} 过夜派发页应显示 ${pc.expectedNightGuard}`);
+    await assertNoHorizontalOverflow(pPage, `desktop-${pc.platform} #/night`);
+
+    await pPage.goto(`${base}/#/schedule`);
+    await pPage.getByTestId('harbor-schedule-view').waitFor();
+    const schedText = await pPage.getByTestId('harbor-schedule-view').innerText();
+    assert.equal(schedText.includes('macOS 防休眠'), false, '运行调度页不应硬编码 macOS 防休眠');
+
+    assert.deepEqual(pErrors, [], `${pc.platform} 宿主模式不得产生 pageerror`);
+    await pCtx.close();
+  }
 }

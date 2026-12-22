@@ -9,10 +9,12 @@ use std::time::{Duration, Instant};
 
 use crate::env::ShellEnv;
 use crate::logs::DaemonLog;
+use crate::platform;
 use crate::protocol::{parse_line, HostMsg};
 use crate::runtime::Runtime;
 
-/// Node.js 安全加固参数（AC-2.1）：禁止通过 SIGUSR1 开启 Inspector 调试端口（127.0.0.1:9229）。
+/// Node.js Unix 安全加固参数（AC-2.1）：禁止通过 SIGUSR1 开启 Inspector 调试端口（127.0.0.1:9229）。
+/// Windows 无 POSIX SIGUSR1 信号，不传此参数以免 Node v26 报不识别选项。
 pub const DISABLE_SIGUSR1_FLAG: &str = "--disable-sigusr1";
 
 pub struct Launch {
@@ -32,33 +34,54 @@ pub enum Event {
 pub struct Daemon {
     child: Arc<Mutex<Child>>,
     stdin: Mutex<Option<ChildStdin>>,
+    #[allow(dead_code)]
     pub pid: u32,
 }
 
-/// 构造拉起 Node Daemon 的命令（开发模式与自包含打包模式共用，强制在入口脚本之前加 `--disable-sigusr1`）。
-fn build_command(l: &Launch) -> Command {
+/// 构造拉起 Node Daemon 的命令（支持指定 `is_unix` 以便全平台单测双分支）：
+/// - 保留完整父进程环境继承（绝不调用 `env_clear()`）；
+/// - Unix 强制在入口脚本之前加 `--disable-sigusr1`；
+/// - Windows 附加 `CREATE_NO_WINDOW` 隐藏黑窗，且在 `rt.win_sandbox` 存在时注入 `XKEEL_WIN_SANDBOX_BIN`。
+fn build_command_with_platform(l: &Launch, is_unix: bool) -> Command {
     let rt = &l.runtime;
     let mut cmd = Command::new(&rt.node);
-    cmd.arg(DISABLE_SIGUSR1_FLAG)
-        .arg(&rt.entry)
+    if is_unix {
+        cmd.arg(DISABLE_SIGUSR1_FLAG);
+    }
+    cmd.arg(&rt.entry)
         .current_dir(&rt.cwd)
-        .env("PATH", &l.env.path)
-        .env("HOME", &l.env.home)
         .env("XKEEL_HOST", "desktop")
         .env("XKEEL_PORT", l.port.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if !l.env.path.is_empty() {
+        cmd.env("PATH", &l.env.path);
+    }
+    if !l.env.home.is_empty() {
+        cmd.env("HOME", &l.env.home);
+        if !is_unix {
+            cmd.env("USERPROFILE", &l.env.home);
+        }
+    }
     if let Some(lang) = &l.env.lang {
         cmd.env("LANG", lang);
     }
     if let Some(web) = &rt.web_dir {
         cmd.env("XKEEL_WEB_DIR", web);
     }
+    if let Some(sandbox) = &rt.win_sandbox {
+        cmd.env("XKEEL_WIN_SANDBOX_BIN", sandbox);
+    }
     if let Some(dir) = &l.company_dir {
         cmd.env("XKEEL_COMPANY_DIR", dir);
     }
+    platform::hide_console_window(&mut cmd);
     cmd
+}
+
+fn build_command(l: &Launch) -> Command {
+    build_command_with_platform(l, cfg!(unix))
 }
 
 impl Daemon {
@@ -146,7 +169,7 @@ impl Daemon {
         !self.running()
     }
 
-    /// 优雅关闭：shutdown 指令 → 等 grace → SIGTERM → 等 5 秒 → SIGKILL
+    /// 优雅关闭：stdin 发送 shutdown → 等 grace →（Unix）SIGTERM 等 5 秒 → 强制终止并等待内核回收
     pub fn shutdown(&self, grace: Duration) {
         if !self.running() {
             return;
@@ -155,11 +178,21 @@ impl Daemon {
         if self.wait_exit(grace) {
             return;
         }
-        let _ = Command::new("/bin/kill")
-            .args(["-TERM", &self.pid.to_string()])
-            .status();
-        if self.wait_exit(Duration::from_secs(5)) {
-            return;
+        #[cfg(unix)]
+        {
+            let kill_bin = if std::path::Path::new("/bin/kill").is_file() {
+                "/bin/kill"
+            } else if std::path::Path::new("/usr/bin/kill").is_file() {
+                "/usr/bin/kill"
+            } else {
+                "kill"
+            };
+            let _ = Command::new(kill_bin)
+                .args(["-TERM", &self.pid.to_string()])
+                .status();
+            if self.wait_exit(Duration::from_secs(5)) {
+                return;
+            }
         }
         if let Ok(mut c) = self.child.lock() {
             let _ = c.kill();
@@ -176,6 +209,7 @@ mod tests {
     use std::ffi::OsStr;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     use std::sync::mpsc;
 
     fn test_env() -> ShellEnv {
@@ -187,6 +221,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn write_fake_node(dir: &std::path::Path) -> PathBuf {
         let bin = dir.join("fake-node");
         std::fs::write(
@@ -194,15 +229,13 @@ mod tests {
             "#!/bin/sh\nif [ \"$1\" != \"--disable-sigusr1\" ]; then\n  echo \"missing --disable-sigusr1: $1\" >&2\n  exit 99\nfi\nshift\nexec /bin/sh \"$@\"\n",
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            let mut perm = std::fs::metadata(&bin).unwrap().permissions();
-            perm.set_mode(0o755);
-            std::fs::set_permissions(&bin, perm).unwrap();
-        }
+        let mut perm = std::fs::metadata(&bin).unwrap().permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(&bin, perm).unwrap();
         bin
     }
 
+    #[cfg(unix)]
     fn fake(name: &str, script: &str) -> (Daemon, mpsc::Receiver<String>, PathBuf) {
         let dir = std::env::temp_dir().join(format!("xkeel-fake-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -229,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn dev_runtime_passes_disable_sigusr1_before_entry() {
+    fn dev_runtime_passes_platform_node_args_before_entry() {
         let dir = std::env::temp_dir().join(format!("xkeel-cmd-dev-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let launch = Launch {
@@ -243,16 +276,24 @@ mod tests {
         assert_eq!(cmd.get_program(), OsStr::new("/opt/homebrew/bin/node"));
         let args: Vec<&OsStr> = cmd.get_args().collect();
         let expected_entry = dir.join("packages/daemon/src/main.ts");
-        assert_eq!(
-            args,
-            vec![OsStr::new("--disable-sigusr1"), expected_entry.as_os_str()],
-            "开发模式必须在入口脚本之前强制传 --disable-sigusr1"
-        );
+        if cfg!(unix) {
+            assert_eq!(
+                args,
+                vec![OsStr::new("--disable-sigusr1"), expected_entry.as_os_str()],
+                "Unix 开发模式必须在入口脚本之前强制传 --disable-sigusr1"
+            );
+        } else {
+            assert_eq!(
+                args,
+                vec![expected_entry.as_os_str()],
+                "Windows 开发模式不传 Unix 专属 --disable-sigusr1"
+            );
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn packaged_runtime_passes_disable_sigusr1_before_entry() {
+    fn packaged_runtime_passes_platform_node_args_and_sandbox_env() {
         let dir = std::env::temp_dir().join(format!("xkeel-cmd-pkg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let runtime_dir = dir.join("runtime");
@@ -264,6 +305,7 @@ mod tests {
         let runtime = crate::runtime::packaged(&runtime_dir, &dir).unwrap();
         let expected_node = runtime.node.clone();
         let expected_entry = runtime.entry.clone();
+        let expected_sandbox = runtime.win_sandbox.clone();
         let launch = Launch {
             runtime,
             port: 3737,
@@ -274,14 +316,91 @@ mod tests {
         let cmd = build_command(&launch);
         assert_eq!(cmd.get_program(), expected_node.as_os_str());
         let args: Vec<&OsStr> = cmd.get_args().collect();
+        if cfg!(unix) {
+            assert_eq!(
+                args,
+                vec![OsStr::new("--disable-sigusr1"), expected_entry.as_os_str()],
+                "Unix 自包含打包模式必须在入口脚本之前强制传 --disable-sigusr1"
+            );
+        } else {
+            assert_eq!(
+                args,
+                vec![expected_entry.as_os_str()],
+                "Windows 自包含打包模式不传 --disable-sigusr1"
+            );
+        }
+        let envs: Vec<(&OsStr, Option<&OsStr>)> = cmd.get_envs().collect();
+        if let Some(sb) = expected_sandbox {
+            assert!(
+                envs.contains(&(OsStr::new("XKEEL_WIN_SANDBOX_BIN"), Some(sb.as_os_str()))),
+                "Windows 打包模式必须注入 XKEEL_WIN_SANDBOX_BIN"
+            );
+        } else {
+            assert!(
+                !envs
+                    .iter()
+                    .any(|(k, _)| *k == OsStr::new("XKEEL_WIN_SANDBOX_BIN")),
+                "非 Windows 模式不应注入 XKEEL_WIN_SANDBOX_BIN"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn build_command_handles_windows_sandbox_env_and_sigusr1_split() {
+        let dir = std::env::temp_dir().join(format!("xkeel-cmd-win-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runtime_dir = dir.join("runtime");
+        for f in [
+            "node.exe",
+            crate::runtime::WIN_SANDBOX_BIN,
+            "daemon/main.mjs",
+            "daemon/claude-hook.mjs",
+            "web/index.html",
+        ] {
+            let p = runtime_dir.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "x").unwrap();
+        }
+        let win_rt = crate::runtime::packaged_for(&runtime_dir, &dir, true).unwrap();
+        let expected_entry = win_rt.entry.clone();
+        let expected_sandbox = runtime_dir.join(crate::runtime::WIN_SANDBOX_BIN);
+        let launch = Launch {
+            runtime: win_rt,
+            port: 3737,
+            company_dir: None,
+            env: ShellEnv {
+                path: r"C:\Windows\System32;C:\Program Files\nodejs".into(),
+                home: r"C:\Users\boss".into(),
+                lang: None,
+                warning: None,
+            },
+            log: DaemonLog::open(&dir.join("logs")).unwrap(),
+        };
+
+        let win_cmd = build_command_with_platform(&launch, false);
+        let win_args: Vec<&OsStr> = win_cmd.get_args().collect();
+        assert_eq!(win_args, vec![expected_entry.as_os_str()]);
+        let win_envs: Vec<(&OsStr, Option<&OsStr>)> = win_cmd.get_envs().collect();
+        assert!(win_envs.contains(&(
+            OsStr::new("XKEEL_WIN_SANDBOX_BIN"),
+            Some(expected_sandbox.as_os_str())
+        )));
+        assert!(win_envs.contains(&(
+            OsStr::new("USERPROFILE"),
+            Some(OsStr::new(r"C:\Users\boss"))
+        )));
+
+        let unix_cmd = build_command_with_platform(&launch, true);
+        let unix_args: Vec<&OsStr> = unix_cmd.get_args().collect();
         assert_eq!(
-            args,
-            vec![OsStr::new("--disable-sigusr1"), expected_entry.as_os_str()],
-            "自包含打包模式必须在入口脚本之前强制传 --disable-sigusr1"
+            unix_args,
+            vec![OsStr::new(DISABLE_SIGUSR1_FLAG), expected_entry.as_os_str()]
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn ready_login_and_graceful_shutdown() {
         // 假 Daemon：打印 READY；收到 login 回一行 LOGIN；收到 shutdown 退出 0；stdin 关闭也退出
@@ -327,6 +446,7 @@ exit 0
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn stubborn_child_is_terminated() {
         // 不理 shutdown、也不理 SIGTERM：最终被 SIGKILL

@@ -78,13 +78,22 @@ describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
         value: Object.freeze({
           kind: 'desktop',
           version: 'test',
+          platform: 'macos',
+          arch: 'arm64',
           ide: 'VS Code',
           revealTask: (taskId: string) => (calls.push(['reveal', taskId]), Promise.resolve()),
           openTaskInIde: (taskId: string) => (calls.push(['ide', taskId]), Promise.reject('工作区目录已不存在（任务可能已清理）')),
           openExternal: (url: string) => (calls.push(['external', url]), Promise.resolve()),
         }),
       });
-      const mark = () => (document.documentElement ? ((document.documentElement.dataset.host = 'desktop'), true) : false);
+      const mark = () => {
+        const el = document.documentElement;
+        if (el) {
+          el.dataset.host = 'desktop';
+          el.dataset.platform = 'macos';
+        }
+        return !!el;
+      };
       if (!mark()) document.addEventListener('DOMContentLoaded', mark, { once: true });
     });
     const page = await ctx.newPage();
@@ -97,8 +106,15 @@ describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
     // 旧假宿主无更新方法时不渲染更新控件
     assert.equal(await page.getByTestId('desktop-update-btn').count(), 0);
 
-    // 标题栏留白：data-host 下 --titlebar-inset = 28px
+    // 标题栏留白：仅 macOS 桌面壳预留 28px 交通灯留白（含 --titlebar-inset 与 Harbor --hb-titlebar-inset）
     assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--titlebar-inset').trim()), '28px');
+    assert.equal(
+      await page.evaluate(() => {
+        const rootEl = document.querySelector<HTMLElement>('.xkharbor');
+        return rootEl ? getComputedStyle(rootEl).getPropertyValue('--hb-titlebar-inset').trim() : '';
+      }),
+      '28px',
+    );
     assert.equal(await page.locator('.sidebar-head[data-tauri-drag-region]').count(), 1);
 
     // 外链：交给壳，不在 Webview 里开新页面；javascript: 链接不渲染为 <a>
@@ -164,6 +180,8 @@ describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
         value: Object.freeze({
           kind: 'desktop',
           version: '0.1.0',
+          platform: 'macos',
+          arch: 'arm64',
           ide: null,
           revealTask: () => Promise.resolve(),
           openTaskInIde: () => Promise.resolve(),
@@ -188,7 +206,14 @@ describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
           },
         }),
       });
-      const mark = () => (document.documentElement ? ((document.documentElement.dataset.host = 'desktop'), true) : false);
+      const mark = () => {
+        const el = document.documentElement;
+        if (el) {
+          el.dataset.host = 'desktop';
+          el.dataset.platform = 'macos';
+        }
+        return !!el;
+      };
       if (!mark()) document.addEventListener('DOMContentLoaded', mark, { once: true });
     });
 
@@ -292,5 +317,133 @@ describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
     await browserSettings.getByRole('button', { name: '关闭设置' }).click();
     assert.deepEqual(browserErrors, []);
     await browserCtx.close();
+  });
+
+  it('Linux 与 Windows 宿主平台：无 28px 红绿灯留白 · 工作区定位按钮与更新/防休眠文案按平台切换', { timeout: 90_000 }, async () => {
+    const cases: ReadonlyArray<{
+      readonly platform: 'linux' | 'windows';
+      readonly revealBtn: string;
+      readonly guardHeading: string;
+      readonly guideIncludes: readonly string[];
+      readonly guideExcludes: readonly string[];
+    }> = [
+      {
+        platform: 'linux',
+        revealBtn: '在文件管理器显示',
+        guardHeading: '系统防休眠守卫（systemd-inhibit）',
+        guideIncludes: ['.AppImage', '.deb', 'sha256sum', '退出 XKeel', '自动备份'],
+        guideExcludes: ['下载 DMG', '拖入应用程序覆盖', 'SmartScreen'],
+      },
+      {
+        platform: 'windows',
+        revealBtn: '在资源管理器显示',
+        guardHeading: '系统防休眠守卫（Windows 电源防休眠）',
+        guideIncludes: ['-setup.exe', 'SmartScreen', '仍要运行', '退出 XKeel', '自动备份'],
+        guideExcludes: ['下载 DMG', '拖入应用程序覆盖', '.AppImage'],
+      },
+    ];
+
+    for (const c of cases) {
+      const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      await ctx.addInitScript((plat: 'linux' | 'windows') => {
+        const calls: unknown[] = [];
+        Object.assign(window, { __platCalls: calls });
+        const availState = {
+          status: 'available',
+          currentVersion: '0.1.1',
+          latestVersion: '0.2.0',
+          releaseUrl: 'https://github.com/tokgolich/XKeel/releases/tag/v0.2.0',
+          publishedDate: '2026-12-22',
+          checkedAt: '2026-12-22T01:00:00Z',
+          error: null,
+        };
+        Object.defineProperty(window, '__XKEEL_HOST__', {
+          value: Object.freeze({
+            kind: 'desktop',
+            version: '0.1.1',
+            platform: plat,
+            arch: 'x64',
+            ide: 'VS Code',
+            revealTask: (taskId: string) => (calls.push(['reveal', taskId]), Promise.resolve()),
+            openTaskInIde: (taskId: string) => (calls.push(['ide', taskId]), Promise.resolve()),
+            openExternal: (url: string) => (calls.push(['external', url]), Promise.resolve()),
+            getUpdateState: () => Promise.resolve(availState),
+            checkForUpdates: () => Promise.resolve(availState),
+            openUpdatePage: (...args: unknown[]) => (calls.push(['openUpdatePage', args.length]), Promise.resolve()),
+          }),
+        });
+        const mark = () => {
+          const el = document.documentElement;
+          if (el) {
+            el.dataset.host = 'desktop';
+            el.dataset.platform = plat;
+          }
+          return !!el;
+        };
+        if (!mark()) document.addEventListener('DOMContentLoaded', mark, { once: true });
+      }, c.platform);
+
+      const page = await ctx.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (e) => errors.push(String(e)));
+      await page.goto(d.newLoginUrl());
+      await page.getByTestId('sse-status').filter({ hasText: '实时' }).waitFor();
+
+      // 1. Linux / Windows 原生标题栏无 28px 红绿灯留白
+      const insets = await page.evaluate(() => {
+        const rootEl = document.querySelector<HTMLElement>('.xkharbor');
+        const headEl = document.querySelector<HTMLElement>('.hb-side-head');
+        return {
+          rootTitlebar: getComputedStyle(document.documentElement).getPropertyValue('--titlebar-inset').trim(),
+          hbTitlebar: rootEl ? getComputedStyle(rootEl).getPropertyValue('--hb-titlebar-inset').trim() : '',
+          headPaddingTop: headEl ? getComputedStyle(headEl).paddingTop : '',
+        };
+      });
+      assert.equal(insets.rootTitlebar, '0px', `${c.platform} 不应保留旧 --titlebar-inset 28px`);
+      assert.equal(insets.hbTitlebar, '0px', `${c.platform} 不应保留 Harbor 28px 留白`);
+      assert.equal(insets.headPaddingTop, '4px', `${c.platform} 侧栏顶部内边距应回到 4px`);
+
+      // 2. 工作区定位按钮按平台切换文案且只传 taskId
+      await page.getByTestId('bot-dev').click();
+      await page.getByTestId('inspector-tab-files').click();
+      const filesPanel = page.getByTestId('inspector-panel-files');
+      const revealBtn = filesPanel.getByRole('button', { name: c.revealBtn });
+      await revealBtn.waitFor({ timeout: 15_000 });
+      assert.equal(await filesPanel.getByRole('button', { name: '在 Finder 显示' }).count(), 0);
+      await revealBtn.click();
+      const callsAfterReveal = await page.evaluate(() => (window as unknown as { __platCalls: unknown[] }).__platCalls);
+      assert.equal((callsAfterReveal.at(-1) as [string, string])[0], 'reveal');
+      assert.match((callsAfterReveal.at(-1) as [string, string])[1], /^[0-9a-f-]{36}$/);
+
+      // 3. 升级指引弹窗按平台展示对应安装包与安全提示，且无参调用 openUpdatePage()
+      const updateBtn = page.getByTestId('desktop-update-btn');
+      await updateBtn.filter({ hasText: '新版本 v0.2.0' }).click();
+      const modal = page.getByTestId('desktop-update-modal');
+      await modal.waitFor({ state: 'visible' });
+      const modalText = await modal.innerText();
+      for (const kw of c.guideIncludes) {
+        assert.ok(modalText.includes(kw), `${c.platform} 升级弹窗缺少：${kw}`);
+      }
+      for (const bad of c.guideExcludes) {
+        assert.equal(modalText.includes(bad), false, `${c.platform} 升级弹窗不应包含：${bad}`);
+      }
+      await modal.getByRole('button', { name: '前往 GitHub 下载' }).click();
+      const callsAfterOpen = await page.evaluate(() => (window as unknown as { __platCalls: unknown[] }).__platCalls);
+      assert.deepEqual(callsAfterOpen.at(-1), ['openUpdatePage', 0]);
+      await modal.getByRole('button', { name: '稍后' }).click();
+      await modal.waitFor({ state: 'hidden' });
+
+      // 4. 设置「连接与诊断」页按平台显示防休眠守卫名称
+      await page.keyboard.press('ControlOrMeta+,');
+      const settingsDialog = page.getByTestId('settings-modal');
+      await settingsDialog.waitFor({ state: 'visible' });
+      await settingsDialog.getByTestId('settings-tab-diagnostics').click();
+      await settingsDialog.getByText(c.guardHeading, { exact: true }).waitFor();
+      await settingsDialog.getByRole('button', { name: '关闭设置' }).click();
+      await settingsDialog.waitFor({ state: 'hidden' });
+
+      assert.deepEqual(errors, []);
+      await ctx.close();
+    }
   });
 });
