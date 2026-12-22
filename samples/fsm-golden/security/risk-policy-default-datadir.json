@@ -14,6 +14,9 @@
     { "call": { "kind": "bash", "command": "cat {WT}/src/app.ts" }, "decision": "ALLOW", "rule": "allow.bash" },
     { "call": { "kind": "bash", "command": "cat {WT}/../../daemon.token" }, "decision": "HARD_DENY", "rule": "deny.protected_home_dir" },
     { "call": { "kind": "bash", "command": "cat ~/.xkeel/daemon.token" }, "decision": "HARD_DENY", "rule": "deny.protected_home_dir" },
-    { "call": { "kind": "bash", "command": "ls {HOME}/.xkeel/worktrees/task-2" }, "decision": "HARD_DENY", "rule": "deny.protected_home_dir" }
+    { "call": { "kind": "bash", "command": "ls {HOME}/.xkeel/worktrees/task-2" }, "decision": "HARD_DENY", "rule": "deny.protected_home_dir" },
+    { "call": { "kind": "file", "tool": "Read", "path": "..\\..\\daemon.token" }, "decision": "HARD_DENY", "rule": "deny.protected_home_dir" },
+    { "call": { "kind": "file", "tool": "Read", "path": "{HOME}\\.XKEEL\\daemon.token" }, "decision": "HARD_DENY", "rule": "deny.protected_home_dir" },
+    { "call": { "kind": "bash", "command": "type {WT}\\..\\..\\daemon.token" }, "decision": "HARD_DENY", "rule": "deny.protected_home_dir" }
   ]
 }
