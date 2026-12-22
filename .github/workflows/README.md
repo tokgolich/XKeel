@@ -1,22 +1,24 @@
 # XKeel 桌面端工作流说明
 
-本目录包含两个彼此隔离、面向多平台矩阵扩展的桌面端 GitHub Actions 工作流（首批启用 **macOS Apple Silicon `arm64`** 与 **macOS Intel `x64`**，结构已预留后续 `T029` 追加 **Linux `x64`** 与 **Windows `x64`**）：
+本目录包含两个彼此隔离的全 4 平台桌面端 GitHub Actions 工作流（已全面启用 **macOS Apple Silicon `arm64`**、**macOS Intel `x64`**、**Linux `x64`** 与 **Windows `x64`**，单次发版统一产出 5 个安装包与 1 份 5 行 `SHA256SUMS`）：
 
 | 工作流文件 | 名称 | 触发方式 | 最高权限 | 用途 |
 | --- | --- | --- | --- | --- |
-| [desktop.yml](./desktop.yml) | `XKeel Desktop Build` | 仅手动 `workflow_dispatch` | 顶层 `{}`；`build` 矩阵仅 `contents: read` | 分支多平台矩阵构建与 Artifact 测试下载，不创建 Release |
-| [release-desktop.yml](./release-desktop.yml) | `XKeel Desktop Release` | 推送 `vX.Y.Z` 标签，或手动 `workflow_dispatch` 指定已有标签 | 顶层 `{}`；`prepare` 与 `build` 仅 `contents: read`；独立 `publish` 才持 `contents: write` | 三段式矩阵构建、统一校验合并与正式 GitHub Release 发布 |
+| [desktop.yml](./desktop.yml) | `XKeel Desktop Build` | 仅手动 `workflow_dispatch` | 顶层 `{}`；`build` 矩阵仅 `contents: read` | 分支全 4 平台矩阵构建、真机沙箱实测与 Artifact 测试下载，不创建 Release |
+| [release-desktop.yml](./release-desktop.yml) | `XKeel Desktop Release` | 推送 `vX.Y.Z` 标签，或手动 `workflow_dispatch` 指定已有标签 | 顶层 `{}`；`prepare` 与 `build` 仅 `contents: read`；独立 `publish` 才持 `contents: write` | 三段式全 4 平台矩阵构建、5 产物统一校验合并与正式 GitHub Release 发布 |
 
 ---
 
-## 1. 当前启用的构建矩阵
+## 1. 全 4 平台构建矩阵
 
-| `target_id` | 平台 / 架构 | GitHub Runner | 预期 `uname -m` | 安装包产物 | 单平台校验碎片 |
+| `target_id` | 平台 / 架构 | GitHub Runner | 预期 `uname -m` | 安装包产物（共 5 个） | 单平台校验碎片 |
 | --- | --- | --- | --- | --- | --- |
 | `macos-arm64` | macOS Apple Silicon (`arm64`) | `macos-15` | `arm64` | `XKeel_<version>_aarch64.dmg` | `SHA256SUMS.macos-arm64` |
 | `macos-x64` | macOS Intel (`x64`) | `macos-15-intel` | `x86_64` | `XKeel_<version>_x64.dmg` | `SHA256SUMS.macos-x64` |
+| `linux-x64` | Linux x64 (`amd64`) | `ubuntu-24.04` | `x86_64` | `XKeel_<version>_amd64.AppImage`、`XKeel_<version>_amd64.deb` | `SHA256SUMS.linux-x64` |
+| `windows-x64` | Windows x64 (`x64`) | `windows-latest`（Git Bash） | `x86_64` | `XKeel_<version>_x64-setup.exe` | `SHA256SUMS.windows-x64` |
 
-两个工作流的 `build` 矩阵均启用 `strategy.fail-fast: false`，单一目标失败不会提前取消其他目标，便于一次看全所有平台的测试与构建结果。
+两个工作流的 `build` 矩阵均启用 `strategy.fail-fast: false` 且统一 `defaults.run.shell: bash`（Windows runner 走内置 Git Bash，规避 PowerShell 引号转义陷阱）；单一目标失败不会提前取消其他目标，便于一次看全全部 4 平台的测试与构建结果。
 
 ---
 
@@ -26,31 +28,45 @@
 
 每个矩阵目标依次执行：
 
-1. 校验 runner 架构（`uname -m` 严格匹配 `expected_arch`），安装 Rust stable（含 `rustfmt`、`clippy`）与 `npm ci`。
-2. 运行 `npm run check`（TypeScript 类型检查 + 全量单测，含多包版本一致性校验）与 `npm run desktop:check`（Rust `fmt` + `clippy` + `cargo test`）。
-3. 安装固定版本 Tauri CLI（`2.13.0 --locked`）并执行 `npm run desktop:build`（经 [cargo.ts](../../packages/desktop/scripts/cargo.ts) 自动准备对应架构官方 Node 26.13.0 运行时、执行 `cargo tauri build`、`codesign --verify --deep --strict` 与 [bundle-check.ts](../../packages/desktop/scripts/bundle-check.ts)）。
-4. 校验对应架构的唯一非空非符号链接 DMG、运行 `hdiutil verify`，在干净的 `dist-artifacts/` 中生成单平台校验文件 `SHA256SUMS.<target_id>` 并自验通过。
-5. 上传带目标名与重跑次数的 Artifact：`XKeel-<target_id>-<sha>-<run_attempt>`（保存 7 天，零压缩直传）。
+1. **工具链与架构核验**：校验 runner 架构（`uname -m` 严格匹配 `expected_arch`），安装 Rust stable（含 `rustfmt`、`clippy`）与 `npm ci --no-audit --no-fund`。
+2. **平台专属前置准备与真机沙箱实测环境**：
+   - **Linux (`ubuntu-24.04`)**：安装 Tauri v2 系统依赖（`build-essential`、`pkg-config`、`libwebkit2gtk-4.1-dev`、`libayatana-appindicator3-dev`、`librsvg2-dev`、`patchelf`、`libssl-dev`、`libgtk-3-dev`、`libxdo-dev`、`file`、`curl`、`wget`）与 `bubblewrap`；打印 `bwrap --version` 及 `kernel.apparmor_restrict_unprivileged_userns` 状态，若 runner 默认拦截非特权 userns 则经官方 `sysctl` 放开并复验 `bwrap --ro-bind / / --unshare-pid -- /bin/true`，确保 `packages/core/test/bubblewrap-live.test.ts` 真实执行内核隔离测试。
+   - **Windows (`windows-latest`)**：先以 `cargo build --release --locked` 编译 `packages/desktop/win-sandbox` 产出 `xkeel-win-sandbox.exe`，将原生 Windows 路径导出为 `XKEEL_WIN_SANDBOX_BIN` 并实跑 `--version` / `--power-status`，确保 `packages/core/test/windows-sandbox-live.test.ts` 的 5 项真机内核拦截、Job Object 进程树清理与电源/防休眠实测全部运行。
+3. **测试与双 Rust Crate 门禁**：
+   - `npm run check`（TypeScript 类型检查 + 全量单测，含 7 处版本号一致性、`icon.ico` 魔数校验与当前平台真机沙箱测试）；
+   - `npm run desktop:check`（依次对 `packages/desktop/src-tauri` 与 `packages/desktop/win-sandbox` 两个 crate 跑 `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 与 `cargo test`）。
+4. **自包含打包与验收**：安装固定版本 Tauri CLI（`2.13.0 --locked`）并执行 `npm run desktop:build`（经 [cargo.ts](../../packages/desktop/scripts/cargo.ts) 自动下载校验对应平台 Node 26.13.0 官方包、打入 Daemon/Web/许可证与 Windows `xkeel-win-sandbox.exe`、执行 `cargo tauri build` 与 [bundle-check.ts](../../packages/desktop/scripts/bundle-check.ts)）：
+   - **macOS**：`codesign --verify --deep --strict` + 包内 `runtime/` 验收；
+   - **Linux**：设置 `APPIMAGE_EXTRACT_AND_RUN=1`（兼容无 FUSE 的 Ubuntu CI，避免 `libfuse.so.2` 报错）与 `NO_STRIP=true`（规避 Ubuntu 24.04 `.relr.dyn` strip 兼容问题），构建后复核 `bundle-resources` 及 `dpkg-deb -c` 核验 `.deb` 内含 `runtime/node`、`runtime/daemon/{main,claude-hook}.mjs`、`runtime/web/index.html`；
+   - **Windows**：按序编译 `win-sandbox --release --locked` → 准备含 `node.exe` + `xkeel-win-sandbox.exe` 的资源目录 → NSIS 打包 → `bundle-check` 强制校验两份二进制并实跑 `xkeel-win-sandbox.exe --version` 与 `--power-status` 合法 JSON。
+5. **单平台成品校验与 Artifact 上传**：校验唯一非空非符号链接安装包（macOS `hdiutil verify` / Linux `dpkg-deb --info` / Windows NSIS `.exe`），在干净的 `dist-artifacts/` 中生成严格 `<64-hex>  <basename>\n`（LF、无路径）的单平台校验碎片 `SHA256SUMS.<target_id>` 并自验通过，上传 `XKeel-<target_id>-<sha>-<run_attempt>`（保存 7 天，零压缩直传）。
 
 下载解压目标 Artifact 后，可在所在目录执行对应校验命令（应输出 `OK`）：
 
 ```sh
-# Apple Silicon
+# macOS (Apple Silicon / Intel)
 shasum -a 256 -c SHA256SUMS.macos-arm64
-
-# Intel Mac
 shasum -a 256 -c SHA256SUMS.macos-x64
+
+# Linux x64
+sha256sum -c --strict SHA256SUMS.linux-x64
 ```
 
-升级内嵌 Node.js 时须同步核对 [prepare-bundle.ts](../../packages/desktop/scripts/prepare-bundle.ts) 中的版本号与全平台官方 SHA-256 哈希表。工作流不需要自定义密钥，不调用付费 Agent，不创建 Release。安装限制见[桌面端说明](../../packages/desktop/README.md)。
+```powershell
+# Windows x64 (PowerShell)
+Get-FileHash .\XKeel_<version>_x64-setup.exe -Algorithm SHA256
+Get-Content .\SHA256SUMS.windows-x64
+```
+
+升级内嵌 Node.js 时须同步核对 [prepare-bundle.ts](../../packages/desktop/scripts/prepare-bundle.ts) 中的版本号与全 5 目标官方 SHA-256 哈希表。工作流不需要自定义密钥，不调用付费 Agent，不创建 Release。安装限制见[桌面端说明](../../packages/desktop/README.md)。
 
 ---
 
-## 3. 正式版本三段式矩阵发布（`release-desktop.yml`）
+## 3. 正式版本三段式全平台发布（`release-desktop.yml`）
 
 ### 触发方式
 
-1. **推送正式标签（推荐）**：确认仓库版本号已统一更新后，推送严格匹配无前导零 `v<major>.<minor>.<patch>` 的标签（例如 `v0.1.2`），工作流自动触发。不支持 `-alpha`、`-beta`、`-rc` 等预发布后缀。
+1. **推送正式标签（推荐）**：确认仓库 7 处版本号已统一更新后，推送严格匹配无前导零 `v<major>.<minor>.<patch>` 的标签（例如 `v0.1.2`），工作流自动触发。不支持 `-alpha`、`-beta`、`-rc` 等预发布后缀。
    ```sh
    git tag v0.1.2
    git push origin v0.1.2
@@ -68,18 +84,20 @@ prepare (ubuntu-latest, contents: read)
         │
         ▼
 build 矩阵 (needs: [prepare], fail-fast: false, contents: read)
-   ├─ macos-arm64 (macos-15)        ─► XKeel_<v>_aarch64.dmg + SHA256SUMS.macos-arm64
-   └─ macos-x64   (macos-15-intel)  ─► XKeel_<v>_x64.dmg     + SHA256SUMS.macos-x64
-   （均复验 HEAD == commit_sha 与 uname -m，全量测试、打包、hdiutil verify 后独立上传 Artifact）
+   ├─ macos-arm64 (macos-15)        ─► XKeel_<v>_aarch64.dmg                                  + SHA256SUMS.macos-arm64
+   ├─ macos-x64   (macos-15-intel)  ─► XKeel_<v>_x64.dmg                                      + SHA256SUMS.macos-x64
+   ├─ linux-x64   (ubuntu-24.04)    ─► XKeel_<v>_amd64.AppImage + XKeel_<v>_amd64.deb         + SHA256SUMS.linux-x64
+   └─ windows-x64 (windows-latest)  ─► XKeel_<v>_x64-setup.exe                                + SHA256SUMS.windows-x64
+   （全员复验 HEAD == commit_sha 与 uname -m，跑全量真机沙箱测试、双 crate 门禁与自包含验包后独立上传 Artifact）
         │
         ▼
 publish (needs: [prepare, build], ubuntu-latest, contents: write)
-   ├─ 不检出仓库代码，仅按目标子目录下载本轮 Artifact（启用 digest-mismatch: error）
-   ├─ 拒绝未知目录/多余文件/符号链接/空文件；重跑时按目标自动选取最新 attempt
-   ├─ 逐目标执行 sha256sum -c --strict，按文件名排序合并生成统一 SHA256SUMS
-   ├─ 复验统一 SHA256SUMS 行数、格式、文件清单及 sha256sum -c --strict SHA256SUMS
+   ├─ 不检出仓库代码，仅按 4 个目标子目录下载本轮 Artifact（启用 digest-mismatch: error）
+   ├─ 拒绝未知目录/多余文件/符号链接/空文件/CR 换行；重跑时按目标自动选取最新 attempt
+   ├─ 逐目标执行 sha256sum -c --strict，按文件名排序合并生成 5 行统一 SHA256SUMS
+   ├─ 复验统一 SHA256SUMS 行数（5 行）、格式、文件清单及 sha256sum -c --strict SHA256SUMS
    ├─ 最终执行 gh release view 防覆盖门禁
-   └─ 一次性 gh release create --verify-tag 上传全部安装包 + 统一 SHA256SUMS（绝不上传 SHA256SUMS.* 碎片）
+   └─ 一次性 gh release create --verify-tag 严格白名单上传 5 个安装包 + 统一 SHA256SUMS（绝不上传 SHA256SUMS.* 碎片）
 ```
 
 ### 安全红线
@@ -89,34 +107,20 @@ publish (needs: [prepare, build], ubuntu-latest, contents: write)
 - **防表达式注入**：所有 `${{ ... }}` 变量均通过 `env:` 传递并在 Shell 中加双引号引用，严禁直接拼接到 `run:` 脚本。
 - **防 TOCTOU 与防覆盖**：`prepare` 锁定标签对应的 40 位 `commit_sha`，各 `build` 节点二次核对 `git rev-parse HEAD`；`prepare` 提前快检且 `publish` 再次通过 `gh release view` 阻止同名 Release 被静默覆盖。
 
-### 安装校验与 ad-hoc 签名提醒
+### 三端安装校验与安全提示
 
-- 从 Release 页面下载对应芯片的 DMG（Apple Silicon 用 `XKeel_<version>_aarch64.dmg`，Intel Mac 用 `XKeel_<version>_x64.dmg`）与统一校验文件 `SHA256SUMS` 到同一目录，执行：
-  ```sh
-  shasum -a 256 -c --ignore-missing SHA256SUMS
-  ```
-  应输出 `<所下载的 DMG 文件名>: OK`（若同时下载了全部安装包，可直接执行 `shasum -a 256 -c SHA256SUMS`）。
-- 当前 macOS 安装包沿用免费 ad-hoc 签名，未经 Apple 公证；首次从外部下载打开被 Gatekeeper 拦截时，请先完成 SHA-256 校验，再前往 **系统设置 → 隐私与安全性** 点击 **仍要打开**（详见[桌面端说明](../../packages/desktop/README.md)）。
-- 升级前请先退出正在运行的 XKeel；若新版包含数据库迁移，Daemon 启动前会自动备份原 SQLite 数据库到运行态目录的 `backups/` 下。
-
----
-
-## 4. 后续 T029 扩展 Linux / Windows 矩阵的结构位置
-
-两个工作流已按平台无关的 `target_id` / `os` / `dist-artifacts/` 模式组织，后续 `T029` 接入 **Linux (`linux-x64`)** 与 **Windows (`windows-x64`)** 时只需做增量追加，无需重构核心框架：
-
-1. **矩阵定义（`desktop.yml` 与 `release-desktop.yml` 的 `jobs.build.strategy.matrix.include`）**：取消/追加 `linux-x64`（`runs_on: ubuntu-24.04`, `os: linux`）与 `windows-x64`（`runs_on: windows-latest`, `os: windows`）条目。
-2. **平台前置依赖与打包收集（`jobs.build.steps`）**：
-   - 追加 `if: matrix.os == 'linux'` 步骤安装 Tauri v2 系统依赖与 `bubblewrap`，并在构建后将 `XKeel_<v>_amd64.AppImage`、`XKeel_<v>_amd64.deb` 与 `SHA256SUMS.linux-x64` 收集至 `dist-artifacts/`；
-   - 追加 `if: matrix.os == 'windows'` 步骤在构建后将 `XKeel_<v>_x64-setup.exe` 与 `SHA256SUMS.windows-x64` 收集至 `dist-artifacts/`（`upload-artifact` 步骤保持零改动复用）。
-3. **发布汇总清单（`release-desktop.yml` 的 `jobs.publish`）**：
-   - 在 `Verify downloaded assets and merge checksums` 的 `EXPECTED_TARGETS` 与 `expected_assets_for_target` 中登记 `linux-x64`、`windows-x64` 及对应安装包文件名；
-   - 在 `Create GitHub Release` 的 `UPLOAD_FILES` 白名单数组与 Release Notes 中补齐 Linux / Windows 安装包、校验命令与 SmartScreen / `bubblewrap` 说明。
+- **SHA-256 校验**：将所下载安装包与统一 `SHA256SUMS` 置于同一目录：
+  - macOS：`shasum -a 256 -c --ignore-missing SHA256SUMS`
+  - Linux：`sha256sum -c --ignore-missing SHA256SUMS`
+  - Windows（PowerShell）：`Get-FileHash .\XKeel_<version>_x64-setup.exe -Algorithm SHA256` 并比对 `SHA256SUMS` 对应行
+- **Linux `bubblewrap` 前提**：Linux 端默认沙箱依赖系统 `bubblewrap`（`.deb` 已声明 `Recommends: bubblewrap`），缺失或被 AppArmor 限制时 fail-closed 并输出安装指引。
+- **未签名系统拦截说明**：当前维持免费分发方案（无 Apple 公证 / 无 Windows EV 商业证书），首次打开被 macOS Gatekeeper 或 Windows SmartScreen 拦截时，请先核对 `SHA256SUMS` 确认一致，再分别通过 **系统设置 → 隐私与安全性 → 仍要打开** 或 **更多信息 → 仍要运行** 放行。
+- **升级备份**：升级前请先退出正在运行的 XKeel；若新版包含数据库迁移，Daemon 启动前会自动备份原 SQLite 数据库到运行态目录的 `backups/` 下。
 
 ---
 
-## 5. 停用与回滚
+## 4. 停用与回滚
 
 - **临时停用**：在 GitHub 的 **Actions** 对应工作流菜单中选择 **Disable workflow**。
-- **单目标摘除或回滚**：若某平台 runner 出现上游故障，可仅从矩阵与发布目标清单中临时移除该目标，或通过 `git revert` 撤销涉及 `.github/workflows/` 的提交，不影响其余平台发版。
+- **单目标摘除或回滚**：若某平台 runner（如 `macos-15-intel` 未来退役迁移或上游镜像异常）出现故障，可仅从矩阵、`publish` 的 `EXPECTED_TARGETS` / `UPLOAD_FILES` 清单中临时移除该目标，或通过 `git revert` 撤销涉及 `.github/workflows/` 的提交，不影响其余平台发版。
 - **误发 Release 处理**：在 GitHub 的 **Releases** 页面手工删除误发布的 Release；若问题源自标签本身，应删除错误标签并修正代码后发布新版本标签，避免覆盖用户已下载的既有版本。

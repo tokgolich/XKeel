@@ -5,11 +5,11 @@
  *
  * 产物（白名单，整目录重建）：packages/desktop/src-tauri/bundle-resources/
  *   node / node.exe           官方 Node（SHA256 写死；macOS 保留 Node.js Foundation 原签名）
- *   xkeel-win-sandbox.exe     仅 win-x64 且已编译存在时随包打入
+ *   xkeel-win-sandbox.exe     win-x64 必需随包沙箱辅助程序
  *   daemon/main.mjs           rolldown 把 Daemon 及全部依赖打成一个文件（不出 sourcemap）
  *   daemon/claude-hook.mjs    审批 Hook（必须与 main.mjs 同目录，见 claude-adapter.ts hookScriptFor）
  *   web/                      packages/web/dist（先 npm run build；去掉 *.map）
- *   THIRD_PARTY_LICENSES.txt  Node 与打包进来的 npm 依赖的许可证
+ *   THIRD_PARTY_LICENSES.txt  Node、npm 依赖与桌面壳/Windows Helper 随包 Rust 依赖开源声明
  *
  * 安全：Node 压缩包 SHA256 不符即中止、删掉缓存，不换镜像重试；外部工具一律参数数组调用，不经 Shell。
  */
@@ -299,6 +299,30 @@ function licenseText(pkgDir: string): { name: string; text: string } {
   return { name: `${pkg.name}@${pkg.version}`, text: `${pkg.name}@${pkg.version}（${pkg.license ?? '未声明'}）\n\n${body}` };
 }
 
+/** 生成桌面壳与 Windows 沙箱辅助程序随包 Rust 依赖的精炼开源声明 */
+export function buildRustLicenseNotices(target: BundleTarget): string {
+  const lines = [
+    '桌面壳随包 Rust 依赖开源声明（packages/desktop/src-tauri）',
+    '',
+    '- tauri (2.13) — Apache-2.0 OR MIT (https://github.com/tauri-apps/tauri)',
+    '- tauri-plugin-dialog (2) — Apache-2.0 OR MIT (https://github.com/tauri-apps/plugins-workspace)',
+    '- tauri-plugin-notification (2.8) — Apache-2.0 OR MIT (https://github.com/tauri-apps/plugins-workspace)',
+    '- tauri-plugin-single-instance (2) — Apache-2.0 OR MIT (https://github.com/tauri-apps/plugins-workspace)',
+    '- tauri-plugin-window-state (2) — Apache-2.0 OR MIT (https://github.com/tauri-apps/plugins-workspace)',
+    '- serde (1) / serde_json (1) — Apache-2.0 OR MIT (https://github.com/serde-rs/serde)',
+  ];
+  if (target === 'win-x64') {
+    lines.push(
+      '',
+      'Windows 原生沙箱辅助程序随包 Rust 依赖开源声明（packages/desktop/win-sandbox / xkeel-win-sandbox.exe）',
+      '',
+      '- windows-sys (0.59, microsoft/windows-rs) — MIT OR Apache-2.0 (https://github.com/microsoft/windows-rs)',
+      '- serde (1) / serde_json (1) — Apache-2.0 OR MIT (https://github.com/serde-rs/serde)',
+    );
+  }
+  return lines.join('\n');
+}
+
 function walk(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
 }
@@ -325,7 +349,13 @@ export async function prepare(opts: { readonly target?: string } = {}): Promise<
   let bundledWinSandbox: string | null = null;
   if (dist.target === 'win-x64') {
     const helper = resolveWinSandboxBin();
-    if (helper) {
+    if (!helper) {
+      if (process.platform === 'win32' || process.env.XKEEL_REQUIRE_WIN_SANDBOX === '1') {
+        throw new Error(
+          'Windows 打包缺少必需的 xkeel-win-sandbox.exe：请先在 packages/desktop/win-sandbox 执行 cargo build --release --locked 或设置 XKEEL_WIN_SANDBOX_BIN',
+        );
+      }
+    } else {
       const helperOut = path.join(OUT, 'xkeel-win-sandbox.exe');
       copyFileSync(helper, helperOut);
       bundledWinSandbox = helperOut;
@@ -342,6 +372,7 @@ export async function prepare(opts: { readonly target?: string } = {}): Promise<
     [
       `XKeel 安装包内的第三方软件许可证（自动生成）`,
       `Node.js v${dist.version} (${dist.target})\n\n${readFileSync(nodeLicense, 'utf8').trim()}`,
+      buildRustLicenseNotices(dist.target),
       ...licenses.map((l) => l.text),
     ].join(`\n\n${'='.repeat(78)}\n\n`) + '\n',
   );
