@@ -244,6 +244,9 @@ export interface SeatbeltDeps {
   readonly sandboxExec?: string;
   readonly platform?: NodeJS.Platform;
   readonly existsFn?: (p: string) => boolean;
+  /** 可选：自定义运行临时目录创建/清理（便于非 macOS / Windows 宿主机零副作用测试 wrapCommand） */
+  readonly mkdtempFn?: () => string;
+  readonly rmDirFn?: (dir: string) => void;
 }
 
 const SEATBELT_DENIAL_LINE_RE =
@@ -393,12 +396,24 @@ export function createSeatbeltProvider(deps?: SeatbeltDeps): SandboxProvider {
         throw new Error(`沙箱命令路径无效：${JSON.stringify(bin)}`);
       }
       const ownsTmpDir = opts?.runTmpDir === undefined;
-      const runTmp = opts?.runTmpDir ?? mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-sbx-'));
+      const runTmp =
+        opts?.runTmpDir ??
+        (deps?.mkdtempFn
+          ? deps.mkdtempFn()
+          : mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-sbx-')));
+      const disposeTmpDir = (): void => {
+        if (!ownsTmpDir) return;
+        if (deps?.rmDirFn) {
+          deps.rmDirFn(runTmp);
+        } else {
+          rmSync(runTmp, { recursive: true, force: true });
+        }
+      };
       let profile: string;
       try {
         profile = buildSeatbeltProfile(policy, runTmp);
       } catch (e) {
-        if (ownsTmpDir) rmSync(runTmp, { recursive: true, force: true });
+        disposeTmpDir();
         throw e;
       }
       return {
@@ -406,7 +421,7 @@ export function createSeatbeltProvider(deps?: SeatbeltDeps): SandboxProvider {
         args: ['-p', profile, bin, ...args],
         tmpDir: runTmp,
         profileSummary: profile,
-        dispose: ownsTmpDir ? () => rmSync(runTmp, { recursive: true, force: true }) : () => {},
+        dispose: disposeTmpDir,
       };
     },
     runShell(command: string, opts: SandboxRunOptions): Promise<SandboxRunResult> {

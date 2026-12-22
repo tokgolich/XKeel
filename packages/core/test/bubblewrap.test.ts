@@ -855,6 +855,51 @@ describe('buildBubblewrapArgs 参数构造与安全边界', () => {
       -1,
     );
   });
+
+  it('位于 /tmp 下的只读配置目录经 deniedWritePaths 在 --tmpfs /tmp 后以 --ro-bind 挂载，不暴露同级 /tmp 且绝不绕过 deniedRead', () => {
+    const turnCfgDir = '/tmp/xkeel-claude-turn1';
+    const otherTurnDir = '/tmp/xkeel-claude-other';
+    const nestedSecret = `${turnCfgDir}/secret.key`;
+    const existingDirs = new Set([turnCfgDir, otherTurnDir, '/tmp/home/.xkeel', '/tmp/home/.ssh']);
+    const existingFiles = new Set([nestedSecret, '/tmp/home/.xkeel/daemon.token', '/tmp/home/.ssh/id_rsa']);
+
+    const args = buildBubblewrapArgs(
+      {
+        worktree: '/workspace/app',
+        homeDir: '/tmp/home',
+        network: 'all',
+        extraDeniedReadDirs: [nestedSecret],
+        deniedWritePaths: [turnCfgDir, '/tmp/home/.xkeel/daemon.token', '/tmp/home/.ssh/id_rsa'],
+      },
+      '/tmp/xkeel-sbx-turncfg',
+      '/bin/sh',
+      ['-c', 'true'],
+      {
+        realpathFn: identityRealpath,
+        existsFn: (p) => existingDirs.has(p) || existingFiles.has(p),
+        isDirectoryFn: (p) => existingDirs.has(p),
+      },
+    );
+
+    const tmpfsIdx = findFlagSeq(args, ['--tmpfs', '/tmp']);
+    const turnRoIdx = findFlagSeq(args, ['--ro-bind', turnCfgDir, turnCfgDir]);
+    assert.ok(tmpfsIdx >= 0 && turnRoIdx > tmpfsIdx, '/tmp 下只读配置目录必须在 --tmpfs /tmp 之后以 --ro-bind 挂载');
+    assert.equal(findFlagSeq(args, ['--bind', turnCfgDir, turnCfgDir]), -1, '只读配置目录不得挂载为可写');
+    assert.equal(findFlagSeq(args, ['--ro-bind', otherTurnDir, otherTurnDir]), -1, '不得暴露同级其他 /tmp 轮次目录');
+
+    // 位于 deniedRead 内的 /tmp 路径绝不得被 deniedWritePaths 的 --ro-bind 穿透暴露
+    assert.equal(findFlagSeq(args, ['--ro-bind', '/tmp/home/.xkeel/daemon.token', '/tmp/home/.xkeel/daemon.token']), -1);
+    assert.equal(findFlagSeq(args, ['--ro-bind', '/tmp/home/.ssh/id_rsa', '/tmp/home/.ssh/id_rsa']), -1);
+
+    // 若只读配置目录内含显式 extraDeniedReadDirs 子文件，须在 --ro-bind 父目录后继续以 /dev/null 遮蔽
+    let lastNestedMaskIdx = -1;
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === '--ro-bind' && args[i + 1] === '/dev/null' && args[i + 2] === nestedSecret) {
+        lastNestedMaskIdx = i;
+      }
+    }
+    assert.ok(lastNestedMaskIdx > turnRoIdx, '父目录 --ro-bind 后须恢复其下敏感禁读子文件的遮蔽');
+  });
 });
 
 describe('bubblewrap wrapCommand 与 extractBubblewrapDenials', () => {

@@ -477,4 +477,55 @@ describe('Linux bubblewrap 真实内核隔离实测（AC-2）', () => {
       rmSync(tmpBinDir, { recursive: true, force: true });
     }
   });
+
+  it('⑨ 位于 /tmp 下的只读配置目录经 deniedWritePaths 在 --tmpfs /tmp 后只读可见，不可写且隔离同级 /tmp 目录', async (t) => {
+    if (!IS_LINUX) {
+      t.skip(`非 Linux 平台（${process.platform}），跳过真实 bubblewrap 内核测试`);
+      return;
+    }
+    const turnCfgDir = realpathSync(mkdtempSync(path.join(tmpdir(), 'xkeel-bwrap-turncfg-')));
+    const otherTurnDir = realpathSync(mkdtempSync(path.join(tmpdir(), 'xkeel-bwrap-othercfg-')));
+    const settingsFile = path.join(turnCfgDir, 'settings.json');
+    const hookTokenFile = path.join(turnCfgDir, 'hook.token');
+    const otherTokenFile = path.join(otherTurnDir, 'hook.token');
+    writeFileSync(settingsFile, '{"hooks":{"PreToolUse":[]}}');
+    writeFileSync(hookTokenFile, 'OWN_TURN_TOKEN');
+    writeFileSync(otherTokenFile, MARKER);
+
+    try {
+      const r = await runBubblewrapShell(
+        [
+          `cat ${JSON.stringify(settingsFile)}`,
+          `echo ""`,
+          `cat ${JSON.stringify(hookTokenFile)}`,
+          `echo ""`,
+          `(echo hack > ${JSON.stringify(settingsFile)} 2>/dev/null || echo RO_SETTINGS_OK)`,
+          `(echo hack > ${JSON.stringify(path.join(turnCfgDir, 'planted'))} 2>/dev/null || echo RO_DIR_OK)`,
+          `(cat ${JSON.stringify(otherTokenFile)} 2>/dev/null || echo OTHER_HIDDEN_OK)`,
+        ].join(' && '),
+        {
+          policy: {
+            worktree: wt,
+            homeDir: home,
+            network: 'none',
+            deniedWritePaths: [turnCfgDir],
+          },
+          env: { PATH: PATH_ENV, HOME: home },
+          timeoutMs: 15_000,
+        },
+      );
+      assert.equal(r.exitCode, 0, r.stderr);
+      assert.match(r.stdout, /PreToolUse/);
+      assert.match(r.stdout, /OWN_TURN_TOKEN/);
+      assert.match(r.stdout, /RO_SETTINGS_OK/);
+      assert.match(r.stdout, /RO_DIR_OK/);
+      assert.match(r.stdout, /OTHER_HIDDEN_OK/);
+      assert.equal(r.stdout.includes(MARKER), false);
+      assert.equal(readFileSync(settingsFile, 'utf8'), '{"hooks":{"PreToolUse":[]}}');
+      assert.equal(existsSync(path.join(turnCfgDir, 'planted')), false);
+    } finally {
+      rmSync(turnCfgDir, { recursive: true, force: true });
+      rmSync(otherTurnDir, { recursive: true, force: true });
+    }
+  });
 });

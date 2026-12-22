@@ -265,10 +265,13 @@ describe('Seatbelt 提供方接口与 @xkeel/core 向后兼容导出（AC-1）',
   });
 
   it('createSeatbeltProvider 依赖注入验证 probe / wrapCommand / dispose 与 fail-closed', () => {
+    const posixWt = '/workspace/wt';
+    const posixHome = '/Users/dev';
+
     const unavailableOnLinux = createSeatbeltProvider({ platform: 'linux', existsFn: () => true });
     assert.equal(unavailableOnLinux.probe().available, false);
     assert.throws(
-      () => unavailableOnLinux.wrapCommand('/bin/echo', ['hi'], { worktree: wt, homeDir: home, network: 'none' }),
+      () => unavailableOnLinux.wrapCommand('/bin/echo', ['hi'], { worktree: posixWt, homeDir: posixHome, network: 'none' }),
       SandboxUnavailableError,
     );
 
@@ -277,28 +280,63 @@ describe('Seatbelt 提供方接口与 @xkeel/core 向后兼容导出（AC-1）',
     assert.equal(missingProbe.available, false);
     assert.ok(missingProbe.remediation);
 
-    const ready = createSeatbeltProvider({ platform: 'darwin', existsFn: () => true });
-    assert.deepEqual(ready.probe(), { available: true, kind: 'seatbelt' });
+    // 全平台（含 Windows）通过 POSIX 虚拟路径与 mkdtempFn/rmDirFn 验证 wrapCommand / dispose 契约
+    const removedDirs: string[] = [];
+    const mockReady = createSeatbeltProvider({
+      platform: 'darwin',
+      existsFn: () => true,
+      mkdtempFn: () => '/tmp/xkeel-sbx-mock',
+      rmDirFn: (dir) => {
+        removedDirs.push(dir);
+      },
+    });
+    assert.deepEqual(mockReady.probe(), { available: true, kind: 'seatbelt' });
 
-    // 自建 tmpDir 应在 dispose 后删除
-    const wrapped = ready.wrapCommand('/bin/echo', ['hello'], { worktree: wt, homeDir: home, network: 'none' });
-    assert.equal(wrapped.bin, '/usr/bin/sandbox-exec');
-    assert.equal(wrapped.args[0], '-p');
-    assert.equal(wrapped.args[2], '/bin/echo');
-    assert.equal(wrapped.args[3], 'hello');
-    assert.match(wrapped.profileSummary, /\(deny signal\)/);
-    assert.match(wrapped.profileSummary, /\(deny lsopen\)/);
-    assert.equal(existsSync(wrapped.tmpDir), true);
-    wrapped.dispose();
-    assert.equal(existsSync(wrapped.tmpDir), false);
+    const mockWrapped = mockReady.wrapCommand('/bin/echo', ['hello'], { worktree: posixWt, homeDir: posixHome, network: 'none' });
+    assert.equal(mockWrapped.bin, '/usr/bin/sandbox-exec');
+    assert.equal(mockWrapped.args[0], '-p');
+    assert.equal(mockWrapped.args[2], '/bin/echo');
+    assert.equal(mockWrapped.args[3], 'hello');
+    assert.equal(mockWrapped.tmpDir, '/tmp/xkeel-sbx-mock');
+    assert.match(mockWrapped.profileSummary, /\(deny signal\)/);
+    assert.match(mockWrapped.profileSummary, /\(deny lsopen\)/);
+    assert.match(mockWrapped.profileSummary, /\(subpath "\/workspace\/wt"\)/);
+    mockWrapped.dispose();
+    assert.deepEqual(removedDirs, ['/tmp/xkeel-sbx-mock']);
 
     // 外部传入 runTmpDir 时 dispose 不得删除调用方目录
-    const callerTmp = path.join(root, 'caller-tmp');
-    mkdirSync(callerTmp, { recursive: true });
-    const wrappedExt = ready.wrapCommand('/bin/echo', ['hi'], { worktree: wt, homeDir: home, network: 'none' }, { runTmpDir: callerTmp });
-    assert.equal(wrappedExt.tmpDir, callerTmp);
-    wrappedExt.dispose();
-    assert.equal(existsSync(callerTmp), true);
+    const callerPosixTmp = '/tmp/xkeel-caller-tmp';
+    const mockWrappedExt = mockReady.wrapCommand(
+      '/bin/echo',
+      ['hi'],
+      { worktree: posixWt, homeDir: posixHome, network: 'none' },
+      { runTmpDir: callerPosixTmp },
+    );
+    assert.equal(mockWrappedExt.tmpDir, callerPosixTmp);
+    mockWrappedExt.dispose();
+    assert.deepEqual(removedDirs, ['/tmp/xkeel-sbx-mock']);
+
+    // POSIX 宿主机（macOS / Linux）额外保留真实宿主文件系统 mkdtempSync / dispose 清理断言
+    if (process.platform !== 'win32') {
+      const ready = createSeatbeltProvider({ platform: 'darwin', existsFn: () => true });
+      const wrapped = ready.wrapCommand('/bin/echo', ['hello'], { worktree: wt, homeDir: home, network: 'none' });
+      assert.equal(wrapped.bin, '/usr/bin/sandbox-exec');
+      assert.equal(wrapped.args[0], '-p');
+      assert.equal(wrapped.args[2], '/bin/echo');
+      assert.equal(wrapped.args[3], 'hello');
+      assert.match(wrapped.profileSummary, /\(deny signal\)/);
+      assert.match(wrapped.profileSummary, /\(deny lsopen\)/);
+      assert.equal(existsSync(wrapped.tmpDir), true);
+      wrapped.dispose();
+      assert.equal(existsSync(wrapped.tmpDir), false);
+
+      const callerTmp = path.join(root, 'caller-tmp');
+      mkdirSync(callerTmp, { recursive: true });
+      const wrappedExt = ready.wrapCommand('/bin/echo', ['hi'], { worktree: wt, homeDir: home, network: 'none' }, { runTmpDir: callerTmp });
+      assert.equal(wrappedExt.tmpDir, callerTmp);
+      wrappedExt.dispose();
+      assert.equal(existsSync(callerTmp), true);
+    }
   });
 
   it('extractSeatbeltDenials 提取去重后的拒绝诊断行', () => {
