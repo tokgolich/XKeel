@@ -12,7 +12,7 @@
  *   已存在文件用 `--ro-bind /dev/null <file>` 遮蔽；`deniedWritePaths` 置于末尾用 `--ro-bind` 锁定只读。
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -50,8 +50,13 @@ export interface BubblewrapDeps {
   readonly existsFn?: (p: string) => boolean;
   /** 判定路径是否为目录（未注入时默认通过 statSync 实测，仅在 mock 虚拟路径时按文件名启发兜底） */
   readonly isDirectoryFn?: (p: string) => boolean;
+  /** 读取目录条目列表（未注入时默认使用 readdirSync，用于锁定 Git refs/heads/xkeel 兄弟引用） */
+  readonly readDirFn?: (p: string) => readonly string[];
   readonly realpathFn?: (p: string) => string;
   readonly probeExecFn?: (bin: string, args: readonly string[]) => BubblewrapProbeExecResult;
+  /** 可选：自定义运行临时目录创建/清理（便于非 Linux / Windows 宿主机零副作用测试 wrapCommand） */
+  readonly mkdtempFn?: () => string;
+  readonly rmDirFn?: (dir: string) => void;
 }
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f]/;
@@ -85,8 +90,11 @@ const KNOWN_FILE_BASENAMES = new Set([
   'hosts.yml',
 ]);
 
+const GIT_XKEEL_REF_PARENT_RE = /^.+\/(?:logs\/)?refs\/heads\/xkeel$/;
+const GIT_XKEEL_TASK_REF_RE = /^(task-[^/]+?)(?:\.lock)?$/;
+
 function assertSafeAbsPath(p: string): void {
-  if (!p || !path.isAbsolute(p)) {
+  if (!p || !path.posix.isAbsolute(p)) {
     throw new Error(`沙箱规则只接受绝对路径：${p}`);
   }
   if (CONTROL_CHAR_RE.test(p)) {
@@ -105,46 +113,83 @@ function stripDarwinFirmlink(p: string): string {
 
 /**
  * 向上解析最长已存在祖先的 realpath，防止通过符号链接（含尚未创建的叶子路径）逃逸沙箱边界。
+ * 统一按 POSIX 路径语义运算；在 Windows 宿主机未注入 realpathFn 时直接保留规范 POSIX 路径。
  */
 function canonicalizePath(p: string, realpathFn?: (target: string) => string): string {
-  const abs = path.resolve(p);
+  const abs = path.posix.resolve(p);
+  if (!realpathFn && process.platform === 'win32') {
+    if (CONTROL_CHAR_RE.test(abs)) {
+      throw new Error(`沙箱规则解析后的路径含控制字符：${JSON.stringify(abs)}`);
+    }
+    return abs;
+  }
   const resolveReal = realpathFn ?? realpathSync;
   let cur = abs;
   const tail: string[] = [];
   for (;;) {
     try {
       const resolved = realpathFn ? resolveReal(cur) : stripDarwinFirmlink(resolveReal(cur));
-      const full = tail.length ? path.join(resolved, ...tail.reverse()) : resolved;
+      const full = tail.length ? path.posix.join(resolved, ...tail.reverse()) : resolved;
       if (CONTROL_CHAR_RE.test(full)) {
         throw new Error(`沙箱规则解析后的路径含控制字符：${JSON.stringify(full)}`);
       }
       return full;
     } catch (e) {
       if (e instanceof Error && e.message.includes('含控制字符')) throw e;
-      const parent = path.dirname(cur);
+      const parent = path.posix.dirname(cur);
       if (parent === cur) return abs;
-      tail.push(path.basename(cur));
+      tail.push(path.posix.basename(cur));
       cur = parent;
     }
   }
 }
 
 function isSameOrInside(child: string, parent: string): boolean {
-  const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  const rel = path.posix.relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !path.posix.isAbsolute(rel));
 }
 
 function defaultIsDirectory(p: string): boolean {
-  try {
-    return statSync(p).isDirectory();
-  } catch {
-    const base = path.basename(p);
-    if (KNOWN_FILE_BASENAMES.has(base)) return false;
-    if (!base.startsWith('.') && /\.(?:json|ya?ml|toml|conf|ini|env|txt|key|pem|crt|p12|pfx|sock|lock)$/i.test(base)) {
-      return false;
+  if (process.platform !== 'win32') {
+    try {
+      return statSync(p).isDirectory();
+    } catch {
+      // 虚拟路径或不存在路径走下方启发式兜底
     }
-    return true;
   }
+  const base = path.posix.basename(p);
+  if (KNOWN_FILE_BASENAMES.has(base)) return false;
+  if (!base.startsWith('.') && /\.(?:json|ya?ml|toml|conf|ini|env|txt|key|pem|crt|p12|pfx|sock|lock)$/i.test(base)) {
+    return false;
+  }
+  return true;
+}
+
+function defaultReadDir(p: string): readonly string[] {
+  if (process.platform === 'win32') return [];
+  try {
+    return readdirSync(p);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 识别指向 Git Worktree 本任务分支引用/日志（`.../refs/heads/xkeel/task-<id>[.lock]`
+ * 或 `.../logs/refs/heads/xkeel/task-<id>[.lock]`）的路径。
+ * 严禁放大到 `refs/heads` 根、`.git` 根（`packed-refs.lock`/`config`/`hooks`）或 `xkeel/plan-*`。
+ */
+function parseGitXkeelTaskRefPath(p: string): { readonly parent: string; readonly taskRefName: string } | null {
+  const parent = path.posix.dirname(p);
+  const base = path.posix.basename(p);
+  if (!GIT_XKEEL_REF_PARENT_RE.test(parent)) return null;
+  const match = GIT_XKEEL_TASK_REF_RE.exec(base);
+  if (!match?.[1]) return null;
+  const taskRefName = match[1];
+  if (taskRefName === 'task-' || taskRefName.endsWith('.lock') || taskRefName === '.' || taskRefName === '..') {
+    return null;
+  }
+  return { parent, taskRefName };
 }
 
 function defaultProbeExec(bin: string, args: readonly string[]): BubblewrapProbeExecResult {
@@ -164,7 +209,7 @@ function defaultProbeExec(bin: string, args: readonly string[]): BubblewrapProbe
 /** Linux 默认受保护禁读路径（合并 PROTECTED_HOME_DIRS 与 Linux 敏感目录并去重） */
 export function defaultLinuxDeniedReadDirs(homeDir: string): string[] {
   const rels = [...new Set([...PROTECTED_HOME_DIRS, ...LINUX_SENSITIVE_HOME_DIRS])];
-  return rels.map((d) => path.join(homeDir, d));
+  return rels.map((d) => path.posix.join(homeDir, d));
 }
 
 /** 查找 bwrap 可执行文件路径：优先显式注入路径 → `/usr/bin/bwrap` → `PATH` 中的绝对目录 */
@@ -180,8 +225,8 @@ export function resolveBwrapBin(deps?: BubblewrapDeps): string | null {
   const pathVar = (deps?.env ?? process.env).PATH ?? '';
   for (const dir of pathVar.split(':')) {
     const trimmed = dir.trim();
-    if (!trimmed || !path.isAbsolute(trimmed)) continue;
-    const candidate = path.join(trimmed, 'bwrap');
+    if (!trimmed || !path.posix.isAbsolute(trimmed)) continue;
+    const candidate = path.posix.join(trimmed, 'bwrap');
     if (existsFn(candidate)) return candidate;
   }
   return null;
@@ -347,8 +392,8 @@ export function buildBubblewrapArgs(
   const credRelDirs = [...new Set([...PROTECTED_HOME_DIRS, ...LINUX_SENSITIVE_HOME_DIRS])].filter(
     (d) => d !== '.xkeel',
   );
-  const credDenied = credRelDirs.map((d) => real(path.join(policy.homeDir, d)));
-  const runtimeDeniedRoots = [...new Set([real(path.join(policy.homeDir, '.xkeel')), ...extraDenied])];
+  const credDenied = credRelDirs.map((d) => real(path.posix.join(policy.homeDir, d)));
+  const runtimeDeniedRoots = [...new Set([real(path.posix.join(policy.homeDir, '.xkeel')), ...extraDenied])];
 
   for (const iso of isolatedRW) {
     if (iso === '/' || iso === homeReal) {
@@ -365,7 +410,7 @@ export function buildBubblewrapArgs(
     }
     for (const rt of runtimeDeniedRoots) {
       if (isSameOrInside(iso, rt)) {
-        const relParts = path.relative(rt, iso).split(path.sep).filter(Boolean);
+        const relParts = path.posix.relative(rt, iso).split('/').filter(Boolean);
         if (relParts.length < 3 || relParts[0] !== 'project-caches') {
           throw new Error(
             `isolatedReadWriteDirs 位于运行态目录内时仅允许 <dataDir>/project-caches/<projectId>/<tier> 叶子路径：${iso}`,
@@ -400,16 +445,92 @@ export function buildBubblewrapArgs(
   // 专属临时目录始终挂载为可写
   bwrapArgs.push('--bind', runTmpReal, runTmpReal);
 
-  // 额外可写目录：拒绝根目录/用户主目录，仅安全挂载已存在且不落在禁读路径内的目录/路径
+  // 若待执行二进制本身位于 `/tmp/` 下（且不在禁读清单内、不与 runTmpDir 重叠、非目录），
+  // 在 `--tmpfs /tmp` 之后以单文件只读绑定，避免被私有 `/tmp` 遮蔽，同时不暴露宿主 `/tmp` 其他内容
+  if (path.posix.isAbsolute(bin)) {
+    const binResolved = path.posix.resolve(bin);
+    const binReal = real(bin);
+    const isBinInTmp = binReal !== '/tmp' && isSameOrInside(binReal, '/tmp');
+    const isBinLinkInTmp = binResolved !== binReal && binResolved !== '/tmp' && isSameOrInside(binResolved, '/tmp');
+    const binIsDir = (target: string): boolean => {
+      if (deps?.isDirectoryFn) return deps.isDirectoryFn(target);
+      if (process.platform === 'win32') return false;
+      try {
+        return statSync(target).isDirectory();
+      } catch {
+        return false;
+      }
+    };
+    const isDeniedBin = deniedRead.some((d) => isSameOrInside(binReal, d) || isSameOrInside(binResolved, d));
+    const overlapsRunTmp =
+      isSameOrInside(binReal, runTmpReal) ||
+      isSameOrInside(runTmpReal, binReal) ||
+      (isBinLinkInTmp && (isSameOrInside(binResolved, runTmpReal) || isSameOrInside(runTmpReal, binResolved)));
+
+    if (!isDeniedBin && !overlapsRunTmp && existsFn(binReal) && !binIsDir(binReal)) {
+      if (isBinInTmp) {
+        bwrapArgs.push('--ro-bind', binReal, binReal);
+      }
+      if (isBinLinkInTmp) {
+        bwrapArgs.push('--ro-bind', binReal, binResolved);
+      }
+    }
+  }
+
+  // 额外可写目录：拒绝根目录/用户主目录，仅安全挂载已存在且不落在禁读路径内的目录/路径；
+  // 针对 Git Worktree 本任务引用 `.../refs/heads/xkeel/task-<id>[.lock]` 及对应 reflog，
+  // 将其直接父目录 `refs/heads/xkeel` / `logs/refs/heads/xkeel` 挂载可写以支持原子 lock+rename，
+  // 同时立即将同目录下所有非本任务兄弟条目（如 plan-* 与其他 task-*）以 `--ro-bind` 锁定只读，绝不放大至 refs/heads 或 .git 根
   const extraWritable = [...new Set((policy.extraWritableDirs ?? []).map(real))];
+  const regularExtraWritable: string[] = [];
+  const gitXkeelRefParents = new Map<string, Set<string>>();
+
   for (const dir of extraWritable) {
     if (dir === '/' || dir === homeReal) {
       throw new Error(`extraWritableDirs 不得指向根目录或用户主目录：${dir}`);
     }
     if (dir === worktreeReal || dir === runTmpReal) continue;
     if (deniedRead.some((d) => isSameOrInside(dir, d))) continue;
+
+    const gitRef = parseGitXkeelTaskRefPath(dir);
+    if (gitRef) {
+      let allowed = gitXkeelRefParents.get(gitRef.parent);
+      if (!allowed) {
+        allowed = new Set<string>();
+        gitXkeelRefParents.set(gitRef.parent, allowed);
+      }
+      allowed.add(gitRef.taskRefName);
+      allowed.add(`${gitRef.taskRefName}.lock`);
+      continue;
+    }
+
+    regularExtraWritable.push(dir);
+  }
+
+  const boundRegularDirs = new Set<string>();
+  for (const dir of regularExtraWritable) {
     if (!existsFn(dir)) continue;
     bwrapArgs.push('--bind', dir, dir);
+    boundRegularDirs.add(dir);
+  }
+
+  const readDirFn = deps?.readDirFn ?? defaultReadDir;
+  for (const [parent, allowedEntries] of gitXkeelRefParents) {
+    if (parent === '/' || parent === homeReal) continue;
+    if (deniedRead.some((d) => isSameOrInside(parent, d) || isSameOrInside(d, parent))) continue;
+    if (!existsFn(parent) || !isDirectoryFn(parent)) continue;
+    if (!boundRegularDirs.has(parent)) {
+      bwrapArgs.push('--bind', parent, parent);
+    }
+    const siblings = [...readDirFn(parent)].sort();
+    for (const entry of siblings) {
+      if (!entry || entry === '.' || entry === '..' || entry.includes('/') || CONTROL_CHAR_RE.test(entry)) continue;
+      if (allowedEntries.has(entry)) continue;
+      const siblingPath = path.posix.join(parent, entry);
+      if (siblingPath === worktreeReal || siblingPath === runTmpReal) continue;
+      if (deniedRead.some((d) => isSameOrInside(siblingPath, d))) continue;
+      bwrapArgs.push('--ro-bind', siblingPath, siblingPath);
+    }
   }
 
   // 将禁读路径拆分为 Worktree 外与 Worktree 内部，按路径浅到深排序
@@ -605,12 +726,24 @@ export function createBubblewrapProvider(deps?: BubblewrapDeps): SandboxProvider
     ): WrappedSandboxCommand {
       const bwrapBin = assertBubblewrapAvailable(deps);
       const ownsTmpDir = opts?.runTmpDir === undefined;
-      const runTmp = opts?.runTmpDir ?? mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-sbx-'));
+      const runTmp =
+        opts?.runTmpDir ??
+        (deps?.mkdtempFn
+          ? deps.mkdtempFn()
+          : mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-sbx-')));
+      const disposeTmpDir = (): void => {
+        if (!ownsTmpDir) return;
+        if (deps?.rmDirFn) {
+          deps.rmDirFn(runTmp);
+        } else {
+          rmSync(runTmp, { recursive: true, force: true });
+        }
+      };
       let bwrapArgs: string[];
       try {
         bwrapArgs = buildBubblewrapArgs(policy, runTmp, bin, args, deps);
       } catch (e) {
-        if (ownsTmpDir) rmSync(runTmp, { recursive: true, force: true });
+        disposeTmpDir();
         throw e;
       }
       const dashIdx = bwrapArgs.indexOf('--');
@@ -620,7 +753,7 @@ export function createBubblewrapProvider(deps?: BubblewrapDeps): SandboxProvider
         args: bwrapArgs,
         tmpDir: runTmp,
         profileSummary: `${bwrapBin} ${flagArgs.join(' ')}`,
-        dispose: ownsTmpDir ? () => rmSync(runTmp, { recursive: true, force: true }) : () => {},
+        dispose: disposeTmpDir,
       };
     },
     runShell(command: string, opts: SandboxRunOptions): Promise<SandboxRunResult> {

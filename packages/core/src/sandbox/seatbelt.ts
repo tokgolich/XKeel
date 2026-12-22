@@ -86,9 +86,10 @@ export class SandboxUnavailableError extends Error {
   }
 }
 
-/** 解析为真实路径；目录不存在时保留绝对路径（规则对其仍然有效） */
+/** 解析为真实路径；目录不存在或位于 Windows 宿主机（跨平台纯单测）时保留规范 POSIX 绝对路径 */
 function real(p: string): string {
-  const abs = path.resolve(p);
+  const abs = path.posix.resolve(p);
+  if (process.platform === 'win32') return abs;
   try {
     return realpathSync(abs);
   } catch {
@@ -98,18 +99,18 @@ function real(p: string): string {
 
 /** SBPL 字符串字面量：拒绝控制字符，转义反斜杠与双引号 */
 function sbplString(p: string): string {
-  if (!path.isAbsolute(p)) throw new Error(`沙箱规则只接受绝对路径：${p}`);
+  if (!path.posix.isAbsolute(p)) throw new Error(`沙箱规则只接受绝对路径：${p}`);
   if (/[\u0000-\u001f]/.test(p)) throw new Error(`沙箱规则路径含控制字符：${JSON.stringify(p)}`);
   return `"${p.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
 }
 
 export function defaultDeniedReadDirs(homeDir: string): string[] {
-  return PROTECTED_HOME_DIRS.map((d) => path.join(homeDir, d));
+  return PROTECTED_HOME_DIRS.map((d) => path.posix.join(homeDir, d));
 }
 
 function isSameOrInside(child: string, parent: string): boolean {
-  const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  const rel = path.posix.relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !path.posix.isAbsolute(rel));
 }
 
 /**
@@ -129,15 +130,15 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, runTmpDir: string): 
     ...(policy.allowedUnixSocketPaths ?? []),
   ];
   for (const p of all) {
-    if (!path.isAbsolute(p)) throw new Error(`沙箱规则只接受绝对路径：${p}`);
+    if (!path.posix.isAbsolute(p)) throw new Error(`沙箱规则只接受绝对路径：${p}`);
   }
   const exempt = new Set((policy.exemptDefaultDeniedReadDirs ?? []).map(real));
   const deniedRead = [...defaultDeniedReadDirs(policy.homeDir).map(real).filter((d) => !exempt.has(d)), ...(policy.extraDeniedReadDirs ?? []).map(real)];
   const writable = [...(policy.worktreeWritable === false ? [] : [policy.worktree]), runTmpDir, ...(policy.extraWritableDirs ?? [])].map(real);
   const deniedWrite = [...deniedRead, ...(policy.deniedWritePaths ?? []).map(real)];
   const isolatedRW = (policy.isolatedReadWriteDirs ?? []).map(real);
-  const credDenied = PROTECTED_HOME_DIRS.filter((d) => d !== '.xkeel').map((d) => real(path.join(policy.homeDir, d)));
-  const runtimeDeniedRoots = [real(path.join(policy.homeDir, '.xkeel')), ...(policy.extraDeniedReadDirs ?? []).map(real)];
+  const credDenied = PROTECTED_HOME_DIRS.filter((d) => d !== '.xkeel').map((d) => real(path.posix.join(policy.homeDir, d)));
+  const runtimeDeniedRoots = [real(path.posix.join(policy.homeDir, '.xkeel')), ...(policy.extraDeniedReadDirs ?? []).map(real)];
   for (const iso of isolatedRW) {
     if (credDenied.some((c) => isSameOrInside(iso, c) || isSameOrInside(c, iso))) {
       throw new Error(`isolatedReadWriteDirs 不得涉及受保护凭据目录：${iso}`);
@@ -148,7 +149,7 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, runTmpDir: string): 
     // L1 形态校验：若位于运行态禁读目录下（如 ~/.xkeel 或自定义 dataDir），不得传集合父目录或他人 worktrees 子树
     for (const rt of runtimeDeniedRoots) {
       if (isSameOrInside(iso, rt)) {
-        const relParts = path.relative(rt, iso).split(path.sep).filter(Boolean);
+        const relParts = path.posix.relative(rt, iso).split('/').filter(Boolean);
         if (relParts.length < 3 || relParts[0] !== 'project-caches') {
           throw new Error(`isolatedReadWriteDirs 位于运行态目录内时仅允许 <dataDir>/project-caches/<projectId>/<tier> 叶子路径：${iso}`);
         }
@@ -243,6 +244,9 @@ export interface SeatbeltDeps {
   readonly sandboxExec?: string;
   readonly platform?: NodeJS.Platform;
   readonly existsFn?: (p: string) => boolean;
+  /** 可选：自定义运行临时目录创建/清理（便于非 macOS / Windows 宿主机零副作用测试 wrapCommand） */
+  readonly mkdtempFn?: () => string;
+  readonly rmDirFn?: (dir: string) => void;
 }
 
 const SEATBELT_DENIAL_LINE_RE =
@@ -392,12 +396,24 @@ export function createSeatbeltProvider(deps?: SeatbeltDeps): SandboxProvider {
         throw new Error(`沙箱命令路径无效：${JSON.stringify(bin)}`);
       }
       const ownsTmpDir = opts?.runTmpDir === undefined;
-      const runTmp = opts?.runTmpDir ?? mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-sbx-'));
+      const runTmp =
+        opts?.runTmpDir ??
+        (deps?.mkdtempFn
+          ? deps.mkdtempFn()
+          : mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-sbx-')));
+      const disposeTmpDir = (): void => {
+        if (!ownsTmpDir) return;
+        if (deps?.rmDirFn) {
+          deps.rmDirFn(runTmp);
+        } else {
+          rmSync(runTmp, { recursive: true, force: true });
+        }
+      };
       let profile: string;
       try {
         profile = buildSeatbeltProfile(policy, runTmp);
       } catch (e) {
-        if (ownsTmpDir) rmSync(runTmp, { recursive: true, force: true });
+        disposeTmpDir();
         throw e;
       }
       return {
@@ -405,7 +421,7 @@ export function createSeatbeltProvider(deps?: SeatbeltDeps): SandboxProvider {
         args: ['-p', profile, bin, ...args],
         tmpDir: runTmp,
         profileSummary: profile,
-        dispose: ownsTmpDir ? () => rmSync(runTmp, { recursive: true, force: true }) : () => {},
+        dispose: disposeTmpDir,
       };
     },
     runShell(command: string, opts: SandboxRunOptions): Promise<SandboxRunResult> {

@@ -194,11 +194,13 @@ describe('沙箱边界与执行器行为', { skip: SKIP }, () => {
 });
 
 describe('Seatbelt 配置文件生成', () => {
-  it('路径转义并拒绝相对路径与控制字符', () => {
+  it('路径转义并拒绝相对路径、Windows 盘符路径与控制字符，且始终产出 POSIX 路径', () => {
     const profile = buildSeatbeltProfile({ worktree: '/tmp/a"b', homeDir: '/Users/x', network: 'none' }, '/tmp/run');
     assert.match(profile, /\(subpath "\/tmp\/a\\"b"\)/);
+    assert.match(profile, /\(subpath "\/Users\/x\/\.ssh"\)/);
     assert.match(profile, /\(deny network\*\)/);
     assert.throws(() => buildSeatbeltProfile({ worktree: 'rel', homeDir: '/Users/x', network: 'all' }, '/tmp/run'), /绝对路径/);
+    assert.throws(() => buildSeatbeltProfile({ worktree: 'C:\\tmp\\w', homeDir: '/Users/x', network: 'all' }, '/tmp/run'), /绝对路径/);
     assert.throws(() => buildSeatbeltProfile({ worktree: '/tmp/a\nb', homeDir: '/Users/x', network: 'all' }, '/tmp/run'), /控制字符/);
   });
 

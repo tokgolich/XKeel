@@ -33,12 +33,22 @@ symlinkSync(path.join(root, 'outside'), path.join(WT, 'link-out'));
 
 after(() => rmSync(root, { recursive: true, force: true }));
 
+const jsonEsc = (v: string): string => JSON.stringify(v).slice(1, -1);
+
 function fill(s: string): string {
   return s
     .replaceAll('{HOME_FROM_WT}', path.relative(WT, HOME))
     .replaceAll('{WT}', WT)
     .replaceAll('{HOME}', HOME)
     .replaceAll('{CO}', CO);
+}
+
+function fillJson(s: string): string {
+  return s
+    .replaceAll('{HOME_FROM_WT}', jsonEsc(path.relative(WT, HOME)))
+    .replaceAll('{WT}', jsonEsc(WT))
+    .replaceAll('{HOME}', jsonEsc(HOME))
+    .replaceAll('{CO}', jsonEsc(CO));
 }
 
 interface RiskGolden {
@@ -52,7 +62,7 @@ const engine = new RiskPolicyEngine();
 
 describe('RiskPolicyEngine 三档规则（RFC §6.3）', () => {
   for (const c of golden.cases) {
-    const call = JSON.parse(fill(JSON.stringify(c.call))) as ToolCall;
+    const call = JSON.parse(fillJson(JSON.stringify(c.call))) as ToolCall;
     const label = call.kind === 'bash' ? call.command : call.kind === 'file' ? `${call.tool} ${c.call.kind === 'file' ? c.call.path : ''}` : call.tool;
     it(`${c.decision} ← ${label}`, () => {
       const v = engine.evaluate(call, ctx);
@@ -81,9 +91,10 @@ describe('默认运行态目录：Worktree 位于 ~/.xkeel/worktrees/ 下', () =
   mkdirSync(path.join(wt, 'src'), { recursive: true });
   mkdirSync(path.join(HOME, '.xkeel', 'worktrees', 'task-2', 'src'), { recursive: true });
   const c2: RiskContext = { worktreeRoot: wt, homeDir: HOME, companyDir: CO, auditedSensitiveFiles: g.context.auditedSensitiveFiles };
-  const fill2 = (s: string): string => s.replaceAll('{WT}', wt).replaceAll('{HOME}', HOME).replaceAll('{CO}', CO);
+  const fillJson2 = (s: string): string =>
+    s.replaceAll('{WT}', jsonEsc(wt)).replaceAll('{HOME}', jsonEsc(HOME)).replaceAll('{CO}', jsonEsc(CO));
   for (const c of g.cases) {
-    const call = JSON.parse(fill2(JSON.stringify(c.call))) as ToolCall;
+    const call = JSON.parse(fillJson2(JSON.stringify(c.call))) as ToolCall;
     const label = call.kind === 'bash' ? call.command : call.kind === 'file' ? `${call.tool} ${call.path}` : call.tool;
     it(`${c.decision} ← ${label}`, () => {
       const v = engine.evaluate(call, c2);
@@ -124,7 +135,7 @@ describe('绕过类用例（RFC §6.4 已知局限 + AC-4 跨平台意图层回�
     it(`${c.id}：跨平台绕过由意图层拦截（${c.expect} / ${c.rule}）`, () => {
       const targetCtx = c.contextPreset === 'windows' ? WIN_CTX : ctx;
       const call: ToolCall = c.call
-        ? (JSON.parse(fill(JSON.stringify(c.call))) as ToolCall)
+        ? (JSON.parse(fillJson(JSON.stringify(c.call))) as ToolCall)
         : { kind: 'bash', command: fill(c.command ?? '') };
       const v = engine.evaluate(call, targetCtx);
       assert.equal(v.decision, c.expect, `判定档位（实际 ${v.ruleId}：${v.reason}）`);
@@ -277,7 +288,7 @@ describe('跨平台路径辅助与 Windows / PowerShell 风控加固（AC-4）',
     for (const r of ['/', '///', 'C:\\', 'C:/', 'c:\\\\', '\\\\?\\C:\\', '\\\\server\\share\\', '\\\\server\\share', '\\\\?\\UNC\\server\\share\\']) {
       assert.equal(isFilesystemRoot(r), true, `应识别为根目录：${r}`);
     }
-    for (const nonRoot of ['', 'C:', 'C:\\Windows', 'C:/repo', '/Users', '//etc/passwd', '\\\\server\\share\\sub', 'relative/path']) {
+    for (const nonRoot of ['', 'C:', '\\\\?\\C:', 'C:\\Windows', 'C:/repo', '/Users', '//etc/passwd', '\\\\server\\share\\sub', 'relative/path']) {
       assert.equal(isFilesystemRoot(nonRoot), false, `不应误判为根目录：${nonRoot}`);
     }
   });
