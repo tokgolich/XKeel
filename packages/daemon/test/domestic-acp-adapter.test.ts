@@ -245,4 +245,76 @@ describe('国产通用 ACP 适配器（GenericAcpAdapter）', () => {
     assert.match(done2.finalText, /续接成功/);
     await adapter.close();
   });
+
+  it('子进程已退出或 stdin 已关闭后再调用 cancel() / close() 不抛 EPIPE', async () => {
+    const spec = DOMESTIC_ACP_SPECS.find((s) => s.key === 'qoder')!;
+    const scriptFile = process.platform === 'win32' ? path.join(tmp, 'mock-epipe.cjs') : path.join(tmp, 'mock-epipe');
+    const script = `#!/usr/bin/env node
+const fs = require('node:fs');
+const send = (obj) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\\n');
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  let idx;
+  while ((idx = buf.indexOf('\\n')) >= 0) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === 'initialize') {
+      send({ id: msg.id, result: { protocolVersion: 1, serverInfo: { name: 'mock-epipe' } } });
+    } else if (msg.method === 'session/new') {
+      send({ id: msg.id, result: { sessionId: 'sess-epipe-1' } });
+    } else if (msg.method === 'session/prompt') {
+      // 关闭 stdin 读端（POSIX 显式 close(0) + destroy；Windows destroy），同时短暂保持进程与 stdout 存活，
+      // 复现 cancel() 向对端已关闭管道写入 session/cancel 时触发内核 EPIPE 的竞态
+      process.stdin.pause();
+      if (process.platform !== 'win32') {
+        try { fs.closeSync(0); } catch {}
+      }
+      process.stdin.destroy();
+      send({ method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'STDIN_CLOSED' } } } });
+      setTimeout(() => process.exit(0), 500);
+    }
+  }
+});
+`;
+    writeFileSync(scriptFile, script, 'utf8');
+    let mockBin = scriptFile;
+    if (process.platform === 'win32') {
+      const cmdFile = path.join(tmp, 'mock-epipe.cmd');
+      writeFileSync(cmdFile, `@echo off\r\n"${process.execPath}" "${scriptFile}" %*\r\n`, 'utf8');
+      mockBin = cmdFile;
+    } else {
+      chmodSync(scriptFile, 0o755);
+    }
+
+    const adapter = new GenericAcpAdapter(spec, { bin: mockBin, acpArgs: ['--acp'], rpcTimeoutMs: 5_000 });
+    const handle = await adapter.startTurn({
+      turnId: 'turn-epipe-1',
+      mode: 'manager',
+      cwd: tmp,
+      prompt: '触发子进程 stdin 提前关闭后 cancel 写断管竞态',
+      env: {},
+      wallClockMs: 15_000,
+    });
+
+    const events: AgentEvent[] = [];
+    let cancelled = false;
+    for await (const ev of handle.events) {
+      events.push(ev);
+      if (ev.type === 'text_delta' && ev.text.includes('STDIN_CLOSED') && !cancelled) {
+        cancelled = true;
+        await new Promise((r) => setTimeout(r, 50));
+        await assert.doesNotReject(() => adapter.cancel('turn-epipe-1'));
+      }
+    }
+
+    assert.equal(cancelled, true, '必须命中 stdin 关闭后的 cancel() 路径');
+    assert.ok(events.some((e) => e.type === 'failed' && e.error === '轮次已取消'));
+    // 子进程彻底退出后再次 cancel() 与 close() 亦保持幂等且不抛异常
+    await assert.doesNotReject(() => adapter.cancel('turn-epipe-1'));
+    await assert.doesNotReject(() => adapter.close());
+  });
 });

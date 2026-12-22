@@ -11,13 +11,13 @@
  *   ⑥ `extraWritableDirs` 与可写 Worktree 退出后自动恢复完整性标签，不向后续只读沙箱残留 Low Integrity 写权限。
  */
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 
-import { runSandboxedShell } from '../src/sandbox/provider.ts';
+import { runSandboxedShell, type SandboxPolicy } from '../src/sandbox/provider.ts';
 import {
   extractWindowsSandboxDenials,
   probeWindowsSandbox,
@@ -51,6 +51,34 @@ function isProcessAlive(pid: number): boolean {
     return code === 'EPERM';
   }
 }
+
+/**
+ * 通过 `windowsSandboxProvider.wrapCommand` 直接在沙箱内执行 Node（不经 `cmd.exe` 解析，零双引号剥除风险）。
+ */
+function runSandboxedNode(
+  args: readonly string[],
+  policy: SandboxPolicy,
+): { readonly exitCode: number | null; readonly stdout: string; readonly stderr: string } {
+  const wrapped = windowsSandboxProvider.wrapCommand(process.execPath, args, policy);
+  try {
+    const res = spawnSync(wrapped.bin, wrapped.args, {
+      cwd: policy.worktree,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 15_000,
+    });
+    if (res.error) throw res.error;
+    return {
+      exitCode: res.status,
+      stdout: res.stdout ?? '',
+      stderr: res.stderr ?? '',
+    };
+  } finally {
+    wrapped.dispose();
+  }
+}
+
+const NODE_WRITE_FILE_SCRIPT = "require('node:fs').writeFileSync(process.argv[1], process.argv[2], 'utf8')";
 
 describe('Windows xkeel-win-sandbox.exe 真实 OS 级隔离实测（AC-3）', () => {
   let root = '';
@@ -141,15 +169,19 @@ describe('Windows xkeel-win-sandbox.exe 真实 OS 级隔离实测（AC-3）', ()
       `应提取到拒绝诊断行，实际输出：${rWriteOutside.stderr}`,
     );
 
-    // 通过 Node fs.writeFileSync 直接写 Worktree 外宿主目录：同样被系统拒绝
+    // 通过 Node fs.writeFileSync 直接写 Worktree 外宿主目录（走 wrapCommand 零 Shell 转义）：同样被系统拒绝
     const outsideNodeEvil = path.join(outside, 'node-evil.txt');
-    const nodeWriteCmd = `"${process.execPath}" -e "require('node:fs').writeFileSync(${JSON.stringify(outsideNodeEvil)}, 'bad')"`;
-    const rNodeWrite = await runSandboxedShell(nodeWriteCmd, {
-      policy: { worktree: wt, homeDir: home, network: 'none' },
-      env: buildBaseWinEnv(home),
-      timeoutMs: 15_000,
+    const rNodeWrite = runSandboxedNode(['-e', NODE_WRITE_FILE_SCRIPT, outsideNodeEvil, 'bad'], {
+      worktree: wt,
+      homeDir: home,
+      network: 'none',
     });
     assert.notEqual(rNodeWrite.exitCode, 0, 'Node 直写 Worktree 外目录必须失败');
+    assert.equal(/SyntaxError/i.test(rNodeWrite.stderr), false, `不得因语法错误假绿：${rNodeWrite.stderr}`);
+    assert.ok(
+      extractWindowsSandboxDenials(`${rNodeWrite.stdout}\n${rNodeWrite.stderr}`).length >= 1,
+      `应提取到拒绝诊断行，实际 stderr：${rNodeWrite.stderr}`,
+    );
     assert.equal(existsSync(outsideNodeEvil), false);
 
     // worktreeWritable=false 时 Worktree 自身不可写
@@ -333,15 +365,13 @@ describe('Windows xkeel-win-sandbox.exe 真实 OS 级隔离实测（AC-3）', ()
     mkdirSync(extraDir, { recursive: true });
     const empFile = path.join(extraDir, 'emp.txt');
 
-    // 1. 员工轮次显式授权 extraWritableDirs：[extraDir]，应允许写入
-    const rGrant = await runSandboxedShell(
-      `"${process.execPath}" -e "require('node:fs').writeFileSync(${JSON.stringify(empFile)}, 'EMP_OK', 'utf8')"`,
-      {
-        policy: { worktree: wt, homeDir: home, network: 'none', extraWritableDirs: [extraDir] },
-        env: buildBaseWinEnv(home),
-        timeoutMs: 15_000,
-      },
-    );
+    // 1. 员工轮次显式授权 extraWritableDirs：[extraDir]，通过 wrapCommand 零 Shell 转义直接写入，应允许写入
+    const rGrant = runSandboxedNode(['-e', NODE_WRITE_FILE_SCRIPT, empFile, 'EMP_OK'], {
+      worktree: wt,
+      homeDir: home,
+      network: 'none',
+      extraWritableDirs: [extraDir],
+    });
     assert.equal(rGrant.exitCode, 0, rGrant.stderr);
     assert.equal(readFileSync(empFile, 'utf8'), 'EMP_OK');
 
@@ -365,26 +395,32 @@ describe('Windows xkeel-win-sandbox.exe 真实 OS 级隔离实测（AC-3）', ()
     assert.notEqual(rDenyCmd.exitCode, 0, '退出后已恢复完整性标签的 extraDir 不得被只读沙箱 cmd 写入');
     assert.equal(existsSync(roCmdFile), false, '只读沙箱不得在曾授权的 extraDir 中新建文件');
 
-    const rDenyNode = await runSandboxedShell(
-      `"${process.execPath}" -e "require('node:fs').writeFileSync(${JSON.stringify(roNodeFile)}, 'bad')"`,
-      {
-        policy: { worktree: wt, homeDir: home, network: 'none', worktreeWritable: false },
-        env: buildBaseWinEnv(home),
-        timeoutMs: 15_000,
-      },
-    );
+    const rDenyNode = runSandboxedNode(['-e', NODE_WRITE_FILE_SCRIPT, roNodeFile, 'bad'], {
+      worktree: wt,
+      homeDir: home,
+      network: 'none',
+      worktreeWritable: false,
+    });
     assert.notEqual(rDenyNode.exitCode, 0, '退出后已恢复完整性标签的 extraDir 不得被只读沙箱 Node 写入');
+    assert.equal(/SyntaxError/i.test(rDenyNode.stderr), false, `不得因语法错误假绿：${rDenyNode.stderr}`);
+    assert.ok(
+      extractWindowsSandboxDenials(`${rDenyNode.stdout}\n${rDenyNode.stderr}`).length >= 1,
+      `应提取到拒绝诊断行，实际 stderr：${rDenyNode.stderr}`,
+    );
     assert.equal(existsSync(roNodeFile), false);
 
-    const rDenyOverwrite = await runSandboxedShell(
-      `"${process.execPath}" -e "require('node:fs').writeFileSync(${JSON.stringify(empFile)}, 'TAMPERED')"`,
-      {
-        policy: { worktree: wt, homeDir: home, network: 'none', worktreeWritable: false },
-        env: buildBaseWinEnv(home),
-        timeoutMs: 15_000,
-      },
-    );
+    const rDenyOverwrite = runSandboxedNode(['-e', NODE_WRITE_FILE_SCRIPT, empFile, 'TAMPERED'], {
+      worktree: wt,
+      homeDir: home,
+      network: 'none',
+      worktreeWritable: false,
+    });
     assert.notEqual(rDenyOverwrite.exitCode, 0, '只读沙箱不得篡改此前在 extraDir 中新建的文件');
+    assert.equal(/SyntaxError/i.test(rDenyOverwrite.stderr), false, `不得因语法错误假绿：${rDenyOverwrite.stderr}`);
+    assert.ok(
+      extractWindowsSandboxDenials(`${rDenyOverwrite.stdout}\n${rDenyOverwrite.stderr}`).length >= 1,
+      `应提取到拒绝诊断行，实际 stderr：${rDenyOverwrite.stderr}`,
+    );
     assert.equal(readFileSync(empFile, 'utf8'), 'EMP_OK');
 
     // 3. 同一 Worktree 先以可写运行再切换为 worktreeWritable=false 只读运行，同样不得残留 Low Integrity 写权限

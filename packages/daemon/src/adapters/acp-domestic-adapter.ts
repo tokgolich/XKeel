@@ -104,6 +104,57 @@ export const GENERIC_ACP_CAPABILITIES: AdapterCapabilities = {
 const MAX_CONTINUATIONS = 3;
 const CANCEL_GRACE_MS = 1000;
 const AUTH_ERROR = /not logged in|please login|sign[ -]?in|unauthori[sz]ed|invalid api key|missing api key|未登录|请先登录/i;
+const CLOSED_PIPE_ERROR_CODES = new Set([
+  'EPIPE',
+  'ERR_STREAM_DESTROYED',
+  'ERR_STREAM_WRITE_AFTER_END',
+  'ECONNRESET',
+  'EOF',
+]);
+
+function isClosedPipeError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === 'string' && CLOSED_PIPE_ERROR_CODES.has(code);
+}
+
+function attachSafeStdinErrorHandler(
+  stdin: AgentProcess['child']['stdin'],
+  onUnexpected?: (err: unknown) => void,
+): void {
+  stdin.on('error', (err: unknown) => {
+    if (!isClosedPipeError(err)) {
+      onUnexpected?.(err);
+    }
+  });
+}
+
+function writeStdinLineSafely(
+  proc: AgentProcess,
+  payload: string,
+  onUnexpected?: (err: unknown) => void,
+): void {
+  const stdin = proc.child.stdin;
+  if (
+    stdin.destroyed ||
+    stdin.writableEnded ||
+    !stdin.writable ||
+    proc.child.exitCode !== null ||
+    proc.child.signalCode !== null ||
+    proc.child.killed
+  ) {
+    return;
+  }
+  try {
+    stdin.write(payload, (err) => {
+      if (err && !isClosedPipeError(err)) {
+        onUnexpected?.(err);
+      }
+    });
+  } catch (err: unknown) {
+    if (!isClosedPipeError(err)) throw err;
+  }
+}
 
 function continuationPrompt(reasons: readonly string[]): string {
   return `以下操作已被 XKeel 安全策略拒绝：\n${reasons.map((r) => `- ${r}`).join('\n')}\n不要重试或换方式绕过这些操作。请用允许的方式继续完成原来的任务。`;
@@ -256,6 +307,7 @@ export class GenericAcpAdapter implements AgentRuntimeAdapter {
         resolve(ok);
       };
       const proc = spawnAgent(this.bin, [...this.acpArgs], { cwd: process.cwd(), env: agentEnv({}) });
+      attachSafeStdinErrorHandler(proc.child.stdin);
       const timer = setTimeout(() => done(false), 5_000);
       onLines(proc.child.stdout, (line) => {
         try {
@@ -267,16 +319,15 @@ export class GenericAcpAdapter implements AgentRuntimeAdapter {
         }
       });
       void proc.exited.then(() => done(false));
-      if (proc.child.stdin.writable) {
-        proc.child.stdin.write(
-          `${JSON.stringify({
-            jsonrpc: '2.0',
-            id: 1,
-            method: 'initialize',
-            params: { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } },
-          })}\n`,
-        );
-      }
+      writeStdinLineSafely(
+        proc,
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } },
+        })}\n`,
+      );
     });
   }
 
@@ -307,6 +358,10 @@ export class GenericAcpAdapter implements AgentRuntimeAdapter {
     const raw = spec.recordRawLog === true ? (this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null) : null;
     const env = agentEnv({ ...spec.env, ...sbxPlan.cacheEnv, ...(sbx ? { TMPDIR: sbx.tmpDir } : {}) });
     const proc = sbx ? spawnAgent(sbx.bin, sbx.args, { cwd: spec.cwd, env, raw }) : spawnAgent(this.bin, args, { cwd: spec.cwd, env, raw });
+    const logUnexpectedStdinError = (err: unknown): void => {
+      this.debugRaw?.('out', `[stdin-error] ${err instanceof Error ? err.message : String(err)}`);
+    };
+    attachSafeStdinErrorHandler(proc.child.stdin, logUnexpectedStdinError);
 
     const pending = new Map<number, { resolve: (r: Record<string, unknown>) => void; reject: (e: Error) => void }>();
     let nextId = 0;
@@ -320,11 +375,21 @@ export class GenericAcpAdapter implements AgentRuntimeAdapter {
       denials: [],
       runDone: Promise.resolve(),
       send: (msg) => {
-        if (!proc.child.stdin.writable) return;
+        const stdin = proc.child.stdin;
+        if (
+          stdin.destroyed ||
+          stdin.writableEnded ||
+          !stdin.writable ||
+          proc.child.exitCode !== null ||
+          proc.child.signalCode !== null ||
+          proc.child.killed
+        ) {
+          return;
+        }
         const line = JSON.stringify({ jsonrpc: '2.0', ...msg });
         this.debugRaw?.('out', line);
         raw?.write('out', line);
-        proc.child.stdin.write(`${line}\n`);
+        writeStdinLineSafely(proc, `${line}\n`, logUnexpectedStdinError);
       },
     };
     this.turns.set(spec.turnId, turn);
