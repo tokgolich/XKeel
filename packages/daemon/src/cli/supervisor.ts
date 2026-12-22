@@ -544,7 +544,9 @@ async function runAsMain(): Promise<void> {
   }
 }
 
-/** 跨平台入口守卫：兼容 Windows 盘符大小写差异（`C:` vs `c:`）、`\\?\` 前缀与符号链接 */
+const SUPERVISOR_ENTRY_BASENAME_RE = /^supervisor\.(?:[cm]?js|[cm]?ts)$/i;
+
+/** 跨平台入口守卫：兼容 Windows 盘符大小写差异（`C:` vs `c:`）、`\\?\` 前缀与符号链接，并拒绝内联进 `main.mjs` 等非 supervisor 入口时的误触发 */
 export function isDirectSupervisorEntry(
   moduleUrl: string,
   argvEntry: string | undefined,
@@ -562,7 +564,10 @@ export function isDirectSupervisorEntry(
     }
   };
   const modulePath = moduleUrl.startsWith('file:') ? fileURLToPath(moduleUrl) : moduleUrl;
-  return canonical(modulePath) === canonical(argvEntry);
+  const normalizedModule = canonical(modulePath);
+  const normalizedArgv = canonical(argvEntry);
+  if (normalizedModule !== normalizedArgv) return false;
+  return SUPERVISOR_ENTRY_BASENAME_RE.test(path.posix.basename(normalizedArgv));
 }
 
 if (isDirectSupervisorEntry(import.meta.url, process.argv[1])) {

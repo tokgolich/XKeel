@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -105,6 +105,7 @@ describe('宿主控制通道（单测）', () => {
 // ───────────── 子进程协议测试 ─────────────
 
 interface Proc {
+  root: string;
   child: ChildProcessWithoutNullStreams;
   stdout: () => string;
   stderr: () => string;
@@ -112,25 +113,41 @@ interface Proc {
   exited: Promise<number | null>;
 }
 
-function launch(env: Record<string, string>): Proc {
+function launch(env: Record<string, string | undefined>, opts?: { readonly isolateHome?: boolean }): Proc {
   const root = mkdtempSync(path.join(tmpdir(), 'xkeel-host-'));
   roots.push(root);
   const winSysEnv: Record<string, string> = {};
   for (const k of ['SystemRoot', 'ComSpec', 'USERPROFILE', 'TEMP', 'TMP', 'APPDATA', 'LOCALAPPDATA']) {
     if (process.env[k]) winSysEnv[k] = process.env[k] as string;
   }
+  const mergedEnv: NodeJS.ProcessEnv = {
+    ...winSysEnv,
+    PATH: process.env.PATH ?? '',
+    HOME: opts?.isolateHome ? root : (process.env.HOME ?? root),
+    ...(opts?.isolateHome
+      ? {
+          XDG_CONFIG_HOME: path.join(root, '.config'),
+          ...(process.platform === 'win32'
+            ? {
+                USERPROFILE: root,
+                APPDATA: path.join(root, 'AppData', 'Roaming'),
+                LOCALAPPDATA: path.join(root, 'AppData', 'Local'),
+              }
+            : {}),
+        }
+      : {}),
+    XKEEL_DATA_DIR: path.join(root, 'data'),
+    XKEEL_COMPANY_DIR: path.join(root, 'company'),
+    XKEEL_ADAPTERS: 'none',
+    XKEEL_RAW_LOG: 'off',
+    XKEEL_PORT: '0',
+  };
+  for (const [k, v] of Object.entries(env)) {
+    if (v === undefined) delete mergedEnv[k];
+    else mergedEnv[k] = v;
+  }
   const child = spawn(NODE, [MAIN], {
-    env: {
-      ...winSysEnv,
-      PATH: process.env.PATH ?? '',
-      HOME: process.env.HOME ?? root,
-      XKEEL_DATA_DIR: path.join(root, 'data'),
-      XKEEL_COMPANY_DIR: path.join(root, 'company'),
-      XKEEL_ADAPTERS: 'none',
-      XKEEL_RAW_LOG: 'off',
-      XKEEL_PORT: '0',
-      ...env,
-    },
+    env: mergedEnv,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   children.push(child);
@@ -148,7 +165,7 @@ function launch(env: Record<string, string>): Proc {
       await new Promise((r) => setTimeout(r, 50));
     }
   };
-  return { child, stdout: () => out, stderr: () => err, line, exited };
+  return { root, child, stdout: () => out, stderr: () => err, line, exited };
 }
 
 const json = (line: string): any => JSON.parse(line.slice(line.indexOf(' ') + 1));
@@ -185,7 +202,30 @@ describe('宿主模式（真实子进程）', () => {
     p.child.stdin.end();
     assert.equal(await p.exited, 0, 'stdin 关闭后优雅退出');
     assert.match(p.stdout(), /桌面壳断开（stdin 关闭）/);
+    assert.ok(!p.stderr().includes('[xkeel-supervisor]'), `宿主模式不得误触发 supervisor，stderr=${p.stderr()}`);
+    assert.equal(existsSync(path.join(p.root, 'data', 'supervisor.pid')), false, '宿主模式不得写入 supervisor.pid');
+    assert.equal(existsSync(path.join(p.root, 'data', 'supervisor-fatal.log')), false, '宿主模式不得写入 supervisor-fatal.log');
     await assert.rejects(fetch(`http://127.0.0.1:${ready.port}/api/health`), '端口已释放');
+  });
+
+  it('桌面壳默认冷启动（未设 XKEEL_DATA_DIR / XKEEL_COMPANY_DIR）→ READY setup 且绝不误触发 supervisor', { timeout: 60_000 }, async () => {
+    const p = launch(
+      {
+        XKEEL_HOST: 'desktop',
+        XKEEL_DATA_DIR: undefined,
+        XKEEL_COMPANY_DIR: undefined,
+      },
+      { isolateHome: true },
+    );
+    const ready = json(await p.line('XKEEL_READY '));
+    assert.equal(ready.v, 1);
+    assert.equal(ready.mode, 'setup');
+    assert.equal(ready.version, XKEEL_VERSION);
+    assert.ok(!p.stderr().includes('[xkeel-supervisor]'), `默认冷启动不得误触发 supervisor，stderr=${p.stderr()}`);
+    assert.equal(existsSync(path.join(p.root, '.xkeel', 'supervisor.pid')), false, '默认冷启动不得写入 supervisor.pid');
+    assert.equal(existsSync(path.join(p.root, '.xkeel', 'supervisor-fatal.log')), false, '默认冷启动不得写入 supervisor-fatal.log');
+    p.child.stdin.write('shutdown\n');
+    assert.equal(await p.exited, 0);
   });
 
   it('stdin 写 shutdown → 优雅退出', { timeout: 60_000 }, async () => {

@@ -240,7 +240,9 @@ async function checkConsole(nodeBin: string, mainScript: string, webDir: string,
     windowsHide: true,
   });
   let out = '';
+  let err = '';
   child.stdout.on('data', (b: Buffer) => (out += b.toString()));
+  child.stderr.on('data', (b: Buffer) => (err += b.toString()));
   const exited = new Promise<number | null>((r) => child.on('exit', r));
   try {
     const deadline = Date.now() + 30_000;
@@ -248,9 +250,12 @@ async function checkConsole(nodeBin: string, mainScript: string, webDir: string,
     while (!(line = out.split(/\r?\n/).find((l) => l.startsWith('XKEEL_READY '))) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 50));
     }
-    assert.ok(line, `包内 Daemon 30 秒内没有就绪：\n${out.replace(/nonce=[A-Za-z0-9_-]+/g, 'nonce=<略>')}`);
+    assert.ok(line, `包内 Daemon 30 秒内没有就绪：\nstdout:\n${out.replace(/nonce=[A-Za-z0-9_-]+/g, 'nonce=<略>')}\nstderr:\n${err}`);
     const ready = JSON.parse(line.slice('XKEEL_READY '.length)) as { port: number; loginUrl: string; version: string };
     assert.ok(!out.includes('Web 控制台尚未构建') && !out.includes('XKEEL_WEB_DIR 指向的目录里没有'), '应找到包内 Web 控制台');
+    assert.ok(!err.includes('[xkeel-supervisor]'), `包内 main.mjs 不得误触发 supervisor：\n${err}`);
+    assert.equal(existsSync(path.join(root, 'data', 'supervisor.pid')), false, '包内 main.mjs 不得写出 supervisor.pid');
+    assert.equal(existsSync(path.join(root, 'data', 'supervisor-fatal.log')), false, '包内 main.mjs 不得写出 supervisor-fatal.log');
     const login = await fetch(ready.loginUrl, { redirect: 'manual' });
     const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
     assert.match(cookie, /^xkeel_sid=/);
@@ -265,6 +270,9 @@ async function checkConsole(nodeBin: string, mainScript: string, webDir: string,
     ok(`控制台：包内 web 首页与 ${asset} 可用，版本 ${ready.version}`);
     child.stdin.end('shutdown\n');
     assert.equal(await exited, 0, '收到 shutdown 应优雅退出');
+    assert.ok(!err.includes('[xkeel-supervisor]'), `包内 main.mjs 退出前也不得触发 supervisor：\n${err}`);
+    assert.equal(existsSync(path.join(root, 'data', 'supervisor.pid')), false, '退出后不得残留 supervisor.pid');
+    assert.equal(existsSync(path.join(root, 'data', 'supervisor-fatal.log')), false, '退出后不得残留 supervisor-fatal.log');
   } finally {
     if (child.exitCode === null) {
       child.kill(process.platform === 'win32' ? undefined : 'SIGKILL');

@@ -342,6 +342,30 @@ describe('AC-5 supervisor & main 跨平台优雅停机与 Windows dataDir ACL �
       }),
       false,
     );
+    // 回归防误触发：rolldown 将 supervisor.ts 内联进单文件 main.mjs 后，import.meta.url === argv[1] === main.mjs，绝不得误判为 supervisor 入口
+    assert.equal(
+      isDirectSupervisorEntry(
+        'file:///Applications/XKeel.app/Contents/Resources/runtime/daemon/main.mjs',
+        '/Applications/XKeel.app/Contents/Resources/runtime/daemon/main.mjs',
+        { platform: 'darwin', realpath: (p) => p },
+      ),
+      false,
+    );
+    assert.equal(
+      isDirectSupervisorEntry(
+        'C:\\Users\\Alice\\AppData\\Local\\XKeel\\runtime\\daemon\\main.mjs',
+        'c:\\users\\alice\\appdata\\local\\xkeel\\runtime\\daemon\\main.mjs',
+        { platform: 'win32', realpath: (p) => p },
+      ),
+      false,
+    );
+    assert.equal(
+      isDirectSupervisorEntry('file:///opt/xkeel/supervisor.mjs', '/opt/xkeel/supervisor.mjs', {
+        platform: 'linux',
+        realpath: (p) => p,
+      }),
+      true,
+    );
 
     // defaultNotifyFatal 写 stderr 日志且绝不抛错
     const errLines: string[] = [];
