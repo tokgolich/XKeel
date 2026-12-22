@@ -1,8 +1,11 @@
 /**
- * 桌面壳 HostBridge（Phase 3 桌面壳设计 §7 + 轻量更新检查）：桌面壳在 Daemon 同源页面上注入 window.__XKEEL_HOST__；
- * 浏览器模式下为 null，界面回到原样（复制路径、新标签页打开链接、不渲染更新控件）。
+ * 桌面壳 HostBridge（Phase 3 桌面壳设计 §7 + 轻量更新检查 + 多平台规格 AC-6）：
+ * 桌面壳在 Daemon 同源页面上注入 window.__XKEEL_HOST__ 及 documentElement.dataset.platform；
+ * 浏览器模式下为 null，界面回到原样（复制路径、新标签页打开链接、不渲染更新控件、文案中性化）。
  * 安全防线在壳侧（只收 taskId / http(s) URL，更新页跳转不接收网页传入 URL），这里只做形状校验。
  */
+export type HostPlatform = 'macos' | 'linux' | 'windows';
+
 export type HostUpdateStatus = 'idle' | 'checking' | 'up_to_date' | 'available' | 'error' | 'disabled';
 
 export interface HostUpdateState {
@@ -18,6 +21,10 @@ export interface HostUpdateState {
 export interface HostBridge {
   readonly kind: 'desktop';
   readonly version: string;
+  /** 桌面壳宿主平台（旧版宿主可能缺省） */
+  readonly platform?: HostPlatform;
+  /** 桌面壳 CPU 架构（如 "arm64" / "x64"，旧版宿主可能缺省） */
+  readonly arch?: string;
   /** 设置里选了 IDE 时为界面名（如 "VS Code"），默认 null */
   readonly ide: string | null;
   revealTask(taskId: string): Promise<void>;
@@ -30,7 +37,12 @@ export interface HostBridge {
 
 export type HostUpdaterBridge = HostBridge & Required<Pick<HostBridge, 'getUpdateState' | 'checkForUpdates' | 'openUpdatePage'>>;
 
+const HOST_PLATFORMS: ReadonlySet<string> = new Set(['macos', 'linux', 'windows']);
 const UPDATE_STATUSES: ReadonlySet<string> = new Set(['idle', 'checking', 'up_to_date', 'available', 'error', 'disabled']);
+
+export function isHostPlatform(v: unknown): v is HostPlatform {
+  return typeof v === 'string' && HOST_PLATFORMS.has(v);
+}
 
 export function host(scope: object = globalThis): HostBridge | null {
   const h = (scope as { __XKEEL_HOST__?: unknown }).__XKEEL_HOST__;
@@ -38,10 +50,63 @@ export function host(scope: object = globalThis): HostBridge | null {
   const b = h as Partial<Record<keyof HostBridge, unknown>>;
   const requiredFns = [b.revealTask, b.openTaskInIde, b.openExternal].every((f) => typeof f === 'function');
   const optionalFns = [b.getUpdateState, b.checkForUpdates, b.openUpdatePage].every((f) => f === undefined || typeof f === 'function');
-  if (b.kind !== 'desktop' || typeof b.version !== 'string' || !(b.ide === null || typeof b.ide === 'string') || !requiredFns || !optionalFns) {
+  const validPlatform = b.platform === undefined || isHostPlatform(b.platform);
+  const validArch = b.arch === undefined || (typeof b.arch === 'string' && b.arch.length > 0);
+  if (
+    b.kind !== 'desktop' ||
+    typeof b.version !== 'string' ||
+    !(b.ide === null || typeof b.ide === 'string') ||
+    !validPlatform ||
+    !validArch ||
+    !requiredFns ||
+    !optionalFns
+  ) {
     return null;
   }
   return h as HostBridge;
+}
+
+/** 读取当前桌面壳宿主平台（优先 window.__XKEEL_HOST__.platform，回退 <html data-platform>，浏览器模式返回 null） */
+export function getHostPlatform(scope: object = globalThis): HostPlatform | null {
+  const h = host(scope);
+  if (h?.platform && isHostPlatform(h.platform)) {
+    return h.platform;
+  }
+  const doc = (scope as { document?: { documentElement?: { dataset?: { platform?: unknown } } } }).document;
+  const fromDom = doc?.documentElement?.dataset?.platform;
+  return isHostPlatform(fromDom) ? fromDom : null;
+}
+
+/** 各平台文件管理器展示名（macos → Finder；linux → 文件管理器；windows → 资源管理器） */
+export function fileManagerName(platform?: HostPlatform | null): string {
+  switch (platform) {
+    case 'macos':
+      return 'Finder';
+    case 'windows':
+      return '资源管理器';
+    case 'linux':
+    default:
+      return '文件管理器';
+  }
+}
+
+/** 工作区定位按钮文案（保持英文 Finder 前后空格与中文自然排版） */
+export function revealInFileManagerLabel(platform?: HostPlatform | null): string {
+  return platform === 'macos' ? '在 Finder 显示' : `在${fileManagerName(platform)}显示`;
+}
+
+/** 各平台过夜防休眠守护名称 */
+export function sleepGuardName(platform?: HostPlatform | null): string {
+  switch (platform) {
+    case 'macos':
+      return 'caffeinate';
+    case 'linux':
+      return 'systemd-inhibit';
+    case 'windows':
+      return 'Windows 电源防休眠';
+    default:
+      return '系统防休眠守护';
+  }
 }
 
 export function hasHostUpdater(h: HostBridge | null): h is HostUpdaterBridge {

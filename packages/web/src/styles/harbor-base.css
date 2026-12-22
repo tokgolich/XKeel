@@ -2,7 +2,7 @@
  * Harbor 控制台设计系统与响应式底座（design/harbor/index.html 视觉定稿）：
  * - 作用域严格限定在 `.xkharbor` 与 `.xkharbor-modal`，绝不污染旧壳全局样式；
  * - 显式使用 `:root[data-theme='light'|'dark'|'clay']` 语义变量（零 `light-dark()` 依赖，兼容全部 macOS WKWebView）；
- * - 支持桌面壳 `html[data-host='desktop']` 顶部 28px 交通灯留白与 `data-tauri-drag-region`；
+ * - 支持桌面壳 `:root[data-host='desktop'][data-platform='macos']` 顶部 28px 交通灯留白与 `data-tauri-drag-region`；
  * - 5 档响应式断点（≤930px、≤810px、≤675px、≤635px、≤520px）与全站零横向溢出保护。
  */
 
@@ -166,11 +166,19 @@
   overflow: hidden;
 }
 
-html[data-host='desktop'] .xkharbor {
+:root[data-host='desktop'][data-platform='macos'] {
+  --titlebar-inset: 28px;
+}
+
+:root[data-host='desktop']:not([data-platform='macos']) {
+  --titlebar-inset: 0px;
+}
+
+:root[data-host='desktop'][data-platform='macos'] .xkharbor {
   --hb-titlebar-inset: 28px;
 }
 
-html[data-host='desktop'] .xkharbor .hb-shell.is-folded {
+:root[data-host='desktop'][data-platform='macos'] .xkharbor .hb-shell.is-folded {
   --hb-traffic-lights-w: 0px;
 }
 
@@ -1549,7 +1557,7 @@ dialog.xkharbor-modal::backdrop {
     var(--hb-bg);
 }
 
-html[data-host='desktop'] .xkharbor-setup {
+:root[data-host='desktop'][data-platform='macos'] .xkharbor-setup {
   padding-top: 48px;
 }
 

@@ -1,6 +1,6 @@
 /**
  * Harbor 运行调度视图（T016 / AC-4 / AC-8）：
- * - 顶部 4 张真实指标卡：全局并发槽占用（used / limit）、限流挂起数、等待依赖/队列与异常数、macOS 防休眠 sleepGuard 状态；
+ * - 顶部 4 张真实指标卡：全局并发槽占用（used / limit）、限流挂起数、等待依赖/队列与异常数、跨平台防休眠 sleepGuard 状态；
  * - 「引擎槽位」区：基于真实 overview.concurrency.perAdapter 与 overview.adapters 展示各引擎槽位条、在线/熔断状态，
  *   支持老板一键调用 POST /api/adapters/:type/reset 恢复已熔断引擎，并快捷跳转当前执行任务；
  * - 「调度与异常队列」区：真实展示执行中、限流等待（含 resumeAfterAt 实时倒计时）与异常/待处理任务，
@@ -14,6 +14,7 @@ import { STATE_LABEL } from '../../lib/actions.ts';
 import { adapterLabel } from '../../lib/adapters.ts';
 import { apiPost } from '../../lib/api.ts';
 import { formatClockTime, formatDurationBrief } from '../../lib/harbor-timeline.ts';
+import { getHostPlatform, sleepGuardName } from '../../lib/host.ts';
 import type { Overview, ProjectTask } from '../../lib/types.ts';
 import { CanWrite, ErrorBox, fmtTime } from '../common.tsx';
 import { go, useAction } from '../hooks.tsx';
@@ -164,6 +165,8 @@ export function ScheduleView({ overview: o }: { overview: Overview }) {
     }
   };
 
+  const hostPlatform = getHostPlatform();
+  const guardName = sleepGuardName(hostPlatform);
   const sleepGuard = o.sleepGuard;
   const sleepGuardLabel = !sleepGuard
     ? '状态待同步'
@@ -175,7 +178,7 @@ export function ScheduleView({ overview: o }: { overview: Overview }) {
   const sleepGuardSub = !sleepGuard
     ? '当前后端未上报防休眠状态'
     : sleepGuard.active
-      ? 'macOS caffeinate 已开启，防止过夜休眠'
+      ? `${guardName}已开启，防止过夜休眠`
       : sleepGuard.reason ?? (sleepGuard.supported ? '存在过夜任务时将自动启用' : '请手动关闭系统自动休眠');
 
   return (
@@ -184,7 +187,7 @@ export function ScheduleView({ overview: o }: { overview: Overview }) {
       <div className="hb-title hb-spread">
         <div>
           <h1>运行调度</h1>
-          <p>实时观测全局与各引擎并发槽、限流冷却恢复倒计时及 macOS 防休眠守护。</p>
+          <p>实时观测全局与各引擎并发槽、限流冷却恢复倒计时及系统防休眠守护。</p>
         </div>
         <div className="hb-wrap" style={{ gap: 8 }}>
           <button type="button" className="hb-btn hb-btn-primary" onClick={() => go({ view: 'night' })}>

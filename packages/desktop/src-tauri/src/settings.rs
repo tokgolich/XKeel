@@ -62,6 +62,7 @@ impl Settings {
         let dir = dir
             .canonicalize()
             .map_err(|_| format!("仓库目录不存在：{}", dir.display()))?;
+        let dir = crate::platform::strip_verbatim_prefix(&dir);
         if is_repo(&dir) {
             Ok(dir)
         } else {

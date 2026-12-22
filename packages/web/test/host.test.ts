@@ -2,11 +2,16 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  fileManagerName,
   formatVersionTag,
+  getHostPlatform,
   hasHostUpdater,
   host,
   hostError,
+  isHostPlatform,
   isHostUpdateState,
+  revealInFileManagerLabel,
+  sleepGuardName,
   type HostUpdateState,
 } from '../src/lib/host.ts';
 
@@ -23,6 +28,8 @@ const sampleState: HostUpdateState = {
 const bridge = { kind: 'desktop', version: '0.1.0', ide: null, revealTask: ok, openTaskInIde: ok, openExternal: ok };
 const fullBridge = {
   ...bridge,
+  platform: 'macos' as const,
+  arch: 'arm64',
   getUpdateState: () => Promise.resolve(sampleState),
   checkForUpdates: () => Promise.resolve(sampleState),
   openUpdatePage: ok,
@@ -33,20 +40,72 @@ describe('HostBridge 识别', () => {
     assert.equal(host({}), null);
     assert.equal(host(globalThis), null);
     assert.equal(hasHostUpdater(null), false);
+    assert.equal(getHostPlatform({}), null);
   });
-  it('形状正确才认（兼容无更新方法的旧假宿主）', () => {
+  it('形状正确才认（兼容无更新方法与无 platform/arch 的旧假宿主）', () => {
     assert.equal(host({ __XKEEL_HOST__: bridge }), bridge);
     assert.equal(hasHostUpdater(host({ __XKEEL_HOST__: bridge })), false);
     assert.equal(host({ __XKEEL_HOST__: fullBridge }), fullBridge);
     assert.equal(hasHostUpdater(host({ __XKEEL_HOST__: fullBridge })), true);
+    assert.equal(host({ __XKEEL_HOST__: { ...bridge, platform: 'linux', arch: 'x64' } })?.platform, 'linux');
+    assert.equal(host({ __XKEEL_HOST__: { ...bridge, platform: 'windows', arch: 'x64' } })?.arch, 'x64');
     assert.equal(host({ __XKEEL_HOST__: { ...bridge, ide: 'VS Code' } })?.ide, 'VS Code');
     assert.equal(host({ __XKEEL_HOST__: { ...bridge, kind: 'electron' } }), null);
+    assert.equal(host({ __XKEEL_HOST__: { ...bridge, platform: 'freebsd' } }), null);
+    assert.equal(host({ __XKEEL_HOST__: { ...bridge, platform: 123 } }), null);
+    assert.equal(host({ __XKEEL_HOST__: { ...bridge, arch: '' } }), null);
+    assert.equal(host({ __XKEEL_HOST__: { ...bridge, arch: 64 } }), null);
     assert.equal(host({ __XKEEL_HOST__: { ...bridge, revealTask: 'x' } }), null);
     assert.equal(host({ __XKEEL_HOST__: { ...bridge, ide: 1 } }), null);
     assert.equal(host({ __XKEEL_HOST__: { ...bridge, getUpdateState: 'x' } }), null);
     assert.equal(host({ __XKEEL_HOST__: { ...bridge, checkForUpdates: 123 } }), null);
     assert.equal(host({ __XKEEL_HOST__: { ...bridge, openUpdatePage: {} } }), null);
     assert.equal(host({ __XKEEL_HOST__: 'desktop' }), null);
+  });
+  it('宿主平台解析与跨平台文案辅助函数', () => {
+    assert.equal(isHostPlatform('macos'), true);
+    assert.equal(isHostPlatform('linux'), true);
+    assert.equal(isHostPlatform('windows'), true);
+    assert.equal(isHostPlatform('darwin'), false);
+    assert.equal(isHostPlatform(null), false);
+
+    assert.equal(getHostPlatform({ __XKEEL_HOST__: { ...bridge, platform: 'windows', arch: 'x64' } }), 'windows');
+    assert.equal(
+      getHostPlatform({
+        __XKEEL_HOST__: { ...bridge, platform: 'linux', arch: 'x64' },
+        document: { documentElement: { dataset: { platform: 'macos' } } },
+      }),
+      'linux',
+      '优先使用 __XKEEL_HOST__.platform',
+    );
+    assert.equal(
+      getHostPlatform({
+        document: { documentElement: { dataset: { platform: 'macos' } } },
+      }),
+      'macos',
+      '缺省桥接字段时可回退 data-platform',
+    );
+    assert.equal(
+      getHostPlatform({
+        document: { documentElement: { dataset: { platform: 'invalid' } } },
+      }),
+      null,
+    );
+
+    assert.equal(fileManagerName('macos'), 'Finder');
+    assert.equal(fileManagerName('linux'), '文件管理器');
+    assert.equal(fileManagerName('windows'), '资源管理器');
+    assert.equal(fileManagerName(null), '文件管理器');
+
+    assert.equal(revealInFileManagerLabel('macos'), '在 Finder 显示');
+    assert.equal(revealInFileManagerLabel('linux'), '在文件管理器显示');
+    assert.equal(revealInFileManagerLabel('windows'), '在资源管理器显示');
+    assert.equal(revealInFileManagerLabel(null), '在文件管理器显示');
+
+    assert.equal(sleepGuardName('macos'), 'caffeinate');
+    assert.equal(sleepGuardName('linux'), 'systemd-inhibit');
+    assert.equal(sleepGuardName('windows'), 'Windows 电源防休眠');
+    assert.equal(sleepGuardName(null), '系统防休眠守护');
   });
   it('更新状态结构校验与版本标签格式化', () => {
     assert.equal(isHostUpdateState(sampleState), true);

@@ -9,10 +9,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   formatVersionTag,
+  getHostPlatform,
   hasHostUpdater,
   host,
   hostError,
   isHostUpdateState,
+  type HostPlatform,
   type HostUpdaterBridge,
   type HostUpdateState,
 } from '../../lib/host.ts';
@@ -159,6 +161,7 @@ export function UpdateGuideModal(props: {
 
   const currentTag = formatVersionTag(props.state.currentVersion);
   const latestTag = formatVersionTag(props.state.latestVersion);
+  const platform: HostPlatform | null = getHostPlatform();
 
   const openDownload = () => {
     setOpening(true);
@@ -211,23 +214,67 @@ export function UpdateGuideModal(props: {
 
           <div className="hb-update-steps-box">
             <div className="hb-fine">覆盖升级步骤（不会静默中断正在工作的员工）：</div>
-            <ol className="hb-update-steps">
-              <li>
-                <strong>下载 DMG</strong>：前往 GitHub 官方 Release 页面下载对应版本安装包（<code>.dmg</code>）与校验文件（<code>SHA256SUMS</code>）。
-              </li>
-              <li>
-                <strong>退出 XKeel</strong>：在菜单栏托盘中点击「退出 XKeel」，确保本机 Daemon 安全停止。
-              </li>
-              <li>
-                <strong>拖入应用程序覆盖</strong>：打开 DMG 将 <code>XKeel.app</code> 拖入「应用程序」覆盖旧版本（数据库会在启动迁移前自动备份）。
-              </li>
-            </ol>
+            {platform === 'macos' ? (
+              <ol className="hb-update-steps">
+                <li>
+                  <strong>下载 DMG</strong>：前往 GitHub 官方 Release 页面下载对应架构安装包（<code>.dmg</code>）与校验文件（<code>SHA256SUMS</code>）。
+                </li>
+                <li>
+                  <strong>退出 XKeel</strong>：在菜单栏托盘中点击「退出 XKeel」，确保本机 Daemon 安全停止。
+                </li>
+                <li>
+                  <strong>拖入应用程序覆盖</strong>：打开 DMG 将 <code>XKeel.app</code> 拖入「应用程序」覆盖旧版本（数据库会在启动迁移前自动备份）。
+                </li>
+              </ol>
+            ) : platform === 'linux' ? (
+              <ol className="hb-update-steps">
+                <li>
+                  <strong>下载 Linux 安装包</strong>：前往 GitHub 官方 Release 页面下载对应架构的 <code>.AppImage</code> 或 <code>.deb</code> 安装包与 <code>SHA256SUMS</code>。
+                </li>
+                <li>
+                  <strong>退出 XKeel</strong>：在系统托盘菜单中点击「退出 XKeel」，确保本机 Daemon 安全停止。
+                </li>
+                <li>
+                  <strong>覆盖替换安装</strong>：替换旧的 <code>.AppImage</code>（确认具有可执行权限）或用包管理器安装新 <code>.deb</code>（数据库会在启动迁移前自动备份）。
+                </li>
+              </ol>
+            ) : platform === 'windows' ? (
+              <ol className="hb-update-steps">
+                <li>
+                  <strong>下载 Windows 安装程序</strong>：前往 GitHub 官方 Release 页面下载 <code>-setup.exe</code> 安装程序与校验文件（<code>SHA256SUMS</code>）。
+                </li>
+                <li>
+                  <strong>退出 XKeel</strong>：在系统托盘中右键点击「退出 XKeel」，确保本机 Daemon 安全停止。
+                </li>
+                <li>
+                  <strong>运行安装程序覆盖</strong>：双击运行新版本 <code>-setup.exe</code> 按向导覆盖安装（数据库会在启动迁移前自动备份）。
+                </li>
+              </ol>
+            ) : (
+              <ol className="hb-update-steps">
+                <li>
+                  <strong>下载对应平台安装包</strong>：前往 GitHub 官方 Release 页面下载适配当前系统与架构的安装包及校验文件（<code>SHA256SUMS</code>）。
+                </li>
+                <li>
+                  <strong>退出 XKeel</strong>：在系统托盘菜单中点击「退出 XKeel」，确保本机 Daemon 安全停止。
+                </li>
+                <li>
+                  <strong>覆盖安装新版本</strong>：按系统提示运行安装包覆盖旧版本（数据库会在启动迁移前自动备份）。
+                </li>
+              </ol>
+            )}
           </div>
 
           <div className="hb-update-adhoc">
             <IconAlertTriangle size={15} />
             <span>
-              当前安装包采用免费 ad-hoc 签名；覆盖升级后首次打开如遇 macOS 提示“无法验证开发者”，请前往「系统设置 → 隐私与安全性」点击「仍要打开」。
+              {platform === 'macos'
+                ? '当前安装包采用免费 ad-hoc 签名；覆盖升级后首次打开如遇 macOS 提示“无法验证开发者”，请前往「系统设置 → 隐私与安全性」点击「仍要打开」。'
+                : platform === 'windows'
+                  ? '当前安装包未购买付费 EV 代码签名；升级后首次运行如遇 Windows SmartScreen 提示“Windows 已保护你的电脑”，请先核验 SHA256SUMS，确认无误后点击「更多信息 → 仍要运行」。'
+                  : platform === 'linux'
+                    ? '安装前请使用 sha256sum -c SHA256SUMS 核验安装包完整性；如使用 AppImage，请确认文件具备可执行权限且系统支持 FUSE。'
+                    : '升级前请核验 SHA256SUMS 完整性；未签名安装包首次打开如遇系统安全提示（macOS Gatekeeper / Windows SmartScreen），确认校验一致后再按系统指引放行。'}
             </span>
           </div>
 
@@ -268,6 +315,15 @@ export function DesktopUpdate(props: DesktopUpdateProps) {
 
   if (!bridge || !state) return null;
 
+  const platform = getHostPlatform();
+  const packageHint =
+    platform === 'macos'
+      ? 'DMG 安装包'
+      : platform === 'linux'
+        ? 'AppImage / DEB 安装包'
+        : platform === 'windows'
+          ? 'Windows 安装程序'
+          : '对应平台安装包';
   const prefix = variant === 'settings' ? 'settings-desktop-update' : 'desktop-update';
 
   if (variant === 'settings') {
@@ -278,7 +334,7 @@ export function DesktopUpdate(props: DesktopUpdateProps) {
             <strong>桌面端版本 · {versionTag}</strong>
             <small>
               {isAvailable && latestTag
-                ? `发现新版本 ${latestTag}${state.publishedDate ? `（${state.publishedDate} 发布）` : ''}，可下载 DMG 覆盖升级`
+                ? `发现新版本 ${latestTag}${state.publishedDate ? `（${state.publishedDate} 发布）` : ''}，可下载 ${packageHint} 覆盖升级`
                 : state.status === 'disabled'
                   ? '已通过环境变量 XKEEL_UPDATE_CHECK 禁用自动更新检查'
                   : state.error

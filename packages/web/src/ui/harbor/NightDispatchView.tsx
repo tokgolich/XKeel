@@ -13,6 +13,7 @@ import { useContext, useEffect, useMemo, useState } from 'react';
 
 import { adapterLabel, isMcpAdapter } from '../../lib/adapters.ts';
 import { apiPost } from '../../lib/api.ts';
+import { getHostPlatform, sleepGuardName, type HostPlatform } from '../../lib/host.ts';
 import type { Overview, PlanRow, ProjectReadinessRequest, ProjectReadinessResponse, TaskRow } from '../../lib/types.ts';
 import { CanWrite, ErrorBox } from '../common.tsx';
 import { go, useAction } from '../hooks.tsx';
@@ -40,7 +41,10 @@ const OVERNIGHT_HOURS_OPTIONS = [
   { hours: 48, label: '48 小时（上限）' },
 ] as const;
 
-function renderChecksSummary(checks: Readonly<Record<string, unknown>>): Array<{ key: string; label: string; value: string; tone: 'green' | 'gold' | 'hot' | 'dim' }> {
+function renderChecksSummary(
+  checks: Readonly<Record<string, unknown>>,
+  platform: HostPlatform | null,
+): Array<{ key: string; label: string; value: string; tone: 'green' | 'gold' | 'hot' | 'dim' }> {
   const rows: Array<{ key: string; label: string; value: string; tone: 'green' | 'gold' | 'hot' | 'dim' }> = [];
 
   const repo = checks.repo as
@@ -66,11 +70,12 @@ function renderChecksSummary(checks: Readonly<Record<string, unknown>>): Array<{
         : power?.source === 'battery'
           ? `电池供电${power.batteryPercent != null ? `（${power.batteryPercent}%）` : ''}`
           : '电源状态未知';
+    const guardName = sleepGuardName(platform);
     const sgText = sleepGuard?.active
-      ? 'caffeinate 防休眠已运行'
+      ? `${guardName}已运行`
       : sleepGuard?.supported
-        ? 'caffeinate 可用'
-        : (sleepGuard?.reason ?? '平台不支持 caffeinate');
+        ? `${guardName}可用`
+        : (sleepGuard?.reason ?? `当前平台不支持${guardName}`);
     rows.push({
       key: 'power',
       label: '电源与防休眠',
@@ -356,8 +361,9 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
     }
   };
 
+  const hostPlatform = getHostPlatform();
   const hasFreshBlocker = Boolean(readiness && !readinessStale && readiness.blockers.length > 0);
-  const checkRows = useMemo(() => (readiness ? renderChecksSummary(readiness.checks) : []), [readiness]);
+  const checkRows = useMemo(() => (readiness ? renderChecksSummary(readiness.checks, hostPlatform) : []), [readiness, hostPlatform]);
 
   return (
     <div className="hb-night" data-testid="harbor-night-view">
@@ -517,7 +523,9 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
               <div className="hb-fill">
                 <strong>开启过夜防休眠与续航</strong>
                 <small>
-                  启用后在 macOS 上自动拉起 caffeinate 防休眠，并允许限流冷却与意外中断在截止时间前自动续跑。
+                  {hostPlatform
+                    ? `启用后将自动拉起 ${sleepGuardName(hostPlatform)} 防止系统休眠，并允许限流冷却与意外中断在截止时间前自动续跑。`
+                    : '启用后将自动拉起系统防休眠守护（macOS caffeinate / Linux systemd-inhibit / Windows 电源防休眠），并允许限流冷却与意外中断在截止时间前自动续跑。'}
                 </small>
               </div>
               <div className="hb-row" style={{ gap: 10 }}>

@@ -12,6 +12,7 @@ import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from
 import { adapterLabel } from '../../lib/adapters.ts';
 import { apiGet, apiPatch } from '../../lib/api.ts';
 import type { SendKeyMode, StartViewMode } from '../../lib/harbor-prefs.ts';
+import { getHostPlatform, sleepGuardName } from '../../lib/host.ts';
 import { THEME_LABEL, type ThemeMode } from '../../lib/theme.ts';
 import { EXECUTION_MODE_LABEL } from '../../lib/trust.ts';
 import type {
@@ -1315,6 +1316,8 @@ function DiagnosticsSection(props: {
   readonly onRetry: () => void;
 }) {
   const { overview: o, sse, diagEntry, onRetry } = props;
+  const hostPlatform = getHostPlatform();
+  const guardName = sleepGuardName(hostPlatform);
 
   const sseLabel = sse === 'open' ? '实时连接正常' : sse === 'reconnecting' ? '连接已中断（正在重连）' : '正在建立连接…';
   const sseTone = sse === 'open' ? 'green' : sse === 'reconnecting' ? 'hot' : 'gold';
@@ -1379,7 +1382,7 @@ function DiagnosticsSection(props: {
                 </div>
                 <div className="hb-rule">
                   <div className="hb-fill">
-                    <strong>macOS 防休眠守卫（caffeinate）</strong>
+                    <strong>{hostPlatform ? `系统防休眠守卫（${guardName}）` : '系统防休眠守卫'}</strong>
                     <small>
                       {d.sleepGuard.reason
                         ? d.sleepGuard.reason
@@ -1387,7 +1390,7 @@ function DiagnosticsSection(props: {
                           ? d.sleepGuard.active
                             ? '当前有活跃任务或过夜运行，正在阻止系统自动休眠。'
                             : '环境支持，当前空闲待机（有任务运行时自动开启）。'
-                          : '当前操作系统不支持 macOS caffeinate。'}
+                          : `当前操作系统不支持${guardName}。`}
                     </small>
                   </div>
                   <span
