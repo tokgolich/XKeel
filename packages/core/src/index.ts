@@ -6,4 +6,7 @@ export * from './git/safe-git.ts';
 export * from './adapters/contract.ts';
 export * from './adapters/stub-adapter.ts';
 export * from './sandbox/seatbelt.ts';
+export * from './sandbox/bubblewrap.ts';
+export * from './sandbox/provider.ts';
+export { runSandboxedShell } from './sandbox/provider.ts';
 export * from './sandbox/runners.ts';

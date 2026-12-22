@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { PROTECTED_HOME_DIRS } from '../risk/risk-policy.ts';
+import type { SandboxAvailability, SandboxKind, SandboxProvider, WrappedSandboxCommand } from './provider.ts';
 
 export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 
@@ -65,9 +66,23 @@ export interface SandboxPolicy {
 }
 
 export class SandboxUnavailableError extends Error {
-  constructor(reason: string) {
-    super(`OS 级沙箱不可用：${reason}`);
+  readonly reason: string;
+  readonly kind: SandboxKind | 'none';
+  readonly remediation?: string;
+
+  constructor(
+    reason: string,
+    opts?: { readonly kind?: SandboxKind | 'none'; readonly remediation?: string },
+  ) {
+    const remediation = opts?.remediation?.trim() || undefined;
+    const suffix = remediation ? `\n修复指引：${remediation}` : '';
+    super(`OS 级沙箱不可用：${reason}${suffix}`);
     this.name = 'SandboxUnavailableError';
+    this.reason = reason;
+    this.kind = opts?.kind ?? 'none';
+    if (remediation !== undefined) {
+      this.remediation = remediation;
+    }
   }
 }
 
@@ -224,13 +239,76 @@ export interface SandboxRunResult {
   readonly durationMs: number;
 }
 
+export interface SeatbeltDeps {
+  readonly sandboxExec?: string;
+  readonly platform?: NodeJS.Platform;
+  readonly existsFn?: (p: string) => boolean;
+}
+
+const SEATBELT_DENIAL_LINE_RE =
+  /\bsandbox-exec:|\b(?:EPERM|EACCES|EROFS)\b|operation not permitted|permission denied|read-only file system|deny\(/i;
+
+/** 提取 Seatbelt / macOS 沙箱拒绝相关的诊断行（去重并限制条数） */
+export function extractSeatbeltDenials(text: string, limit = 50): string[] {
+  if (!text) return [];
+  const results: string[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of text.split(/\r?\n/)) {
+    if (results.length >= limit) break;
+    const line = rawLine.trim();
+    if (!line || !SEATBELT_DENIAL_LINE_RE.test(line)) continue;
+    const clipped = line.slice(0, 240);
+    if (seen.has(clipped)) continue;
+    seen.add(clipped);
+    results.push(clipped);
+  }
+  return results;
+}
+
+/** 探测 macOS Seatbelt 是否可用 */
+export function probeSeatbelt(deps?: SeatbeltDeps): SandboxAvailability {
+  const platform = deps?.platform ?? process.platform;
+  const sandboxExec = deps?.sandboxExec ?? SANDBOX_EXEC;
+  const existsFn = deps?.existsFn ?? existsSync;
+  if (platform !== 'darwin') {
+    return {
+      available: false,
+      kind: 'seatbelt',
+      reason: `当前平台 ${platform} 不支持 sandbox-exec`,
+    };
+  }
+  if (!existsFn(sandboxExec)) {
+    return {
+      available: false,
+      kind: 'seatbelt',
+      reason: `${sandboxExec} 不存在`,
+      remediation: '请确认 macOS 系统完整且 /usr/bin/sandbox-exec 可用',
+    };
+  }
+  return { available: true, kind: 'seatbelt' };
+}
+
+function assertSeatbeltAvailable(deps?: SeatbeltDeps): string {
+  const avail = probeSeatbelt(deps);
+  if (!avail.available) {
+    throw new SandboxUnavailableError(avail.reason ?? 'macOS Seatbelt 不可用', {
+      kind: 'seatbelt',
+      ...(avail.remediation ? { remediation: avail.remediation } : {}),
+    });
+  }
+  return deps?.sandboxExec ?? SANDBOX_EXEC;
+}
+
 /**
- * 在沙箱中以独立进程组运行一条 shell 命令；超时 kill(-pgid) 回收整棵进程树。
+ * 在 macOS Seatbelt 沙箱中以独立进程组运行一条 shell 命令；超时 kill(-pgid) 回收整棵进程树。
  * 非 macOS 或 sandbox-exec 缺失时抛 SandboxUnavailableError —— 绝不静默降级为无沙箱执行。
  */
-export async function runSandboxedShell(command: string, options: SandboxRunOptions): Promise<SandboxRunResult> {
-  if (process.platform !== 'darwin') throw new SandboxUnavailableError(`当前平台 ${process.platform} 不支持 sandbox-exec`);
-  if (!existsSync(SANDBOX_EXEC)) throw new SandboxUnavailableError(`${SANDBOX_EXEC} 不存在`);
+export async function runSeatbeltShell(
+  command: string,
+  options: SandboxRunOptions,
+  deps?: SeatbeltDeps,
+): Promise<SandboxRunResult> {
+  const sandboxExec = assertSeatbeltAvailable(deps);
 
   const limit = options.maxOutputBytes ?? 64 * 1024;
   const runTmp = mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-sbx-'));
@@ -239,7 +317,7 @@ export async function runSandboxedShell(command: string, options: SandboxRunOpti
 
   try {
     return await new Promise<SandboxRunResult>((resolve, reject) => {
-      const child = spawn(SANDBOX_EXEC, ['-p', profile, '/bin/sh', '-c', command], {
+      const child = spawn(sandboxExec, ['-p', profile, '/bin/sh', '-c', command], {
         cwd: options.policy.worktree,
         env: { ...options.env, TMPDIR: runTmp },
         detached: true,
@@ -294,6 +372,61 @@ export async function runSandboxedShell(command: string, options: SandboxRunOpti
   } finally {
     rmSync(runTmp, { recursive: true, force: true });
   }
+}
+
+/** 构造 macOS Seatbelt SandboxProvider（支持依赖注入用于跨平台单测） */
+export function createSeatbeltProvider(deps?: SeatbeltDeps): SandboxProvider {
+  return {
+    kind: 'seatbelt',
+    probe(): SandboxAvailability {
+      return probeSeatbelt(deps);
+    },
+    wrapCommand(
+      bin: string,
+      args: readonly string[],
+      policy: SandboxPolicy,
+      opts?: { readonly runTmpDir?: string },
+    ): WrappedSandboxCommand {
+      const sandboxExec = assertSeatbeltAvailable(deps);
+      if (!bin || /[\u0000-\u001f]/.test(bin)) {
+        throw new Error(`沙箱命令路径无效：${JSON.stringify(bin)}`);
+      }
+      const ownsTmpDir = opts?.runTmpDir === undefined;
+      const runTmp = opts?.runTmpDir ?? mkdtempSync(path.join(realpathSync(tmpdir()), 'xkeel-sbx-'));
+      let profile: string;
+      try {
+        profile = buildSeatbeltProfile(policy, runTmp);
+      } catch (e) {
+        if (ownsTmpDir) rmSync(runTmp, { recursive: true, force: true });
+        throw e;
+      }
+      return {
+        bin: sandboxExec,
+        args: ['-p', profile, bin, ...args],
+        tmpDir: runTmp,
+        profileSummary: profile,
+        dispose: ownsTmpDir ? () => rmSync(runTmp, { recursive: true, force: true }) : () => {},
+      };
+    },
+    runShell(command: string, opts: SandboxRunOptions): Promise<SandboxRunResult> {
+      return runSeatbeltShell(command, opts, deps);
+    },
+    extractDenials(text: string): string[] {
+      return extractSeatbeltDenials(text);
+    },
+  };
+}
+
+/** 默认 macOS Seatbelt 沙箱提供方 */
+export const seatbeltProvider: SandboxProvider = createSeatbeltProvider();
+
+/**
+ * 在沙箱中以独立进程组运行一条 shell 命令；超时 kill(-pgid) 回收整棵进程树。
+ * 非 macOS 或 sandbox-exec 缺失时抛 SandboxUnavailableError —— 绝不静默降级为无沙箱执行。
+ * （保留向后兼容导出；跨平台调用请优先使用 provider.ts / @xkeel/core 导出的 runSandboxedShell）
+ */
+export async function runSandboxedShell(command: string, options: SandboxRunOptions): Promise<SandboxRunResult> {
+  return runSeatbeltShell(command, options);
 }
 
 export interface SandboxProbe {
