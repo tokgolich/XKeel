@@ -1,28 +1,35 @@
 /**
- * 两阶段“睡前就绪检查”（AC-8.1 / design.md §3.4 & §5.5）：
- * - `pre_dispatch`：查电源状态（macOS `pmset -g batt`，支持注入）、防休眠可用性、目标适配器在线/登录/冷却状态、
- *   项目 `auto_in_sandbox` 沙箱可用性，以及无沙箱项目 `evaluateUnsandboxedGrant` 租期是否覆盖至过夜截止时间；
+ * 两阶段“睡前就绪检查”（AC-5 / AC-8.1 / design.md §3.3 & §3.4）：
+ * - `pre_dispatch`：查三端电源状态（macOS `pmset -g batt`、Linux `/sys/class/power_supply/`、Windows `xkeel-win-sandbox.exe --power-status`，均支持依赖注入）、
+ *   三端防休眠可用性、目标适配器在线/登录/冷却状态、项目 `auto_in_sandbox` 沙箱可用性（含平台修复指引），
+ *   以及无沙箱项目 `evaluateUnsandboxedGrant` 租期是否覆盖至过夜截止时间；
  * - `pre_execute`：查计划处于 `EXECUTING` 且未冻结；若配置了 `verify_cmd` 且未跳过探活，
  *   则强制在**临时分离头 Worktree + 固定 `guarded` OS 沙箱**中试跑基线 `verify_cmd`（绝不继承项目无沙箱档、
  *   绝不碰主工作区、完后清理临时 Worktree）；并汇总待决权限与告警。
  */
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { runVerifyCmd } from '@xkeel/core';
 
-import { agentSandboxAvailable, agentSandboxDisabledByEnv } from '../adapters/agent-sandbox.ts';
+import { agentSandboxAvailability, agentSandboxDisabledByEnv } from '../adapters/agent-sandbox.ts';
 import type { ProjectConfig } from '../config/company-config.ts';
 import type { PlanRow, ProjectTrustGrant, TaskRow } from '../db/store.ts';
 import { planBranch, runSafeGit, withTempVerifyWorktree } from './git-ops.ts';
-import type { SleepGuardStatus } from './sleep-guard.ts';
+import {
+  resolveWinSandboxHelperBin,
+  SleepGuard,
+  WIN_SANDBOX_HELPER_NAME,
+  type SleepGuardStatus,
+} from './sleep-guard.ts';
 import { evaluateUnsandboxedGrant, type RunGitFn } from './trust-grants.ts';
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_OVERNIGHT_WINDOW_MS = 12 * 3600_000;
+export const DEFAULT_LINUX_POWER_SUPPLY_DIR = '/sys/class/power_supply';
 
 export interface ReadinessItem {
   readonly code: string;
@@ -42,6 +49,35 @@ export interface ReadinessPowerStatus {
   readonly source: 'ac' | 'battery' | 'unknown';
   readonly batteryPercent?: number | null;
   readonly raw?: string;
+  readonly warning?: string;
+}
+
+export interface LinuxPowerSupplyDeps {
+  readonly powerSupplyDir?: string;
+  readonly readdirFn?: (dir: string) => readonly string[];
+  readonly readFileFn?: (filePath: string, encoding: 'utf8') => string;
+}
+
+export interface WindowsPowerStatusDeps {
+  readonly winHelperBin?: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly existsFn?: (filePath: string) => boolean;
+  readonly execFn?: (
+    bin: string,
+    args: readonly string[],
+    opts: { readonly timeout: number; readonly windowsHide: true },
+  ) => Promise<{ readonly stdout: string; readonly stderr?: string }>;
+}
+
+export interface ReadPowerStatusOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly linux?: LinuxPowerSupplyDeps;
+  readonly windows?: WindowsPowerStatusDeps;
+  readonly execPmsetFn?: (
+    bin: string,
+    args: readonly string[],
+    opts: { readonly timeout: number },
+  ) => Promise<{ readonly stdout: string }>;
 }
 
 export interface ReadinessAdapterCheck {
@@ -101,15 +137,205 @@ export function parsePmsetBattOutput(stdout: string): ReadinessPowerStatus {
   return { source, batteryPercent, raw: trimmed.slice(0, 300) };
 }
 
-/** 读取本机电源状态（macOS 调用 `pmset -g batt`，其他平台返回 unknown） */
-export async function readMacPowerStatus(platform: NodeJS.Platform = process.platform): Promise<ReadinessPowerStatus> {
-  if (platform !== 'darwin') return { source: 'unknown', batteryPercent: null };
+const LINUX_USB_AC_TYPES = new Set(['usb', 'usb_pd', 'usb_c', 'usb_dcp', 'usb_cdp', 'usb_pd_drp']);
+
+/**
+ * 读取 Linux `/sys/class/power_supply/` 电源状态（支持目录与读取函数注入，零副作用单测）：
+ * - 任一非 `Device` 作用域的 `Mains` 或 USB-C PD 供电（`USB`/`USB_PD`/`USB_C`/`USB_DCP`/`USB_CDP`/`USB_PD_DRP`）`online === '1'` 判为 AC 供电；
+ * - 跳过 `scope === 'Device'` 外设电源与 `present === '0'` 空电池槽/虚拟电池；无在位系统级 `Battery` 时判为台式机 AC 供电，避免误报电池告警；
+ * - 存在系统级在位电池时：任一电池 `Discharging` 判为电池供电；否则处于 `Charging`/`Full`/`Not charging`（充电阈值保护）判为 AC 供电；其余依据 `Mains` 离线判电池供电。
+ */
+export function readLinuxPowerStatus(deps: LinuxPowerSupplyDeps = {}): ReadinessPowerStatus {
+  const dir = deps.powerSupplyDir ?? DEFAULT_LINUX_POWER_SUPPLY_DIR;
+  const readdirFn = deps.readdirFn ?? ((d: string) => readdirSync(d));
+  const readFileFn = deps.readFileFn ?? ((p: string, enc: 'utf8') => readFileSync(p, enc));
+
+  const tryRead = (filePath: string): string | null => {
+    try {
+      return readFileFn(filePath, 'utf8').trim();
+    } catch {
+      return null;
+    }
+  };
+
+  let entries: readonly string[];
   try {
-    const { stdout } = await execFileAsync('pmset', ['-g', 'batt'], { timeout: 5_000 });
-    return parsePmsetBattOutput(stdout);
+    entries = [...readdirFn(dir)].sort();
   } catch {
     return { source: 'unknown', batteryPercent: null };
   }
+
+  let acOnline = false;
+  let mainsOffline = false;
+  let hasSystemBattery = false;
+  let batteryDischarging = false;
+  let batteryOnAcStatus = false;
+  const batteryCapacities: number[] = [];
+  const rawParts: string[] = [];
+
+  for (const name of entries) {
+    const devDir = path.join(dir, name);
+    const devType = tryRead(path.join(devDir, 'type'));
+    if (!devType) continue;
+    const typeLower = devType.toLowerCase();
+    const scope = tryRead(path.join(devDir, 'scope'));
+    if (scope && scope.toLowerCase() === 'device') continue;
+
+    if (typeLower === 'mains') {
+      const online = tryRead(path.join(devDir, 'online'));
+      rawParts.push(`${name}:Mains=${online ?? '?'}`);
+      if (online === '1') acOnline = true;
+      else if (online === '0') mainsOffline = true;
+      continue;
+    }
+
+    if (LINUX_USB_AC_TYPES.has(typeLower)) {
+      const online = tryRead(path.join(devDir, 'online'));
+      rawParts.push(`${name}:${devType}=${online ?? '?'}`);
+      if (online === '1') acOnline = true;
+      // 空闲 USB-C 端口 online=0 属常态，不记为 mainsOffline
+      continue;
+    }
+
+    if (typeLower === 'battery') {
+      const present = tryRead(path.join(devDir, 'present'));
+      if (present === '0') continue;
+      hasSystemBattery = true;
+      const capStr = tryRead(path.join(devDir, 'capacity'));
+      const statusStr = tryRead(path.join(devDir, 'status'));
+      const cap = capStr !== null && /^\d{1,3}$/.test(capStr) ? Number(capStr) : null;
+      if (cap !== null && cap >= 0 && cap <= 100) batteryCapacities.push(cap);
+      if (statusStr) {
+        const stLower = statusStr.toLowerCase();
+        if (stLower === 'discharging') batteryDischarging = true;
+        else if (stLower === 'charging' || stLower === 'full' || stLower === 'not charging') batteryOnAcStatus = true;
+      }
+      rawParts.push(`${name}:Battery=${cap !== null ? `${cap}%` : '?'}${statusStr ? `(${statusStr})` : ''}`);
+    }
+  }
+
+  const batteryPercent =
+    batteryCapacities.length > 0
+      ? Math.round(batteryCapacities.reduce((sum, v) => sum + v, 0) / batteryCapacities.length)
+      : null;
+  const raw = rawParts.join(', ').slice(0, 300);
+
+  if (acOnline) {
+    return { source: 'ac', batteryPercent, ...(raw ? { raw } : {}) };
+  }
+  if (!hasSystemBattery) {
+    return { source: 'ac', batteryPercent: null, raw: raw || 'desktop (no battery)' };
+  }
+  if (batteryDischarging) {
+    return { source: 'battery', batteryPercent, ...(raw ? { raw } : {}) };
+  }
+  if (batteryOnAcStatus) {
+    return { source: 'ac', batteryPercent, ...(raw ? { raw } : {}) };
+  }
+  if (mainsOffline) {
+    return { source: 'battery', batteryPercent, ...(raw ? { raw } : {}) };
+  }
+  return { source: 'unknown', batteryPercent, ...(raw ? { raw } : {}) };
+}
+
+/** 解析 Windows `xkeel-win-sandbox.exe --power-status` 输出的 JSON（`{ acOnline: boolean | null }`） */
+export function parseWindowsPowerStatusOutput(stdout: string): ReadinessPowerStatus {
+  const trimmed = stdout.trim();
+  if (!trimmed) {
+    return {
+      source: 'unknown',
+      batteryPercent: null,
+      raw: '',
+      warning: `${WIN_SANDBOX_HELPER_NAME} --power-status 返回空输出，无法确认电源供电状态`,
+    };
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        source: 'unknown',
+        batteryPercent: null,
+        raw: trimmed.slice(0, 300),
+        warning: `${WIN_SANDBOX_HELPER_NAME} --power-status 输出格式无效，无法确认电源供电状态`,
+      };
+    }
+    const obj = parsed as { acOnline?: unknown; batteryPercent?: unknown };
+    const batteryPercent =
+      typeof obj.batteryPercent === 'number' && Number.isFinite(obj.batteryPercent) && obj.batteryPercent >= 0 && obj.batteryPercent <= 100
+        ? Math.round(obj.batteryPercent)
+        : null;
+    if (obj.acOnline === true) {
+      return { source: 'ac', batteryPercent, raw: trimmed.slice(0, 300) };
+    }
+    if (obj.acOnline === false) {
+      return { source: 'battery', batteryPercent, raw: trimmed.slice(0, 300) };
+    }
+    return { source: 'unknown', batteryPercent, raw: trimmed.slice(0, 300) };
+  } catch {
+    return {
+      source: 'unknown',
+      batteryPercent: null,
+      raw: trimmed.slice(0, 300),
+      warning: `${WIN_SANDBOX_HELPER_NAME} --power-status 返回非 JSON 内容，无法确认电源供电状态`,
+    };
+  }
+}
+
+/** 读取 Windows 电源状态（经 `xkeel-win-sandbox.exe --power-status` + `windowsHide: true`；缺失或失败时优雅返回 unknown + 警告） */
+export async function readWindowsPowerStatus(deps: WindowsPowerStatusDeps = {}): Promise<ReadinessPowerStatus> {
+  const helperBin = resolveWinSandboxHelperBin({
+    ...(deps.winHelperBin !== undefined ? { winHelperBin: deps.winHelperBin } : {}),
+    ...(deps.env ? { env: deps.env } : {}),
+    ...(deps.existsFn ? { existsFn: deps.existsFn } : {}),
+    allowUncheckedExplicit: Boolean(deps.execFn),
+  });
+  if (!helperBin) {
+    return {
+      source: 'unknown',
+      batteryPercent: null,
+      warning: `未找到 ${WIN_SANDBOX_HELPER_NAME}，无法自动探测 Windows 电源供电状态`,
+    };
+  }
+
+  const execFn =
+    deps.execFn ??
+    ((bin, args, execOpts) => execFileAsync(bin, [...args], { timeout: execOpts.timeout, windowsHide: execOpts.windowsHide }));
+  try {
+    const { stdout } = await execFn(helperBin, ['--power-status'], { timeout: 5_000, windowsHide: true });
+    return parseWindowsPowerStatusOutput(stdout);
+  } catch (err) {
+    return {
+      source: 'unknown',
+      batteryPercent: null,
+      warning: `调用 ${WIN_SANDBOX_HELPER_NAME} --power-status 失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+/** 读取三端跨平台本机电源状态（macOS `pmset -g batt` / Linux `/sys/class/power_supply/` / Windows `xkeel-win-sandbox.exe --power-status`） */
+export async function readPowerStatus(opts: ReadPowerStatusOptions = {}): Promise<ReadinessPowerStatus> {
+  const platform = opts.platform ?? process.platform;
+  if (platform === 'darwin') {
+    try {
+      const execFn = opts.execPmsetFn ?? ((bin, args, execOpts) => execFileAsync(bin, [...args], execOpts));
+      const { stdout } = await execFn('pmset', ['-g', 'batt'], { timeout: 5_000 });
+      return parsePmsetBattOutput(stdout);
+    } catch {
+      return { source: 'unknown', batteryPercent: null };
+    }
+  }
+  if (platform === 'linux') {
+    return readLinuxPowerStatus(opts.linux);
+  }
+  if (platform === 'win32') {
+    return readWindowsPowerStatus(opts.windows);
+  }
+  return { source: 'unknown', batteryPercent: null };
+}
+
+/** 读取本机电源状态（向后兼容旧名称，内部已委托跨平台 `readPowerStatus`） */
+export async function readMacPowerStatus(platform: NodeJS.Platform = process.platform): Promise<ReadinessPowerStatus> {
+  return readPowerStatus({ platform });
 }
 
 function tailText(s: string, max = 2000): string {
@@ -135,7 +361,7 @@ export async function runReadinessCheck(opts: ReadinessCheckOptions): Promise<Re
 
   if (opts.stage === 'pre_dispatch') {
     // 1. 电源状态
-    const power = await (opts.readPowerStatus ? opts.readPowerStatus() : readMacPowerStatus(platform));
+    const power = await (opts.readPowerStatus ? opts.readPowerStatus() : readPowerStatus({ platform }));
     checks.power = power;
     if (power.source === 'battery') {
       const pctText = power.batteryPercent !== null && power.batteryPercent !== undefined ? `（当前电量 ${power.batteryPercent}%）` : '';
@@ -144,21 +370,21 @@ export async function runReadinessCheck(opts: ReadinessCheckOptions): Promise<Re
         message: `当前设备正在使用电池供电${pctText}，过夜运行可能因电量耗尽或合盖休眠中断`,
         hint: '建议接通外接电源后再开启过夜续航。',
       });
+    } else if (power.source === 'unknown' && power.warning) {
+      warnings.push({
+        code: 'power_status_unknown',
+        message: power.warning,
+        hint: '建议确认已接通外接电源后再开启过夜续航。',
+      });
     }
 
     // 2. 防休眠守护可用性
-    const sleepGuard = opts.sleepGuardStatus ?? {
-      active: false,
-      supported: platform === 'darwin',
-      pid: null,
-      activeCount: 0,
-      ...(platform !== 'darwin' ? { warning: `当前平台 ${platform} 不支持 macOS caffeinate 防休眠守护` } : {}),
-    };
+    const sleepGuard = opts.sleepGuardStatus ?? new SleepGuard({ platform }).status();
     checks.sleepGuard = sleepGuard;
     if (!sleepGuard.supported) {
       warnings.push({
         code: 'sleep_guard_unsupported',
-        message: sleepGuard.warning ?? `当前平台 ${platform} 不支持 macOS 防休眠守护`,
+        message: sleepGuard.warning ?? `当前平台 ${platform} 不支持防休眠守护`,
         hint: '请手动关闭系统自动休眠设置，避免过夜任务中途挂起。',
       });
     }
@@ -194,13 +420,18 @@ export async function runReadinessCheck(opts: ReadinessCheckOptions): Promise<Re
     }
 
     // 4. 项目 auto_in_sandbox 沙箱可用性
-    const hasSandbox = opts.osSandboxAvailable ?? (agentSandboxAvailable() && !agentSandboxDisabledByEnv());
+    const sandboxAvail = agentSandboxAvailability(platform);
+    const hasSandbox = opts.osSandboxAvailable ?? (sandboxAvail.available && !agentSandboxDisabledByEnv());
     checks.osSandboxAvailable = hasSandbox;
+    checks.osSandbox = sandboxAvail;
     if (project.executionMode === 'auto_in_sandbox' && !hasSandbox) {
+      const detail = agentSandboxDisabledByEnv()
+        ? 'XKEEL_AGENT_SANDBOX=off 已关闭 OS 沙箱'
+        : (sandboxAvail.reason ?? '当前环境无可用 OS 沙箱');
       blockers.push({
         code: 'os_sandbox_unavailable',
-        message: '项目配置为 auto_in_sandbox，但当前环境无可用 OS 沙箱（或 XKEEL_AGENT_SANDBOX=off）',
-        hint: '请切换为 guarded 模式或恢复 OS 沙箱。',
+        message: `项目配置为 auto_in_sandbox，但当前环境无可用 OS 沙箱（${detail}）`,
+        hint: sandboxAvail.remediation ?? '请切换为 guarded 模式或恢复 OS 沙箱。',
       });
     }
 

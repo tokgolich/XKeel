@@ -47,7 +47,15 @@ import {
   type ProcessGroupMember,
   type ProcessIdentity,
 } from '../src/runtime/orchestrator.ts';
-import { parsePmsetBattOutput, runReadinessCheck, type ReadinessPowerStatus } from '../src/runtime/readiness.ts';
+import {
+  parsePmsetBattOutput,
+  parseWindowsPowerStatusOutput,
+  readLinuxPowerStatus,
+  readPowerStatus,
+  readWindowsPowerStatus,
+  runReadinessCheck,
+  type ReadinessPowerStatus,
+} from '../src/runtime/readiness.ts';
 import { SleepGuard, type SleepGuardChild } from '../src/runtime/sleep-guard.ts';
 import { createUnsandboxedGrant } from '../src/runtime/trust-grants.ts';
 import { git, makeRepo } from './helpers.ts';
@@ -275,7 +283,7 @@ describe('AC-8.1 两阶段睡前就绪检查（pre_dispatch / pre_execute）', (
     const baseNow = Date.parse('2026-12-16T22:00:00.000Z');
     const h = createHarness({
       now: () => baseNow,
-      sleepGuard: new SleepGuard({ platform: 'linux' }),
+      sleepGuard: new SleepGuard({ platform: 'linux', existsFn: () => false }),
       readPowerStatus: async () => ({ source: 'battery', batteryPercent: 35 }),
     });
     // 给项目签发一个只剩 4 小时就过期的无沙箱授权（不足以覆盖 12h 过夜截止）
@@ -393,6 +401,233 @@ describe('AC-8.1 两阶段睡前就绪检查（pre_dispatch / pre_execute）', (
       pendingApprovalsCount: 2,
     });
     assert.ok(withPending.warnings.some((w) => w.code === 'pending_approvals'));
+  });
+
+  it('三端电源预检：Linux /sys/class/power_supply（插电/拔电/台式机）与 Windows --power-status（含缺失/异常优雅降级）', async () => {
+    const mockSysfs = (files: Record<string, string>) => {
+      const rootDir = '/sys/class/power_supply';
+      const topEntries = [...new Set(Object.keys(files).map((k) => k.split('/')[0]!).filter(Boolean))];
+      return {
+        powerSupplyDir: rootDir,
+        readdirFn: (dir: string) => {
+          assert.equal(dir, rootDir);
+          return topEntries;
+        },
+        readFileFn: (filePath: string) => {
+          const rel = path.relative(rootDir, filePath).replaceAll('\\', '/');
+          if (!(rel in files)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+          return files[rel]!;
+        },
+      };
+    };
+
+    // 1. Linux 笔记本插电（Mains online=1 + Battery 88%）
+    const linuxAc = await readPowerStatus({
+      platform: 'linux',
+      linux: mockSysfs({
+        'AC/type': 'Mains\n',
+        'AC/online': '1\n',
+        'BAT0/type': 'Battery\n',
+        'BAT0/capacity': '88\n',
+        'BAT0/status': 'Charging\n',
+      }),
+    });
+    assert.equal(linuxAc.source, 'ac');
+    assert.equal(linuxAc.batteryPercent, 88);
+
+    // 2. Linux 笔记本拔电（Mains online=0 + Battery 37% Discharging）
+    const linuxBatt = await readPowerStatus({
+      platform: 'linux',
+      linux: mockSysfs({
+        'AC/type': 'Mains\n',
+        'AC/online': '0\n',
+        'BAT0/type': 'Battery\n',
+        'BAT0/capacity': '37\n',
+        'BAT0/status': 'Discharging\n',
+      }),
+    });
+    assert.equal(linuxBatt.source, 'battery');
+    assert.equal(linuxBatt.batteryPercent, 37);
+
+    // 3. Linux 台式机：空目录或仅有无线外设电池（scope=Device），无系统 Battery → 判为 AC 不误报电池告警
+    const linuxDesktopEmpty = readLinuxPowerStatus({
+      powerSupplyDir: '/sys/class/power_supply',
+      readdirFn: () => [],
+      readFileFn: () => {
+        throw new Error('unexpected');
+      },
+    });
+    assert.equal(linuxDesktopEmpty.source, 'ac');
+    assert.equal(linuxDesktopEmpty.batteryPercent, null);
+
+    const linuxDesktopPeripheral = readLinuxPowerStatus(
+      mockSysfs({
+        'hidpp_battery_0/type': 'Battery\n',
+        'hidpp_battery_0/scope': 'Device\n',
+        'hidpp_battery_0/capacity': '55\n',
+      }),
+    );
+    assert.equal(linuxDesktopPeripheral.source, 'ac');
+    assert.equal(linuxDesktopPeripheral.batteryPercent, null);
+
+    // 3b. Linux 空电池槽（present=0）必须跳过，判为台式机 AC
+    const linuxEmptyBay = readLinuxPowerStatus(
+      mockSysfs({
+        'BAT0/type': 'Battery\n',
+        'BAT0/present': '0\n',
+        'BAT0/capacity': '0\n',
+        'BAT0/status': 'Discharging\n',
+      }),
+    );
+    assert.equal(linuxEmptyBay.source, 'ac');
+    assert.equal(linuxEmptyBay.batteryPercent, null);
+
+    // 3c. Linux 现代 USB-C PD 笔记本：空闲端口 online=0 不计离线，接通的 USB_PD/USB_C online=1 计 AC；scope=Device 外设不误判 AC
+    const linuxUsbPdAc = readLinuxPowerStatus(
+      mockSysfs({
+        'ucsi-source-psy-0/type': 'USB_PD\n',
+        'ucsi-source-psy-0/online': '0\n',
+        'ucsi-source-psy-1/type': 'USB_PD\n',
+        'ucsi-source-psy-1/online': '1\n',
+        'BAT0/type': 'Battery\n',
+        'BAT0/present': '1\n',
+        'BAT0/capacity': '76\n',
+        'BAT0/status': 'Charging\n',
+      }),
+    );
+    assert.equal(linuxUsbPdAc.source, 'ac');
+    assert.equal(linuxUsbPdAc.batteryPercent, 76);
+
+    const linuxUsbPdUnplugged = readLinuxPowerStatus(
+      mockSysfs({
+        'ucsi-source-psy-0/type': 'USB_C\n',
+        'ucsi-source-psy-0/online': '0\n',
+        'usb_mouse_dock/type': 'USB_PD\n',
+        'usb_mouse_dock/scope': 'Device\n',
+        'usb_mouse_dock/online': '1\n',
+        'BAT0/type': 'Battery\n',
+        'BAT0/present': '1\n',
+        'BAT0/capacity': '49\n',
+        'BAT0/status': 'Discharging\n',
+      }),
+    );
+    assert.equal(linuxUsbPdUnplugged.source, 'battery');
+    assert.equal(linuxUsbPdUnplugged.batteryPercent, 49);
+
+    // 3d. Linux 充电阈值保护（Not charging，且空闲 USB_PD online=0 不误报离线）→ 判为 AC；双电池中一块 Discharging 仍判 battery
+    const linuxThresholdAc = readLinuxPowerStatus(
+      mockSysfs({
+        'ucsi-source-psy-0/type': 'USB_PD_DRP\n',
+        'ucsi-source-psy-0/online': '0\n',
+        'BAT0/type': 'Battery\n',
+        'BAT0/present': '1\n',
+        'BAT0/capacity': '80\n',
+        'BAT0/status': 'Not charging\n',
+      }),
+    );
+    assert.equal(linuxThresholdAc.source, 'ac');
+    assert.equal(linuxThresholdAc.batteryPercent, 80);
+
+    const linuxDualBattDischarging = readLinuxPowerStatus(
+      mockSysfs({
+        'BAT0/type': 'Battery\n',
+        'BAT0/present': '1\n',
+        'BAT0/capacity': '80\n',
+        'BAT0/status': 'Not charging\n',
+        'BAT1/type': 'Battery\n',
+        'BAT1/present': '1\n',
+        'BAT1/capacity': '60\n',
+        'BAT1/status': 'Discharging\n',
+      }),
+    );
+    assert.equal(linuxDualBattDischarging.source, 'battery');
+    assert.equal(linuxDualBattDischarging.batteryPercent, 70);
+
+    // 4. Linux /sys/class/power_supply 缺失 → 优雅返回 unknown
+    const linuxMissing = readLinuxPowerStatus({
+      readdirFn: () => {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      },
+    });
+    assert.equal(linuxMissing.source, 'unknown');
+
+    // 5. Windows --power-status：AC / Battery / null / 缺失 / 调用失败 / 非法 JSON
+    const execCalls: Array<{ bin: string; args: readonly string[]; windowsHide: boolean }> = [];
+    const winHelper = 'C:\\Program Files\\XKeel\\runtime\\xkeel-win-sandbox.exe';
+
+    const winAc = await readPowerStatus({
+      platform: 'win32',
+      windows: {
+        winHelperBin: winHelper,
+        execFn: async (bin, args, opts) => {
+          execCalls.push({ bin, args, windowsHide: opts.windowsHide });
+          return { stdout: '{"acOnline":true,"batteryPercent":100}\n' };
+        },
+      },
+    });
+    assert.equal(winAc.source, 'ac');
+    assert.equal(winAc.batteryPercent, 100);
+    assert.deepEqual(execCalls[0], { bin: winHelper, args: ['--power-status'], windowsHide: true });
+
+    const winBatt = await readWindowsPowerStatus({
+      env: { XKEEL_WIN_SANDBOX_BIN: winHelper },
+      existsFn: (p) => p === winHelper,
+      execFn: async () => ({ stdout: '{"acOnline":false,"batteryPercent":24}' }),
+    });
+    assert.equal(winBatt.source, 'battery');
+    assert.equal(winBatt.batteryPercent, 24);
+
+    assert.equal(parseWindowsPowerStatusOutput('{"acOnline":null}').source, 'unknown');
+    assert.equal(parseWindowsPowerStatusOutput('not-json').source, 'unknown');
+    assert.ok(parseWindowsPowerStatusOutput('not-json').warning);
+
+    // Helper 缺失与执行失败均优雅返回 unknown + warning，在 runReadinessCheck 中不崩溃
+    const winMissing = await readWindowsPowerStatus({ env: {}, existsFn: () => false });
+    assert.equal(winMissing.source, 'unknown');
+    assert.match(winMissing.warning ?? '', /xkeel-win-sandbox\.exe/);
+
+    const winErr = await readWindowsPowerStatus({
+      winHelperBin: winHelper,
+      execFn: async () => {
+        throw new Error('Access denied');
+      },
+    });
+    assert.equal(winErr.source, 'unknown');
+    assert.match(winErr.warning ?? '', /Access denied/);
+
+    // 端到端接入 runReadinessCheck：台式机不报电池告警；Windows helper 缺失报非阻塞 power_status_unknown 告警
+    const h = createHarness();
+    const plan = await h.orchestrator.createPlan({
+      projectId: 'demo',
+      title: '三端电源就绪验证',
+      goal: 'g',
+      inputTrust: 'trusted_local',
+    });
+    const proj = h.config.snapshot.projects.get('demo')!;
+
+    const desktopReport = await runReadinessCheck({
+      stage: 'pre_dispatch',
+      plan,
+      project: proj,
+      platform: 'linux',
+      sleepGuardStatus: { active: false, supported: true, pid: null, activeCount: 0 },
+      osSandboxAvailable: true,
+      readPowerStatus: async () => linuxDesktopEmpty,
+    });
+    assert.equal(desktopReport.ok, true);
+    assert.equal(desktopReport.warnings.some((w) => w.code === 'power_on_battery'), false, '台式机不应误报电池告警');
+
+    const winMissingReport = await runReadinessCheck({
+      stage: 'pre_dispatch',
+      plan,
+      project: proj,
+      platform: 'win32',
+      sleepGuardStatus: { active: false, supported: false, pid: null, activeCount: 0, warning: 'win helper missing' },
+      osSandboxAvailable: true,
+      readPowerStatus: async () => winMissing,
+    });
+    assert.equal(winMissingReport.ok, true, 'helper 缺失电源未知应为警告而非阻断');
+    assert.ok(winMissingReport.warnings.some((w) => w.code === 'power_status_unknown'));
   });
 });
 
