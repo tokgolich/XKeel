@@ -250,7 +250,6 @@ describe('国产通用 ACP 适配器（GenericAcpAdapter）', () => {
     const spec = DOMESTIC_ACP_SPECS.find((s) => s.key === 'qoder')!;
     const scriptFile = process.platform === 'win32' ? path.join(tmp, 'mock-epipe.cjs') : path.join(tmp, 'mock-epipe');
     const script = `#!/usr/bin/env node
-const fs = require('node:fs');
 const send = (obj) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\\n');
 let buf = '';
 process.stdin.setEncoding('utf8');
@@ -267,15 +266,13 @@ process.stdin.on('data', (chunk) => {
     } else if (msg.method === 'session/new') {
       send({ id: msg.id, result: { sessionId: 'sess-epipe-1' } });
     } else if (msg.method === 'session/prompt') {
-      // 关闭 stdin 读端（POSIX 显式 close(0) + destroy；Windows destroy），同时短暂保持进程与 stdout 存活，
-      // 复现 cancel() 向对端已关闭管道写入 session/cancel 时触发内核 EPIPE 的竞态
-      process.stdin.pause();
-      if (process.platform !== 'win32') {
-        try { fs.closeSync(0); } catch {}
-      }
+      // 通过 libuv 正常销毁并关闭 stdin（避免在 macOS kqueue 下绕开 libuv 调 fs.closeSync(0) 导致子进程提前异常退出），
+      // 待 stdin close 后再通知宿主发 cancel()，稳定复现向已关闭管道写 session/cancel 的 EPIPE 竞态
+      process.stdin.once('close', () => {
+        send({ method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'STDIN_CLOSED' } } } });
+        setTimeout(() => process.exit(0), 1000);
+      });
       process.stdin.destroy();
-      send({ method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'STDIN_CLOSED' } } } });
-      setTimeout(() => process.exit(0), 500);
     }
   }
 });

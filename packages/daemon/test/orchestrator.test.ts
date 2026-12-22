@@ -417,7 +417,7 @@ describe('并发槽、打断、墙钟超时与重试', () => {
     });
     const b = await boot({
       global: 1,
-      limits: { turnTimeoutMs: 800 },
+      limits: { turnTimeoutMs: 30_000 },
       dev: [
         {
           steps: [
@@ -433,20 +433,20 @@ describe('并发槽、打断、墙钟超时与重试', () => {
         { steps: [{ run: async (spec) => assert.equal(spec.sessionId, 's-two') }, writeFiles({ 'r.txt': 'r\n' }, true, (spec) => assert.match(spec.prompt, /老板：换个思路/)), done()] },
       ],
     });
-    // 给第一个任务充裕的墙钟（30s），消除慢速 VM 上排队断言前被 turnTimeoutMs=800 提前超时释放槽位的竞态；
-    // 第二个任务继续使用默认 turnTimeoutMs=800 验证取消补位后的墙钟超时与重试 resume。
-    const t1 = (
-      await b.d.orchestrator.directDispatch({
-        projectId: 'demo',
-        title: '一',
-        brief: '1',
-        employeeId: 'dev',
-        wallClockMs: 30_000,
-      })
-    ).task.id;
+    // 全局 turnTimeoutMs=30s 保证慢速 VM 上 t1 绝不会在排队断言前提前超时释放槽位；
+    // t2 单独传 wallClockMs=800（受 <= turnTimeoutMs 钳位）验证取消补位后的墙钟超时与重试 resume。
+    const t1 = (await b.post('/api/direct-dispatch', { projectId: 'demo', title: '一', brief: '1', employeeId: 'dev' })).json.task.id;
     await t1Started;
     await b.waitFor('t1 运行', taskIs(b, t1, 'RUNNING'));
-    const t2 = (await b.post('/api/direct-dispatch', { projectId: 'demo', title: '二', brief: '2', employeeId: 'dev' })).json.task.id;
+    const t2 = (
+      await b.d.orchestrator.directDispatch({
+        projectId: 'demo',
+        title: '二',
+        brief: '2',
+        employeeId: 'dev',
+        wallClockMs: 800,
+      })
+    ).task.id;
     await new Promise((res) => setTimeout(res, 100));
     assert.equal((await b.task(t1)).state, 'RUNNING', '第一个任务仍在占用唯一并发槽');
     assert.equal((await b.task(t2)).state, 'QUEUED', '全局并发 1，第二个任务必须排队');
