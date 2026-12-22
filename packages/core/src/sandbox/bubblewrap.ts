@@ -424,22 +424,27 @@ export function buildBubblewrapArgs(
   );
 
   const maskedDirs: string[] = [];
-  const maskDeniedList = (pathsToMask: readonly string[]): void => {
+  const maskedFiles = new Set<string>();
+  const maskDeniedList = (
+    pathsToMask: readonly string[],
+    currentReExposedRoots: readonly string[],
+  ): void => {
     for (const d of pathsToMask) {
       if (d === worktreeReal) continue;
-      if (maskedDirs.some((m) => isSameOrInside(d, m))) continue;
+      if (isHiddenByMask(d, maskedDirs, currentReExposedRoots)) continue;
       if (!existsFn(d)) continue;
       if (isDirectoryFn(d)) {
         bwrapArgs.push('--tmpfs', d);
         maskedDirs.push(d);
       } else {
         bwrapArgs.push('--ro-bind', '/dev/null', d);
+        maskedFiles.add(d);
       }
     }
   };
 
   // 先遮蔽 Worktree 外的受保护目录（含 ~/.xkeel）
-  maskDeniedList(outerDeniedRead);
+  maskDeniedList(outerDeniedRead, []);
 
   // 再挂载 Worktree（使其在位于 ~/.xkeel/worktrees/<id> 或 /tmp 下时仍可用）
   if (policy.worktreeWritable === false) {
@@ -448,20 +453,47 @@ export function buildBubblewrapArgs(
     bwrapArgs.push('--bind', worktreeReal, worktreeReal);
   }
 
-  // 若存在位于 Worktree 内部的禁读路径，置于 Worktree 挂载之后遮蔽
-  maskDeniedList(innerWorktreeDeniedRead);
+  // 若存在位于 Worktree 内部的禁读路径，置于 Worktree 挂载之后遮蔽（基于已重新暴露的 worktreeReal 判定）
+  maskDeniedList(innerWorktreeDeniedRead, [worktreeReal]);
 
   // 挂载经安全校验的隔离可读写目录（可穿透运行态目录 tmpfs 遮蔽）
   for (const iso of isolatedRW) {
     bwrapArgs.push('--bind', iso, iso);
   }
 
-  // 最后覆盖显式禁写路径为只读（跳过已被 tmpfs 彻底隐藏且未重新暴露的路径，防穿透泄露）
+  // 最后覆盖显式禁写路径为只读（跳过已被 tmpfs 或 /dev/null 彻底遮蔽的路径，防穿透或覆盖泄露）
   const reExposedRoots = [worktreeReal, ...isolatedRW];
+  const appliedDeniedWriteDirs: string[] = [];
   for (const p of sortByDepth(explicitDeniedWrite)) {
     if (!existsFn(p)) continue;
+    if (maskedFiles.has(p)) continue;
     if (isHiddenByMask(p, maskedDirs, reExposedRoots)) continue;
     bwrapArgs.push('--ro-bind', p, p);
+    if (isDirectoryFn(p)) {
+      appliedDeniedWriteDirs.push(p);
+    }
+  }
+
+  // 若某个 deniedWritePaths 目录覆盖了其下敏感禁读路径，须在所有目录 --ro-bind 后恢复子路径遮蔽
+  if (appliedDeniedWriteDirs.length > 0) {
+    const shadowedDeniedRead = sortByDepth(
+      deniedRead.filter(
+        (d) =>
+          d !== worktreeReal &&
+          appliedDeniedWriteDirs.some((dw) => isSameOrInside(d, dw) && d !== dw),
+      ),
+    );
+    const remaskedDirs: string[] = [];
+    for (const d of shadowedDeniedRead) {
+      if (remaskedDirs.some((m) => isSameOrInside(d, m))) continue;
+      if (!existsFn(d)) continue;
+      if (isDirectoryFn(d)) {
+        bwrapArgs.push('--tmpfs', d);
+        remaskedDirs.push(d);
+      } else {
+        bwrapArgs.push('--ro-bind', '/dev/null', d);
+      }
+    }
   }
 
   bwrapArgs.push('--setenv', 'TMPDIR', runTmpReal, '--chdir', worktreeReal, '--', bin, ...args);

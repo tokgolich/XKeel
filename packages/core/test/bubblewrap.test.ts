@@ -371,6 +371,110 @@ describe('buildBubblewrapArgs 参数构造与安全边界', () => {
     );
   });
 
+  it('回归防绕过：Worktree 位于 ~/.xkeel/worktrees 下时，Worktree 内部禁读目录与文件仍正确遮蔽', () => {
+    const wtInXkeel = '/home/dev/.xkeel/worktrees/task-1';
+    const secretDir = `${wtInXkeel}/.secret`;
+    const secretNested = `${secretDir}/nested.txt`;
+    const secretFile = `${wtInXkeel}/.env.secret`;
+    const lockedInsideWt = `${wtInXkeel}/readonly.json`;
+
+    const existingDirs = new Set(['/home/dev/.xkeel', wtInXkeel, secretDir]);
+    const existingFiles = new Set([secretNested, secretFile, lockedInsideWt]);
+
+    const args = buildBubblewrapArgs(
+      {
+        worktree: wtInXkeel,
+        homeDir: '/home/dev',
+        network: 'none',
+        extraDeniedReadDirs: [secretDir, secretNested, secretFile],
+        deniedWritePaths: [secretNested, secretFile, lockedInsideWt],
+      },
+      '/tmp/xkeel-sbx-nested-wt',
+      '/bin/sh',
+      ['-c', 'true'],
+      {
+        realpathFn: identityRealpath,
+        existsFn: (p) => existingDirs.has(p) || existingFiles.has(p),
+        isDirectoryFn: (p) => existingDirs.has(p),
+      },
+    );
+
+    const xkeelMaskIdx = findFlagSeq(args, ['--tmpfs', '/home/dev/.xkeel']);
+    const wtBindIdx = findFlagSeq(args, ['--bind', wtInXkeel, wtInXkeel]);
+    const innerDirMaskIdx = findFlagSeq(args, ['--tmpfs', secretDir]);
+    const innerFileMaskIdx = findFlagSeq(args, ['--ro-bind', '/dev/null', secretFile]);
+    const lockedRoIdx = findFlagSeq(args, ['--ro-bind', lockedInsideWt, lockedInsideWt]);
+
+    assert.ok(xkeelMaskIdx >= 0, '外层 ~/.xkeel 应被 --tmpfs 遮蔽');
+    assert.ok(wtBindIdx > xkeelMaskIdx, 'Worktree 应在 ~/.xkeel 遮蔽后重新绑定');
+    assert.ok(innerDirMaskIdx > wtBindIdx, 'Worktree 内禁读目录必须在 --bind worktree 后被 --tmpfs 遮蔽');
+    assert.ok(innerFileMaskIdx > wtBindIdx, 'Worktree 内禁读单文件必须在 --bind worktree 后被 /dev/null 遮蔽');
+    // 已被内层 --tmpfs / /dev/null 遮蔽的路径不得被 deniedWritePaths 重新 --ro-bind 暴露
+    assert.equal(findFlagSeq(args, ['--ro-bind', secretNested, secretNested]), -1);
+    assert.equal(findFlagSeq(args, ['--ro-bind', secretFile, secretFile]), -1);
+    // Worktree 内普通禁写文件（非禁读）仍正常锁定只读
+    assert.ok(lockedRoIdx > wtBindIdx, 'Worktree 内非禁读的 deniedWritePaths 仍应锁定只读');
+  });
+
+  it('回归防绕过：被 /dev/null 遮蔽的敏感单文件同时在 deniedWritePaths 中不得被末尾 --ro-bind 覆盖暴露，父目录 ro-bind 亦不冲掉子遮蔽', () => {
+    const existingDirs = new Set(['/home/dev/.claude', '/home/dev/.config', '/home/dev/.config/gh']);
+    const existingFiles = new Set([
+      '/home/dev/.netrc',
+      '/home/dev/.claude/.credentials.json',
+      '/home/dev/.gemini/config/mcp_config.json',
+    ]);
+
+    const args = buildBubblewrapArgs(
+      {
+        worktree: '/workspace/app',
+        homeDir: '/home/dev',
+        network: 'all',
+        extraWritableDirs: ['/home/dev/.claude'],
+        extraDeniedReadDirs: ['/home/dev/.gemini/config/mcp_config.json'],
+        deniedWritePaths: [
+          '/home/dev/.netrc',
+          '/home/dev/.claude/.credentials.json',
+          '/home/dev/.gemini/config/mcp_config.json',
+          '/home/dev/.claude',
+          '/home/dev/.config',
+        ],
+      },
+      '/tmp/xkeel-sbx-file-dw',
+      '/bin/sh',
+      ['-c', 'true'],
+      {
+        realpathFn: identityRealpath,
+        existsFn: (p) => existingDirs.has(p) || existingFiles.has(p),
+        isDirectoryFn: (p) => existingDirs.has(p),
+      },
+    );
+
+    // 三个被 /dev/null 遮蔽的敏感单文件均不得再被 --ro-bind <p> <p> 覆盖暴露明文
+    for (const f of ['/home/dev/.netrc', '/home/dev/.claude/.credentials.json', '/home/dev/.gemini/config/mcp_config.json']) {
+      assert.ok(findFlagSeq(args, ['--ro-bind', '/dev/null', f]) >= 0, `${f} 应被 /dev/null 遮蔽`);
+      assert.equal(findFlagSeq(args, ['--ro-bind', f, f]), -1, `${f} 不得被末尾 --ro-bind 重新暴露明文`);
+    }
+
+    // 父目录被 deniedWritePaths --ro-bind 后，其下敏感子目录与子文件必须在其后保持遮蔽
+    const claudeRoIdx = findFlagSeq(args, ['--ro-bind', '/home/dev/.claude', '/home/dev/.claude']);
+    const configRoIdx = findFlagSeq(args, ['--ro-bind', '/home/dev/.config', '/home/dev/.config']);
+    assert.ok(claudeRoIdx >= 0 && configRoIdx >= 0);
+
+    // 查找最后一次遮蔽位置，确认晚于父目录 --ro-bind
+    let lastCredMaskIdx = -1;
+    let lastGhMaskIdx = -1;
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === '--ro-bind' && args[i + 1] === '/dev/null' && args[i + 2] === '/home/dev/.claude/.credentials.json') {
+        lastCredMaskIdx = i;
+      }
+      if (args[i] === '--tmpfs' && args[i + 1] === '/home/dev/.config/gh') {
+        lastGhMaskIdx = i;
+      }
+    }
+    assert.ok(lastCredMaskIdx > claudeRoIdx, '父目录 --ro-bind 后须重新确保 .credentials.json 的 /dev/null 遮蔽生效');
+    assert.ok(lastGhMaskIdx > configRoIdx, '父目录 --ro-bind 后须重新确保 .config/gh 的 --tmpfs 遮蔽生效');
+  });
+
   it('isolatedReadWriteDirs 防绕过边界：仅放行合规叶子缓存路径，拒绝 home 根目录/凭据目录/deniedWritePaths/非法形态', () => {
     const deps: BubblewrapDeps = {
       realpathFn: identityRealpath,

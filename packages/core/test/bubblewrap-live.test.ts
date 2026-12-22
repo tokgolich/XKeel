@@ -208,18 +208,24 @@ describe('Linux bubblewrap 真实内核隔离实测（AC-2）', () => {
     }
     const innerWt = path.join(home, '.xkeel', 'worktrees', 'task-1');
     const otherWt = path.join(home, '.xkeel', 'worktrees', 'task-2');
+    const innerSecretDir = path.join(innerWt, '.secret');
+    const innerSecretFile = path.join(innerWt, '.env.secret');
     const sbxCache = path.join(home, '.xkeel', 'project-caches', 'proj-1', 'sandboxed');
     const unsbxCache = path.join(home, '.xkeel', 'project-caches', 'proj-1', 'unsandboxed');
     const toolDir = path.join(home, '.tool');
     const lockedFile = path.join(toolDir, 'settings.json');
+    const netrcFile = path.join(home, '.netrc');
 
     mkdirSync(innerWt, { recursive: true });
     mkdirSync(otherWt, { recursive: true });
+    mkdirSync(innerSecretDir, { recursive: true });
     mkdirSync(sbxCache, { recursive: true });
     mkdirSync(unsbxCache, { recursive: true });
     mkdirSync(toolDir, { recursive: true });
 
     writeFileSync(path.join(innerWt, 'own.txt'), 'OWN_OK');
+    writeFileSync(path.join(innerSecretDir, 'token.txt'), MARKER);
+    writeFileSync(innerSecretFile, MARKER);
     writeFileSync(path.join(otherWt, 'theirs.txt'), MARKER);
     writeFileSync(path.join(unsbxCache, 'secret.txt'), MARKER);
     writeFileSync(lockedFile, '{"locked":true}');
@@ -234,6 +240,9 @@ describe('Linux bubblewrap 真实内核隔离实测（AC-2）', () => {
         `(cat ${JSON.stringify(path.join(home, '.xkeel', 'sentinel'))} || echo DENIED_SENTINEL)`,
         `(cat ${JSON.stringify(path.join(otherWt, 'theirs.txt'))} || echo DENIED_OTHER_WT)`,
         `(cat ${JSON.stringify(path.join(unsbxCache, 'secret.txt'))} || echo DENIED_UNSBX_CACHE)`,
+        `(cat ${JSON.stringify(path.join(innerSecretDir, 'token.txt'))} || echo DENIED_INNER_SECRET_DIR)`,
+        `cat ${JSON.stringify(innerSecretFile)}`,
+        `cat ${JSON.stringify(netrcFile)}`,
       ].join(' && '),
       {
         policy: {
@@ -241,7 +250,8 @@ describe('Linux bubblewrap 真实内核隔离实测（AC-2）', () => {
           homeDir: home,
           network: 'none',
           extraWritableDirs: [toolDir],
-          deniedWritePaths: [lockedFile],
+          extraDeniedReadDirs: [innerSecretDir, innerSecretFile],
+          deniedWritePaths: [lockedFile, innerSecretFile, netrcFile],
           isolatedReadWriteDirs: [sbxCache],
         },
         env: { PATH: PATH_ENV, HOME: home },
@@ -255,6 +265,7 @@ describe('Linux bubblewrap 真实内核隔离实测（AC-2）', () => {
     assert.match(r.stdout, /DENIED_SENTINEL/);
     assert.match(r.stdout, /DENIED_OTHER_WT/);
     assert.match(r.stdout, /DENIED_UNSBX_CACHE/);
+    assert.match(r.stdout, /DENIED_INNER_SECRET_DIR/);
     assert.equal(r.stdout.includes(MARKER), false);
     assert.equal(readFileSync(path.join(innerWt, 'new.txt'), 'utf8'), 'written\n');
     assert.equal(readFileSync(path.join(sbxCache, 'pkg.tgz'), 'utf8'), 'cached\n');
