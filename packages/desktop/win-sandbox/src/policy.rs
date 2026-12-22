@@ -587,40 +587,24 @@ pub fn parse_and_validate_policy(json_text: &str) -> Result<ValidatedPolicy, Str
     let mut writable_dirs = Vec::with_capacity(raw.writable_dirs.len());
     for p in &raw.writable_dirs {
         let norm = normalize_windows_abs_path(p, "writableDirs")?;
-        if is_windows_root(&norm) {
-            return Err(format!(
-                "writableDirs must not contain filesystem root: {norm}"
-            ));
-        }
-        if is_windows_protected_system_path(&norm) {
-            return Err(format!(
-                "writableDirs must not target Windows system directory: {norm}"
-            ));
-        }
-        for dw in &denied_write_paths {
-            if win_path_is_same_or_inside(&norm, dw) {
-                return Err(format!(
-                    "writableDirs entry {norm} conflicts with deniedWritePaths {dw}"
-                ));
-            }
-        }
-        for dr in &denied_read_dirs {
-            if win_path_eq(&norm, dr) {
-                return Err(format!(
-                    "writableDirs entry {norm} conflicts with deniedReadDirs {dr}"
-                ));
-            }
-            if win_path_is_same_or_inside(&norm, dr)
-                && !is_allowed_runtime_subdir_under_denied(&norm, dr, &cwd)
-            {
-                return Err(format!(
-                    "writableDirs entry {norm} must not be inside deniedReadDirs {dr}"
-                ));
-            }
-        }
+        validate_writable_entry_against_denied(
+            &norm,
+            &cwd,
+            &denied_read_dirs,
+            &denied_write_paths,
+        )?;
         writable_dirs.push(norm);
     }
     let writable_dirs = dedup_paths_ci(writable_dirs);
+
+    // 即使 cwd 不在 writableDirs（只读轮次），也不得作为凭据目录的父目录（如 C:\Users\dev\AppData）
+    for dr in &denied_read_dirs {
+        if is_credential_denied_root(dr) && win_path_is_same_or_inside(dr, &cwd) {
+            return Err(format!(
+                "cwd {cwd} must not contain protected credential directory {dr}"
+            ));
+        }
+    }
 
     let env_block_utf16 = match &raw.env {
         Some(map) => Some(build_utf16_env_block(map)?),
@@ -644,35 +628,71 @@ pub fn parse_and_validate_policy(json_text: &str) -> Result<ValidatedPolicy, Str
     })
 }
 
-/// 校验运行期 canonicalize 后的真实目标路径在写标签操作前依然满足安全边界（防符号链接/挂载点 TOCTOU）。
+/// 校验单个规范化可写目录不越界、不与禁写/禁读目录冲突，且不得作为禁读目录的父目录（如 `AppData` / `.config`）。
+pub fn validate_writable_entry_against_denied(
+    norm: &str,
+    cwd: &str,
+    denied_read_dirs: &[String],
+    denied_write_paths: &[String],
+) -> Result<(), String> {
+    if is_windows_root(norm) {
+        return Err(format!(
+            "writableDirs must not contain filesystem root: {norm}"
+        ));
+    }
+    if is_windows_protected_system_path(norm) {
+        return Err(format!(
+            "writableDirs must not target Windows system directory: {norm}"
+        ));
+    }
+    for dw in denied_write_paths {
+        if win_path_is_same_or_inside(norm, dw) {
+            return Err(format!(
+                "writableDirs entry {norm} conflicts with deniedWritePaths {dw}"
+            ));
+        }
+    }
+    let is_cwd = win_path_eq(norm, cwd);
+    for dr in denied_read_dirs {
+        if win_path_eq(norm, dr) {
+            return Err(format!(
+                "writableDirs entry {norm} conflicts with deniedReadDirs {dr}"
+            ));
+        }
+        if win_path_is_same_or_inside(norm, dr)
+            && !is_allowed_runtime_subdir_under_denied(norm, dr, cwd)
+        {
+            return Err(format!(
+                "writableDirs entry {norm} must not be inside deniedReadDirs {dr}"
+            ));
+        }
+        // 禁止将任何 deniedReadDirs 的父目录（如 C:\Users\dev\AppData、C:\Users\dev\.config）设为可写；
+        // 对 cwd 仅允许包含项目内非凭据额外禁读目录（由 win32.rs 回护），绝不允许包含凭据目录。
+        if win_path_is_same_or_inside(dr, norm) && (!is_cwd || is_credential_denied_root(dr)) {
+            return Err(format!(
+                "writableDirs entry {norm} must not be a parent of deniedReadDirs {dr}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 校验运行期 canonicalize 后的真实目标路径在写标签操作前依然满足安全边界（防符号链接/挂载点/8.3 短路径 TOCTOU）。
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn validate_canonical_writable_target(
     canonical_raw: &str,
-    policy: &ValidatedPolicy,
+    canonical_cwd: &str,
+    denied_read_dirs: &[String],
+    denied_write_paths: &[String],
 ) -> Result<String, String> {
     let norm = normalize_windows_abs_path(canonical_raw, "canonicalWritableTarget")?;
-    if is_windows_root(&norm) || is_windows_protected_system_path(&norm) {
-        return Err(format!(
-            "refusing to lower integrity on root or system path: {norm}"
-        ));
-    }
-    for dw in &policy.denied_write_paths {
-        if win_path_is_same_or_inside(&norm, dw) {
-            return Err(format!(
-                "refusing to lower integrity on deniedWritePath: {norm}"
-            ));
-        }
-    }
-    for dr in &policy.denied_read_dirs {
-        if win_path_eq(&norm, dr)
-            || (win_path_is_same_or_inside(&norm, dr)
-                && !is_allowed_runtime_subdir_under_denied(&norm, dr, &policy.cwd))
-        {
-            return Err(format!(
-                "refusing to lower integrity on deniedReadDir: {norm}"
-            ));
-        }
-    }
+    validate_writable_entry_against_denied(
+        &norm,
+        canonical_cwd,
+        denied_read_dirs,
+        denied_write_paths,
+    )
+    .map_err(|msg| format!("refusing to lower integrity: {msg}"))?;
     Ok(norm)
 }
 
@@ -859,6 +879,11 @@ mod tests {
             r"C:\Users\dev\.xkeel\project-caches\proj-1",
             r"C:\Users\dev\.claude\settings.json",
             r"C:\Users\dev\.claude\settings.json\sub",
+            // 禁止将任何 deniedReadDirs 的父目录（如 AppData / AppData\Roaming / .config）降级为 Low Integrity
+            r"C:\Users\dev",
+            r"C:\Users\dev\AppData",
+            r"C:\Users\dev\AppData\Roaming",
+            r"C:\Users\dev\.config",
         ] {
             let json = serde_json::json!({
                 "mode": "run",
@@ -866,7 +891,12 @@ mod tests {
                 "bin": r"C:\Windows\System32\cmd.exe",
                 "args": [],
                 "writableDirs": [bad_writable],
-                "deniedReadDirs": [r"C:\Users\dev\.xkeel", r"C:\Users\dev\.ssh"],
+                "deniedReadDirs": [
+                    r"C:\Users\dev\.xkeel",
+                    r"C:\Users\dev\.ssh",
+                    r"C:\Users\dev\.config\gh",
+                    r"C:\Users\dev\AppData\Roaming\Microsoft\Credentials"
+                ],
                 "deniedWritePaths": [r"C:\Users\dev\.claude\settings.json"],
                 "network": "none"
             })
@@ -1035,13 +1065,29 @@ mod tests {
     #[test]
     fn validates_canonical_writable_target_against_symlink_escape() {
         let policy = parse_and_validate_policy(&valid_policy_json()).expect("policy");
-        assert!(validate_canonical_writable_target(r"\\?\C:\repo\worktree", &policy).is_ok());
-        assert!(validate_canonical_writable_target(r"\\?\C:\Windows\System32", &policy).is_err());
-        assert!(validate_canonical_writable_target(r"\\?\C:\Users\dev\.ssh", &policy).is_err());
         assert!(validate_canonical_writable_target(
-            r"\\?\C:\Users\dev\.claude\settings.json",
-            &policy
+            r"\\?\C:\repo\worktree",
+            &policy.cwd,
+            &policy.denied_read_dirs,
+            &policy.denied_write_paths,
         )
-        .is_err());
+        .is_ok());
+        for bad in [
+            r"\\?\C:\Windows\System32",
+            r"\\?\C:\Users\dev\.ssh",
+            r"\\?\C:\Users\dev\.claude\settings.json",
+            r"\\?\C:\Users\dev",
+        ] {
+            assert!(
+                validate_canonical_writable_target(
+                    bad,
+                    &policy.cwd,
+                    &policy.denied_read_dirs,
+                    &policy.denied_write_paths,
+                )
+                .is_err(),
+                "expected canonical target to be rejected: {bad}"
+            );
+        }
     }
 }

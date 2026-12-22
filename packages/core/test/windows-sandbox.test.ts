@@ -438,7 +438,18 @@ describe('buildWindowsSandboxPolicy 路径归一化与安全防绕过', () => {
       );
     }
 
-    for (const badExtra of ['C:\\', 'C:\\Windows', 'C:\\Program Files\\Node', 'C:\\Users', 'C:\\Users\\dev']) {
+    for (const badExtra of [
+      'C:\\',
+      'C:\\Windows',
+      'C:\\Program Files\\Node',
+      'C:\\Users',
+      'C:\\Users\\dev',
+      'C:\\Users\\dev\\AppData',
+      'c:\\users\\DEV\\appdata\\roaming',
+      'C:\\Users\\dev\\AppData\\Local',
+      'C:\\Users\\dev\\.config',
+      'C:\\Users\\dev\\.claude',
+    ]) {
       assert.throws(
         () =>
           buildWindowsSandboxPolicy(
@@ -456,6 +467,22 @@ describe('buildWindowsSandboxPolicy 路径归一化与安全防绕过', () => {
         `extraWritableDirs 应拒绝 ${badExtra}`,
       );
     }
+
+    assert.throws(
+      () =>
+        buildWindowsSandboxPolicy(
+          {
+            worktree: 'C:\\Users\\dev\\AppData',
+            homeDir: 'C:\\Users\\dev',
+            network: 'none',
+          },
+          'C:\\Users\\dev\\AppData\\Local\\Temp\\run',
+          'C:\\Windows\\System32\\cmd.exe',
+          [],
+          strictDeps,
+        ),
+      /受保护凭据目录/,
+    );
 
     // 真实文件系统软链逃逸测试（在当前宿主机临时目录下验证 realpath 阻断指向 ~/.ssh 的符号链接）
     if (process.platform !== 'win32') {

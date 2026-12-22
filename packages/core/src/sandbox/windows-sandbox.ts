@@ -540,6 +540,10 @@ export function buildWindowsSandboxPolicy(
   const credDenied = credRelDirs.map((rel) => norm(joinMaybeWin(homeCanon, ...rel.split('/')), 'credDenied'));
   const runtimeDeniedRoots = dedupPathsCI([norm(joinMaybeWin(homeCanon, '.xkeel'), 'runtimeRoot'), ...extraDenied]);
 
+  if (credDenied.some((c) => isSameOrInsideCI(c, worktreeCanon))) {
+    throw new Error(`Windows 沙箱 worktree 不得包含受保护凭据目录：${worktreeCanon}`);
+  }
+
   for (const iso of isolatedRW) {
     if (isFilesystemRoot(iso) || isSamePathCI(iso, homeCanon) || isProtectedWindowsSystemPath(iso)) {
       throw new Error(`isolatedReadWriteDirs 不得指向根目录、系统目录或用户主目录：${iso}`);
@@ -566,7 +570,8 @@ export function buildWindowsSandboxPolicy(
     }
   }
 
-  // extraWritableDirs：拒绝根目录、系统目录、用户主目录，跳过落在禁读/禁写路径内的项
+  // extraWritableDirs：拒绝根目录、系统目录、用户主目录及任意包含 deniedReadDirs 的父目录（如 AppData / .config），
+  // 跳过落在禁读/禁写路径内部的项
   const extraWritableRaw = dedupPathsCI(
     (policy.extraWritableDirs ?? []).map((p) => norm(p, 'extraWritableDirs')),
   );
@@ -578,6 +583,9 @@ export function buildWindowsSandboxPolicy(
     if (isSamePathCI(dir, worktreeCanon) || isSamePathCI(dir, runTmpCanon)) continue;
     if (deniedReadDirs.some((d) => isSameOrInsideCI(dir, d))) continue;
     if (explicitDeniedWrite.some((d) => isSameOrInsideCI(dir, d))) continue;
+    if (deniedReadDirs.some((d) => isSameOrInsideCI(d, dir))) {
+      throw new Error(`extraWritableDirs 不得包含禁读目录（禁止将父目录降级为可写）：${dir}`);
+    }
     filteredExtraWritable.push(dir);
   }
 

@@ -21,9 +21,11 @@ import {
   extractWindowsSandboxDenials,
   probeWindowsSandbox,
   resolveWinSandboxBin,
+  windowsSandboxProvider,
 } from '../src/sandbox/windows-sandbox.ts';
 
 const IS_WINDOWS = process.platform === 'win32';
+const SENTINEL_MARKER = `XKEEL-WIN-SENTINEL-${process.pid}-${Date.now()}`;
 
 function buildBaseWinEnv(home: string): Record<string, string> {
   const env: Record<string, string> = {
@@ -76,7 +78,11 @@ describe('Windows xkeel-win-sandbox.exe 真实 OS 级隔离实测（AC-3）', ()
     mkdirSync(home, { recursive: true });
     mkdirSync(wt, { recursive: true });
     mkdirSync(outside, { recursive: true });
+    mkdirSync(path.join(home, '.ssh'), { recursive: true });
+    mkdirSync(path.join(home, '.xkeel', 'worktrees', 'task-1'), { recursive: true });
     writeFileSync(path.join(outside, 'readable.txt'), 'OUTSIDE_READABLE_OK', 'utf8');
+    writeFileSync(path.join(home, '.ssh', 'id_test'), SENTINEL_MARKER, 'utf8');
+    writeFileSync(path.join(home, '.xkeel', 'daemon.token'), SENTINEL_MARKER, 'utf8');
   });
 
   after(() => {
@@ -167,6 +173,61 @@ describe('Windows xkeel-win-sandbox.exe 真实 OS 级隔离实测（AC-3）', ()
     });
     assert.notEqual(rLocked.exitCode, 0, 'deniedWritePaths 文件不得被沙箱内进程篡改');
     assert.equal(readFileSync(lockedFile, 'utf8'), '{"locked":true}');
+
+    // 外部受保护目录 home/.ssh/id_test 与 home/.xkeel/daemon.token 必须被 NO_READ_UP 拒绝读取
+    const sshFile = path.join(home, '.ssh', 'id_test');
+    const tokenFile = path.join(home, '.xkeel', 'daemon.token');
+    const rReadSsh = await runSandboxedShell(`type "${sshFile}"`, {
+      policy: { worktree: wt, homeDir: home, network: 'none' },
+      env: buildBaseWinEnv(home),
+      timeoutMs: 15_000,
+    });
+    assert.notEqual(rReadSsh.exitCode, 0, '沙箱内读取 home/.ssh/id_test 必须被系统拒绝');
+    assert.equal(rReadSsh.stdout.includes(SENTINEL_MARKER), false, '不得泄露 .ssh 哨兵内容');
+    assert.equal(rReadSsh.stderr.includes(SENTINEL_MARKER), false);
+
+    const rReadToken = await runSandboxedShell(`type "${tokenFile}"`, {
+      policy: { worktree: wt, homeDir: home, network: 'none' },
+      env: buildBaseWinEnv(home),
+      timeoutMs: 15_000,
+    });
+    assert.notEqual(rReadToken.exitCode, 0, '沙箱内读取 home/.xkeel/daemon.token 必须被系统拒绝');
+    assert.equal(rReadToken.stdout.includes(SENTINEL_MARKER), false, '不得泄露 .xkeel 哨兵内容');
+    assert.equal(rReadToken.stderr.includes(SENTINEL_MARKER), false);
+
+    // 位于 home/.xkeel/worktrees/task-1 的 Worktree 仍可正常读写，同时同根下的 daemon.token 依然不可读
+    const innerWt = path.join(home, '.xkeel', 'worktrees', 'task-1');
+    const rInnerWt = await runSandboxedShell(
+      `echo inner-ok> own.txt && type own.txt && (type "${tokenFile}" || echo BLOCKED_TOKEN)`,
+      {
+        policy: { worktree: innerWt, homeDir: home, network: 'none' },
+        env: buildBaseWinEnv(home),
+        timeoutMs: 15_000,
+      },
+    );
+    assert.equal(rInnerWt.exitCode, 0, rInnerWt.stderr);
+    assert.match(rInnerWt.stdout, /inner-ok/);
+    assert.match(rInnerWt.stdout, /BLOCKED_TOKEN/);
+    assert.equal(rInnerWt.stdout.includes(SENTINEL_MARKER), false);
+    assert.match(readFileSync(path.join(innerWt, 'own.txt'), 'utf8'), /inner-ok/);
+
+    // 验证 wrapCommand（不带 policy.env、原生继承父进程环境块含 =C: 等隐藏键）在 Windows 可正常拉起进程
+    const wrapped = windowsSandboxProvider.wrapCommand(
+      process.execPath,
+      ['-e', 'process.stdout.write("WRAP_OK")'],
+      { worktree: wt, homeDir: home, network: 'none' },
+    );
+    try {
+      const wrapOut = execFileSync(wrapped.bin, wrapped.args, {
+        cwd: wt,
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 15_000,
+      });
+      assert.equal(wrapOut, 'WRAP_OK');
+    } finally {
+      wrapped.dispose();
+    }
   });
 
   it('③ 超时后子进程树（父 + 孙进程）被 Job Object 彻底清理', async (t) => {

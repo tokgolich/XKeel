@@ -41,10 +41,10 @@ pub fn get_power_status_json() -> Result<String, SandboxExecError> {
 mod imp {
     use super::SandboxExecError;
     use crate::policy::{
-        build_utf16_env_block, format_power_status_json, validate_canonical_writable_target,
-        win_path_eq, win_path_is_same_or_inside, ValidatedPolicy,
+        format_power_status_json, is_windows_protected_system_path, is_windows_root,
+        normalize_windows_abs_path, validate_canonical_writable_target, win_path_eq,
+        win_path_is_same_or_inside, ValidatedPolicy,
     };
-    use std::collections::BTreeMap;
     use std::ffi::c_void;
     use std::mem;
     use std::path::Path;
@@ -545,16 +545,94 @@ mod imp {
         Ok(())
     }
 
-    /// 仅对明确列入 `writableDirs` 且通过真实路径二次校验的已存在目录施加 Low Integrity 与当前用户写权限，
-    /// 并对落在 `writableDirs` 内部的 `deniedWritePaths` / `deniedReadDirs` 显式回护为受保护的 Medium Integrity。
+    /// 将已存在的 Windows 路径解析为真实规范路径（展开 8.3 短路径、符号链接与目录 junction），不存在时返回 None。
+    fn canonicalize_existing_win_path(
+        raw: &str,
+        field_name: &str,
+    ) -> Result<Option<String>, SandboxExecError> {
+        let path_obj = Path::new(raw);
+        if !path_obj.exists() {
+            return Ok(None);
+        }
+        let canon = std::fs::canonicalize(path_obj).map_err(|e| {
+            SandboxExecError::Error(format!("failed to canonicalize {field_name} {raw}: {e}"))
+        })?;
+        let canon_str = canon.to_str().ok_or_else(|| {
+            SandboxExecError::Error(format!(
+                "{field_name} canonical path is not valid UTF-8: {raw}"
+            ))
+        })?;
+        let norm =
+            normalize_windows_abs_path(canon_str, field_name).map_err(SandboxExecError::Denied)?;
+        Ok(Some(norm))
+    }
+
+    /// 严格三段式完整性标签编排（统一基于 canonicalize 后的真实路径，彻底消除 8.3 短路径与 junction 绕过）：
+    /// 1. 先对所有已存在且非根/非系统/非 cwd 的 `deniedReadDirs` 施加 `MEDIUM + (NO_WRITE_UP | NO_READ_UP)`，
+    ///    阻断 Low Integrity 进程读取 `~/.xkeel` / `~/.ssh` 等凭据与运行态目录（Medium/High 宿主进程不受影响）；
+    /// 2. 再对通过二次安全校验的已存在 `writableDirs` 施加当前用户 Modify DACL 与显式 `LOW + NO_WRITE_UP`
+    ///    （显式 ACE 优先于父目录继承，确保 `.xkeel\worktrees\<id>` 与隔离缓存可写；若只读 `cwd` 位于禁读运行态目录下，
+    ///    显式回置为 `MEDIUM + NO_WRITE_UP` 以保证只读可用且不可写）；
+    /// 3. 最后对落在任意 `applied_writable` 内部的 `deniedWritePaths` / `deniedReadDirs` 显式回护为 Medium Integrity。
     fn prepare_writable_labels(
         policy: &ValidatedPolicy,
         user_sid: PSID,
     ) -> Result<(), SandboxExecError> {
+        let canon_cwd = canonicalize_existing_win_path(&policy.cwd, "cwd")?.ok_or_else(|| {
+            SandboxExecError::Error(format!("cwd directory does not exist: {}", policy.cwd))
+        })?;
+
+        let mut all_denied_read: Vec<String> = policy.denied_read_dirs.clone();
+        let mut existing_denied_read: Vec<String> = Vec::new();
+        for dr in &policy.denied_read_dirs {
+            if let Some(canon_dr) = canonicalize_existing_win_path(dr, "deniedReadDirs")? {
+                if !all_denied_read.iter().any(|p| win_path_eq(p, &canon_dr)) {
+                    all_denied_read.push(canon_dr.clone());
+                }
+                if !existing_denied_read
+                    .iter()
+                    .any(|p| win_path_eq(p, &canon_dr))
+                {
+                    existing_denied_read.push(canon_dr);
+                }
+            }
+        }
+
+        let mut all_denied_write: Vec<String> = policy.denied_write_paths.clone();
+        let mut existing_denied_write: Vec<String> = Vec::new();
+        for dw in &policy.denied_write_paths {
+            if let Some(canon_dw) = canonicalize_existing_win_path(dw, "deniedWritePaths")? {
+                if !all_denied_write.iter().any(|p| win_path_eq(p, &canon_dw)) {
+                    all_denied_write.push(canon_dw.clone());
+                }
+                if !existing_denied_write
+                    .iter()
+                    .any(|p| win_path_eq(p, &canon_dw))
+                {
+                    existing_denied_write.push(canon_dw);
+                }
+            }
+        }
+
+        // 第 1 步：对所有已存在的外部 deniedReadDirs 施加 MEDIUM + NO_WRITE_UP | NO_READ_UP
+        for canon_dr in &existing_denied_read {
+            if is_windows_root(canon_dr)
+                || is_windows_protected_system_path(canon_dr)
+                || win_path_eq(canon_dr, &canon_cwd)
+            {
+                continue;
+            }
+            apply_mandatory_label(
+                canon_dr,
+                MEDIUM_INTEGRITY_SID,
+                SYSTEM_MANDATORY_LABEL_NO_WRITE_UP | SYSTEM_MANDATORY_LABEL_NO_READ_UP,
+            )?;
+        }
+
+        // 第 2 步：对已存在且通过真实路径二次校验的 writableDirs 施加当前用户写 DACL 与显式 LOW + NO_WRITE_UP
         let mut applied_writable: Vec<String> = Vec::new();
         for dir in &policy.writable_dirs {
-            let path_obj = Path::new(dir);
-            if !path_obj.exists() {
+            let Some(canon_dir) = canonicalize_existing_win_path(dir, "writableDirs")? else {
                 // 若 cwd 被列入 writableDirs 但不存在，严格 fail-closed；其余可选缓存目录不存在时跳过
                 if win_path_eq(dir, &policy.cwd) {
                     return Err(SandboxExecError::Error(format!(
@@ -562,17 +640,14 @@ mod imp {
                     )));
                 }
                 continue;
-            }
-            let canon = std::fs::canonicalize(path_obj).map_err(|e| {
-                SandboxExecError::Error(format!("failed to canonicalize writableDir {dir}: {e}"))
-            })?;
-            let canon_str = canon.to_str().ok_or_else(|| {
-                SandboxExecError::Error(format!(
-                    "writableDir canonical path is not valid UTF-8: {dir}"
-                ))
-            })?;
-            let safe_target = validate_canonical_writable_target(canon_str, policy)
-                .map_err(SandboxExecError::Denied)?;
+            };
+            let safe_target = validate_canonical_writable_target(
+                &canon_dir,
+                &canon_cwd,
+                &all_denied_read,
+                &all_denied_write,
+            )
+            .map_err(SandboxExecError::Denied)?;
 
             ensure_user_write_dacl(&safe_target, user_sid)?;
             apply_mandatory_label(
@@ -580,36 +655,53 @@ mod imp {
                 LOW_INTEGRITY_SID,
                 SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
             )?;
-            applied_writable.push(safe_target);
+            if !applied_writable
+                .iter()
+                .any(|w| win_path_eq(w, &safe_target))
+            {
+                applied_writable.push(safe_target);
+            }
         }
 
-        // 若某些 deniedWritePaths 位于已降级为 Low Integrity 的 writableDirs 内部，
-        // 显式以 Medium Integrity 锁定（显式 Mandatory Label ACE 优先于父目录继承）。
-        for dw in &policy.denied_write_paths {
+        // 若 cwd 为只读（不在 applied_writable 中）且位于已施加 NO_READ_UP 的运行态禁读目录之下（如 .xkeel\worktrees\<id>），
+        // 显式赋予 MEDIUM + NO_WRITE_UP（不含 NO_READ_UP），保证只读轮次可读但不可写。
+        let cwd_is_writable = applied_writable.iter().any(|w| win_path_eq(w, &canon_cwd));
+        if !cwd_is_writable
+            && existing_denied_read.iter().any(|dr| {
+                win_path_is_same_or_inside(&canon_cwd, dr) && !win_path_eq(&canon_cwd, dr)
+            })
+        {
+            apply_mandatory_label(
+                &canon_cwd,
+                MEDIUM_INTEGRITY_SID,
+                SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
+            )?;
+        }
+
+        // 第 3 步：回护落在已降级为 Low Integrity 的 writableDirs 内部的 deniedWritePaths 与 deniedReadDirs
+        for canon_dw in &existing_denied_write {
             let inside_writable = applied_writable
                 .iter()
-                .any(|w| win_path_is_same_or_inside(dw, w) && !win_path_eq(dw, w));
-            if inside_writable && Path::new(dw).exists() {
+                .any(|w| win_path_is_same_or_inside(canon_dw, w) && !win_path_eq(canon_dw, w));
+            if inside_writable {
                 apply_mandatory_label(
-                    dw,
+                    canon_dw,
                     MEDIUM_INTEGRITY_SID,
                     SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
                 )?;
             }
         }
 
-        // 若某些 deniedReadDirs 位于已降级为 Low Integrity 的 writableDirs 内部（且非 cwd 自身），
-        // 显式以 Medium Integrity (NO_WRITE_UP | NO_READ_UP) 锁定。
-        for dr in &policy.denied_read_dirs {
-            if win_path_eq(dr, &policy.cwd) {
+        for canon_dr in &existing_denied_read {
+            if win_path_eq(canon_dr, &canon_cwd) {
                 continue;
             }
             let inside_writable = applied_writable
                 .iter()
-                .any(|w| win_path_is_same_or_inside(dr, w) && !win_path_eq(dr, w));
-            if inside_writable && Path::new(dr).exists() {
+                .any(|w| win_path_is_same_or_inside(canon_dr, w) && !win_path_eq(canon_dr, w));
+            if inside_writable {
                 apply_mandatory_label(
-                    dr,
+                    canon_dr,
                     MEDIUM_INTEGRITY_SID,
                     SYSTEM_MANDATORY_LABEL_NO_WRITE_UP | SYSTEM_MANDATORY_LABEL_NO_READ_UP,
                 )?;
@@ -628,14 +720,6 @@ mod imp {
         }
     }
 
-    fn resolve_env_block(policy: &ValidatedPolicy) -> Result<Vec<u16>, SandboxExecError> {
-        if let Some(block) = &policy.env_block_utf16 {
-            return Ok(block.clone());
-        }
-        let current_env: BTreeMap<String, String> = std::env::vars().collect();
-        build_utf16_env_block(&current_env).map_err(SandboxExecError::Error)
-    }
-
     pub fn run_sandboxed(policy: &ValidatedPolicy) -> Result<u32, SandboxExecError> {
         if !Path::new(&policy.cwd).is_dir() {
             return Err(SandboxExecError::Error(format!(
@@ -652,7 +736,6 @@ mod imp {
         let bin_wide = to_wide_null(&policy.bin);
         let mut cmdline_wide = to_wide_null(&policy.command_line);
         let cwd_wide = to_wide_null(&policy.cwd);
-        let env_block = resolve_env_block(policy)?;
 
         let mut startup_info: STARTUPINFOW = unsafe { mem::zeroed() };
         startup_info.cb = mem::size_of::<STARTUPINFOW>() as u32;
@@ -662,7 +745,15 @@ mod imp {
         startup_info.hStdError = valid_std_handle(STD_ERROR_HANDLE);
 
         let mut proc_info: PROCESS_INFORMATION = unsafe { mem::zeroed() };
-        let creation_flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
+        // 当策略未提供 env 时传 lpEnvironment = NULL 且不设 CREATE_UNICODE_ENVIRONMENT，
+        // 由 Windows 内核原生继承父进程环境块（避免 =C: / =ExitCode 等系统隐藏键被二次编码拦截）。
+        let (creation_flags, env_ptr) = match &policy.env_block_utf16 {
+            Some(block) => (
+                CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                block.as_ptr().cast::<c_void>(),
+            ),
+            None => (CREATE_SUSPENDED | CREATE_NO_WINDOW, ptr::null()),
+        };
 
         let created = unsafe {
             CreateProcessAsUserW(
@@ -673,7 +764,7 @@ mod imp {
                 ptr::null(),
                 TRUE,
                 creation_flags,
-                env_block.as_ptr().cast::<c_void>(),
+                env_ptr,
                 cwd_wide.as_ptr(),
                 &startup_info,
                 &mut proc_info,
