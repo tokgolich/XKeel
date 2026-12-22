@@ -5,13 +5,22 @@
  * ③ env 白名单不泄露宿主敏感变量。
  */
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { after, before, describe, it } from 'node:test';
 
-import { PUSH_DISABLED_URL, disablePushForWorktree, isWorktreeClean, runGit, sanitizedEnv } from '../src/git/safe-git.ts';
+import {
+  GIT_ENV_ALLOWLIST,
+  PUSH_DISABLED_URL,
+  disablePushForWorktree,
+  isWorktreeClean,
+  resolveDisabledHooksPath,
+  runGit,
+  sanitizedEnv,
+  splitGitLines,
+} from '../src/git/safe-git.ts';
 
 const ID = { GIT_AUTHOR_NAME: 'xkeel-test', GIT_AUTHOR_EMAIL: 'test@xkeel.invalid', GIT_COMMITTER_NAME: 'xkeel-test', GIT_COMMITTER_EMAIL: 'test@xkeel.invalid' };
 
@@ -85,5 +94,80 @@ describe('safe-git（RFC §6.2-2 / §6.2-5）', () => {
   it('env 白名单不继承宿主敏感变量', () => {
     const env = sanitizedEnv({ PATH: '/usr/bin', HOME: '/h', GITHUB_TOKEN: 'x', AWS_SECRET_ACCESS_KEY: 'y', XKEEL_SESSION: 'z' });
     assert.deepEqual(Object.keys(env).sort(), ['HOME', 'PATH']);
+  });
+
+  it('AC-4：sanitizedEnv 大小写不敏感匹配白名单并保留 Windows 必需系统变量，仍丢弃敏感凭据', () => {
+    for (const winKey of ['SystemRoot', 'ComSpec', 'PATHEXT', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP']) {
+      assert.ok(GIT_ENV_ALLOWLIST.includes(winKey), `GIT_ENV_ALLOWLIST 应包含 ${winKey}`);
+    }
+    const env = sanitizedEnv({
+      Path: 'C:\\Windows\\System32;C:\\Program Files\\Git\\cmd',
+      systemroot: 'C:\\Windows',
+      COMSPEC: 'C:\\Windows\\System32\\cmd.exe',
+      pathext: '.COM;.EXE;.BAT;.CMD',
+      userprofile: 'C:\\Users\\boss',
+      appdata: 'C:\\Users\\boss\\AppData\\Roaming',
+      localappdata: 'C:\\Users\\boss\\AppData\\Local',
+      temp: 'C:\\Temp',
+      tmp: 'C:\\Temp',
+      GITHUB_TOKEN: 'secret-gh',
+      AWS_SECRET_ACCESS_KEY: 'secret-aws',
+      XKEEL_SESSION: 'secret-session',
+    });
+    assert.equal(env.PATH, 'C:\\Windows\\System32;C:\\Program Files\\Git\\cmd');
+    assert.equal(env.SystemRoot, 'C:\\Windows');
+    assert.equal(env.ComSpec, 'C:\\Windows\\System32\\cmd.exe');
+    assert.equal(env.PATHEXT, '.COM;.EXE;.BAT;.CMD');
+    assert.equal(env.USERPROFILE, 'C:\\Users\\boss');
+    assert.equal(env.APPDATA, 'C:\\Users\\boss\\AppData\\Roaming');
+    assert.equal(env.LOCALAPPDATA, 'C:\\Users\\boss\\AppData\\Local');
+    assert.equal(env.TEMP, 'C:\\Temp');
+    assert.equal(env.TMP, 'C:\\Temp');
+    assert.equal(env.GITHUB_TOKEN, undefined);
+    assert.equal(env.AWS_SECRET_ACCESS_KEY, undefined);
+    assert.equal(env.XKEEL_SESSION, undefined);
+
+    // 精确大小写匹配优先于不同大小写键名
+    const exactPref = sanitizedEnv({ PATH: '/exact', Path: '/fallback' });
+    assert.equal(exactPref.PATH, '/exact');
+  });
+
+  it('AC-4：splitGitLines 统一剥离 CRLF / CR、跳过空行并保留 porcelain 状态前导空格', () => {
+    assert.deepEqual(splitGitLines('origin\r\nupstream\r\n'), ['origin', 'upstream']);
+    assert.deepEqual(splitGitLines('a\nb\r\nc\r\r\n\n   \r\n'), ['a', 'b', 'c']);
+    assert.deepEqual(splitGitLines(' M src/a.ts\r\n?? new.ts\r\n'), [' M src/a.ts', '?? new.ts']);
+    assert.deepEqual(splitGitLines(''), []);
+    assert.deepEqual(splitGitLines('\r\n\r\n'), []);
+  });
+
+  it('AC-4：resolveDisabledHooksPath 在 POSIX 返回 /dev/null，在非 POSIX 懒创建/复用只读空目录且真实禁用 git 钩子', () => {
+    assert.equal(resolveDisabledHooksPath('darwin'), '/dev/null');
+    assert.equal(resolveDisabledHooksPath('linux'), '/dev/null');
+
+    // 默认调用在 win32 下懒创建并复用同一只读空目录
+    const cached1 = resolveDisabledHooksPath('win32');
+    const cached2 = resolveDisabledHooksPath('win32');
+    assert.equal(cached1, cached2);
+    assert.ok(lstatSync(cached1).isDirectory() && !lstatSync(cached1).isSymbolicLink());
+    assert.deepEqual(readdirSync(cached1), []);
+
+    // 自定义基目录：验证真实 git 传入该空 hooksPath 同样完全禁用 .husky/post-merge
+    const customBase = mkdtempSync(path.join(root, 'hooks-base-'));
+    const emptyHooksDir = resolveDisabledHooksPath('win32', customBase);
+    try {
+      assert.ok(lstatSync(emptyHooksDir).isDirectory() && !lstatSync(emptyHooksDir).isSymbolicLink());
+      assert.deepEqual(readdirSync(emptyHooksDir), []);
+
+      const winHooksWt = path.join(root, 'integration-empty-hooks');
+      plainGit(main, 'worktree', 'add', '-q', winHooksWt, '-b', 'xkeel/plan-empty-hooks', 'main');
+      plainGit(winHooksWt, '-c', `core.hooksPath=${emptyHooksDir}`, 'merge', '-q', '--no-ff', '--no-edit', 'xkeel/task-1');
+      assert.ok(existsSync(path.join(winHooksWt, 'feature.txt')), '空 hooksPath 合并成功');
+      assert.ok(!existsSync(sentinel), '使用非 POSIX 空 hooksPath 时不得执行员工钩子');
+    } finally {
+      try {
+        chmodSync(emptyHooksDir, 0o700);
+      } catch {}
+      rmSync(customBase, { recursive: true, force: true });
+    }
   });
 });

