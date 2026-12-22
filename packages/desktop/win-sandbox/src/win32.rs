@@ -1,3 +1,4 @@
+#[cfg(not(windows))]
 use crate::policy::ValidatedPolicy;
 
 /// 沙箱策略/权限拒绝或超时退出的约定错误类型。
@@ -61,13 +62,14 @@ mod imp {
         TRUSTEE_IS_USER, TRUSTEE_W,
     };
     use windows_sys::Win32::Security::{
-        AddMandatoryAce, CreateRestrictedToken, GetLengthSid, GetTokenInformation, InitializeAcl,
-        SetTokenInformation, TokenDefaultDacl, TokenIntegrityLevel, TokenUser, ACL, ACL_REVISION,
-        CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE,
-        LABEL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID,
-        SID_AND_ATTRIBUTES, SYSTEM_MANDATORY_LABEL_ACE, TOKEN_ADJUST_DEFAULT,
-        TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE,
-        TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
+        AclSizeInformation, AddMandatoryAce, CreateRestrictedToken, EqualSid, GetAce,
+        GetAclInformation, GetLengthSid, GetTokenInformation, InitializeAcl, IsValidSid,
+        SetTokenInformation, TokenDefaultDacl, TokenIntegrityLevel, TokenUser, ACE_HEADER, ACL,
+        ACL_REVISION, ACL_SIZE_INFORMATION, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION,
+        DISABLE_MAX_PRIVILEGE, INHERITED_ACE, LABEL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE,
+        PSECURITY_DESCRIPTOR, PSID, SID_AND_ATTRIBUTES, SYSTEM_MANDATORY_LABEL_ACE,
+        TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL,
+        TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::System::Console::{
         GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -82,7 +84,8 @@ mod imp {
         SYSTEM_POWER_STATUS,
     };
     use windows_sys::Win32::System::SystemServices::{
-        SE_GROUP_INTEGRITY, SYSTEM_MANDATORY_LABEL_NO_READ_UP, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
+        SE_GROUP_INTEGRITY, SYSTEM_MANDATORY_LABEL_ACE_TYPE, SYSTEM_MANDATORY_LABEL_NO_READ_UP,
+        SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
     };
     use windows_sys::Win32::System::Threading::{
         CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
@@ -159,6 +162,75 @@ mod imp {
         fn drop(&mut self) {
             unsafe {
                 SetThreadExecutionState(ES_CONTINUOUS);
+            }
+        }
+    }
+
+    enum RestoreLabelSpec {
+        /// 原路径无显式/继承 Mandatory Integrity Label（Windows 隐式 Medium）：退出时显式恢复为标准 Medium + NO_WRITE_UP。
+        MediumDefault,
+        /// 原路径带有非 Low 的 Mandatory Integrity Label（如继承自 `.xkeel` 的 Medium + NO_READ_UP 或 High）：按原 SID 与策略掩码还原。
+        Custom { sid_words: Vec<u32>, policy: u32 },
+    }
+
+    enum CurrentMandatoryLabel {
+        Low,
+        Other(RestoreLabelSpec),
+    }
+
+    struct RestoreLabelEntry {
+        path: String,
+        spec: RestoreLabelSpec,
+    }
+
+    /// RAII 守卫：沙箱子进程退出且 Job Object 关闭后自动将本次临时降级为 Low Integrity 的路径恢复原完整性级别，
+    /// 避免临时授权目录（如 `extraWritePaths` / `worktree`）永久残留 Low Integrity 导致后续只读轮次可写。
+    struct IntegrityLabelRestoreGuard {
+        entries: Vec<RestoreLabelEntry>,
+    }
+
+    impl IntegrityLabelRestoreGuard {
+        fn new() -> Self {
+            Self {
+                entries: Vec::new(),
+            }
+        }
+
+        fn push(&mut self, path: String, spec: RestoreLabelSpec) {
+            if !self.entries.iter().any(|e| win_path_eq(&e.path, &path)) {
+                self.entries.push(RestoreLabelEntry { path, spec });
+            }
+        }
+    }
+
+    impl Drop for IntegrityLabelRestoreGuard {
+        fn drop(&mut self) {
+            // 按路径长度升序（先父后子）恢复，避免父目录继承传播覆盖子目录原本更严的显式标签。
+            self.entries.sort_by_key(|e| e.path.len());
+            for entry in &mut self.entries {
+                if !Path::new(&entry.path).exists() {
+                    continue;
+                }
+                let res = match &mut entry.spec {
+                    RestoreLabelSpec::MediumDefault => apply_mandatory_label(
+                        &entry.path,
+                        MEDIUM_INTEGRITY_SID,
+                        SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
+                    ),
+                    RestoreLabelSpec::Custom { sid_words, policy } => {
+                        let sid_ptr: PSID = sid_words.as_mut_ptr().cast::<c_void>();
+                        apply_mandatory_label_with_sid(&entry.path, sid_ptr, *policy)
+                    }
+                };
+                if let Err(err) = res {
+                    let detail = match err {
+                        SandboxExecError::Denied(msg) | SandboxExecError::Error(msg) => msg,
+                    };
+                    eprintln!(
+                        "[xkeel-win-sandbox] warning: failed to restore integrity label for {}: {detail}",
+                        entry.path
+                    );
+                }
             }
         }
     }
@@ -407,14 +479,13 @@ mod imp {
     }
 
     /// 对指定路径施加显式 Mandatory Integrity Label（仅使用 LABEL_SECURITY_INFORMATION，普通用户无需 SeSecurityPrivilege 即可生效且显式 ACE 优先于父目录继承）。
-    fn apply_mandatory_label(
+    fn apply_mandatory_label_with_sid(
         target_path: &str,
-        sid_str: &str,
+        sid: PSID,
         mandatory_policy: u32,
     ) -> Result<(), SandboxExecError> {
         let is_dir = Path::new(target_path).is_dir();
-        let sid = string_to_sid(sid_str)?;
-        let sid_len = unsafe { GetLengthSid(sid.raw()) } as usize;
+        let sid_len = unsafe { GetLengthSid(sid) } as usize;
         let raw_size = mem::size_of::<ACL>() + mem::size_of::<SYSTEM_MANDATORY_LABEL_ACE>()
             - mem::size_of::<u32>()
             + sid_len;
@@ -435,15 +506,8 @@ mod imp {
         } else {
             0
         };
-        let ace_ok = unsafe {
-            AddMandatoryAce(
-                acl_ptr,
-                ACL_REVISION,
-                ace_flags,
-                mandatory_policy,
-                sid.raw(),
-            )
-        };
+        let ace_ok =
+            unsafe { AddMandatoryAce(acl_ptr, ACL_REVISION, ace_flags, mandatory_policy, sid) };
         if ace_ok == FALSE {
             return Err(SandboxExecError::Error(format!(
                 "AddMandatoryAce failed for {target_path} (win32 error {})",
@@ -469,6 +533,132 @@ mod imp {
             )));
         }
         Ok(())
+    }
+
+    fn apply_mandatory_label(
+        target_path: &str,
+        sid_str: &str,
+        mandatory_policy: u32,
+    ) -> Result<(), SandboxExecError> {
+        let sid = string_to_sid(sid_str)?;
+        apply_mandatory_label_with_sid(target_path, sid.raw(), mandatory_policy)
+    }
+
+    /// 在将可写目标临时降级为 Low Integrity 之前查询其现有 Mandatory Integrity Label：
+    /// - 若当前生效标签已是 `LOW_INTEGRITY_SID`，返回 `Ok(None)`（原即为 Low，退出时无需改动）；
+    /// - 若无显式/继承标签（Windows 隐式 Medium），返回 `Ok(Some(RestoreLabelSpec::MediumDefault))`；
+    /// - 若存在其他非 Low 标签（如继承自 `.xkeel` 的 Medium + NO_READ_UP 或 High），保存其原 SID 与策略掩码供退出还原。
+    fn query_mandatory_label_restore_target(
+        target_path: &str,
+        low_sid: PSID,
+    ) -> Result<Option<RestoreLabelSpec>, SandboxExecError> {
+        let wide_path = to_wide_null(target_path);
+        let mut raw_sacl: *mut ACL = ptr::null_mut();
+        let mut raw_sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                wide_path.as_ptr(),
+                SE_FILE_OBJECT,
+                LABEL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut raw_sacl,
+                &mut raw_sd,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(SandboxExecError::Error(format!(
+                "GetNamedSecurityInfoW(LABEL) failed for {target_path} (win32 error {status})"
+            )));
+        }
+        let _sd_guard = LocalAllocGuard::new(raw_sd);
+
+        if raw_sacl.is_null() {
+            return Ok(Some(RestoreLabelSpec::MediumDefault));
+        }
+
+        let mut size_info: ACL_SIZE_INFORMATION = unsafe { mem::zeroed() };
+        let info_ok = unsafe {
+            GetAclInformation(
+                raw_sacl.cast_const(),
+                ptr::from_mut(&mut size_info).cast::<c_void>(),
+                mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            )
+        };
+        if info_ok == FALSE {
+            return Err(SandboxExecError::Error(format!(
+                "GetAclInformation(LABEL) failed for {target_path} (win32 error {})",
+                last_error()
+            )));
+        }
+
+        let min_ace_size = mem::size_of::<SYSTEM_MANDATORY_LABEL_ACE>();
+        let sid_offset = min_ace_size - mem::size_of::<u32>();
+        let mut explicit_label: Option<CurrentMandatoryLabel> = None;
+        let mut inherited_label: Option<CurrentMandatoryLabel> = None;
+
+        for idx in 0..size_info.AceCount {
+            let mut ace_ptr: *mut c_void = ptr::null_mut();
+            let ace_ok = unsafe { GetAce(raw_sacl.cast_const(), idx, &mut ace_ptr) };
+            if ace_ok == FALSE || ace_ptr.is_null() {
+                continue;
+            }
+            let header = unsafe { &*(ace_ptr.cast::<ACE_HEADER>()) };
+            if u32::from(header.AceType) != SYSTEM_MANDATORY_LABEL_ACE_TYPE {
+                continue;
+            }
+            let ace_size = usize::from(header.AceSize);
+            if ace_size < min_ace_size {
+                continue;
+            }
+            let label_ace = ace_ptr.cast::<SYSTEM_MANDATORY_LABEL_ACE>();
+            let mask = unsafe { (*label_ace).Mask };
+            let sid_ptr: PSID =
+                unsafe { ptr::addr_of_mut!((*label_ace).SidStart).cast::<c_void>() };
+            if unsafe { IsValidSid(sid_ptr) } == FALSE {
+                continue;
+            }
+            let sid_len = unsafe { GetLengthSid(sid_ptr) } as usize;
+            if sid_len == 0 || sid_offset.saturating_add(sid_len) > ace_size {
+                continue;
+            }
+
+            let label = if unsafe { EqualSid(sid_ptr, low_sid) != FALSE } {
+                CurrentMandatoryLabel::Low
+            } else {
+                let words = sid_len.div_ceil(mem::size_of::<u32>());
+                let mut sid_words = vec![0u32; words];
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        sid_ptr.cast::<u8>(),
+                        sid_words.as_mut_ptr().cast::<u8>(),
+                        sid_len,
+                    );
+                }
+                CurrentMandatoryLabel::Other(RestoreLabelSpec::Custom {
+                    sid_words,
+                    policy: mask,
+                })
+            };
+
+            let is_explicit = (u32::from(header.AceFlags) & INHERITED_ACE) == 0;
+            if is_explicit {
+                explicit_label = Some(label);
+                break;
+            }
+            if inherited_label.is_none() {
+                inherited_label = Some(label);
+            }
+        }
+
+        match explicit_label.or(inherited_label) {
+            None => Ok(Some(RestoreLabelSpec::MediumDefault)),
+            Some(CurrentMandatoryLabel::Low) => Ok(None),
+            Some(CurrentMandatoryLabel::Other(spec)) => Ok(Some(spec)),
+        }
     }
 
     /// 确保当前用户自身 SID 对已授权的 `writableDirs` 具备显式 Modify 权限，
@@ -577,6 +767,7 @@ mod imp {
     fn prepare_writable_labels(
         policy: &ValidatedPolicy,
         user_sid: PSID,
+        restore_guard: &mut IntegrityLabelRestoreGuard,
     ) -> Result<(), SandboxExecError> {
         let canon_cwd = canonicalize_existing_win_path(&policy.cwd, "cwd")?.ok_or_else(|| {
             SandboxExecError::Error(format!("cwd directory does not exist: {}", policy.cwd))
@@ -629,8 +820,8 @@ mod imp {
             )?;
         }
 
-        // 第 2 步：对已存在且通过真实路径二次校验的 writableDirs 施加当前用户写 DACL 与显式 LOW + NO_WRITE_UP
-        let mut applied_writable: Vec<String> = Vec::new();
+        // 第 2a 步：先收集全部已存在且通过真实路径二次校验的去重 writableDirs
+        let mut writable_targets: Vec<String> = Vec::new();
         for dir in &policy.writable_dirs {
             let Some(canon_dir) = canonicalize_existing_win_path(dir, "writableDirs")? else {
                 // 若 cwd 被列入 writableDirs 但不存在，严格 fail-closed；其余可选缓存目录不存在时跳过
@@ -649,18 +840,36 @@ mod imp {
             )
             .map_err(SandboxExecError::Denied)?;
 
-            ensure_user_write_dacl(&safe_target, user_sid)?;
-            apply_mandatory_label(
-                &safe_target,
-                LOW_INTEGRITY_SID,
-                SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
-            )?;
-            if !applied_writable
+            if !writable_targets
                 .iter()
                 .any(|w| win_path_eq(w, &safe_target))
             {
-                applied_writable.push(safe_target);
+                writable_targets.push(safe_target);
             }
+        }
+
+        // 第 2b 步：在修改任意目录完整性标签之前先快照当前标签，避免父目录降级后的继承传播误判子目录原本即为 Low
+        let low_sid = string_to_sid(LOW_INTEGRITY_SID)?;
+        let mut planned_restores: Vec<(String, Option<RestoreLabelSpec>)> =
+            Vec::with_capacity(writable_targets.len());
+        for target in writable_targets {
+            let restore_spec = query_mandatory_label_restore_target(&target, low_sid.raw())?;
+            planned_restores.push((target, restore_spec));
+        }
+
+        // 第 2c 步：对已校验的 writableDirs 施加当前用户写 DACL 与显式 LOW + NO_WRITE_UP，并立即登记 RAII 恢复守卫
+        let mut applied_writable: Vec<String> = Vec::with_capacity(planned_restores.len());
+        for (safe_target, restore_spec) in planned_restores {
+            ensure_user_write_dacl(&safe_target, user_sid)?;
+            apply_mandatory_label_with_sid(
+                &safe_target,
+                low_sid.raw(),
+                SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
+            )?;
+            if let Some(spec) = restore_spec {
+                restore_guard.push(safe_target.clone(), spec);
+            }
+            applied_writable.push(safe_target);
         }
 
         // 若 cwd 为只读（不在 applied_writable 中）且位于已施加 NO_READ_UP 的运行态禁读目录之下（如 .xkeel\worktrees\<id>），
@@ -728,10 +937,13 @@ mod imp {
             )));
         }
 
+        // 最先声明 RAII 标签恢复守卫，确保无论正常退出、超时还是提前错误返回，
+        // 都在子进程退出及 Job Object 关闭（KILL_ON_JOB_CLOSE）之后再恢复目录完整性标签。
+        let mut label_restore_guard = IntegrityLabelRestoreGuard::new();
         let job = create_sandbox_job()?;
         let (restricted_token, user_buf) = create_low_integrity_restricted_token()?;
         let user_sid = token_user_sid_ptr(&user_buf);
-        prepare_writable_labels(policy, user_sid)?;
+        prepare_writable_labels(policy, user_sid, &mut label_restore_guard)?;
 
         let bin_wide = to_wide_null(&policy.bin);
         let mut cmdline_wide = to_wide_null(&policy.command_line);

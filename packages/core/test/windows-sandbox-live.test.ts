@@ -7,7 +7,8 @@
  *   ② Worktree 外普通宿主目录写入被系统拒绝（Low Integrity / ACL 生效），worktreeWritable=false 与 deniedWritePaths 生效；
  *   ③ 超时后子进程树（父 cmd.exe + 孙 node.exe）被 Job Object（KILL_ON_JOB_CLOSE）彻底清理，无孤儿存活；
  *   ④ `--power-status` 返回严格 JSON `{"acOnline": true | false | null}`；
- *   ⑤ `--sleep-guard --watch-pid <pid>` 随被监听进程退出自动释放退出 0。
+ *   ⑤ `--sleep-guard --watch-pid <pid>` 随被监听进程退出自动释放退出 0；
+ *   ⑥ `extraWritableDirs` 与可写 Worktree 退出后自动恢复完整性标签，不向后续只读沙箱残留 Low Integrity 写权限。
  */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -321,5 +322,91 @@ describe('Windows xkeel-win-sandbox.exe 真实 OS 级隔离实测（AC-3）', ()
       });
     });
     assert.equal(guardExit.code, 0, guardExit.stderr);
+  });
+
+  it('⑥ extraWritableDirs 与可写 Worktree 退出后自动恢复完整性标签，后续只读沙箱不可写入', async (t) => {
+    if (!IS_WINDOWS) {
+      t.skip(`非 Windows 平台（${process.platform}），跳过真实 xkeel-win-sandbox.exe 集成测试`);
+      return;
+    }
+    const extraDir = path.join(root, 'extra-write-restore');
+    mkdirSync(extraDir, { recursive: true });
+    const empFile = path.join(extraDir, 'emp.txt');
+
+    // 1. 员工轮次显式授权 extraWritableDirs：[extraDir]，应允许写入
+    const rGrant = await runSandboxedShell(
+      `"${process.execPath}" -e "require('node:fs').writeFileSync(${JSON.stringify(empFile)}, 'EMP_OK', 'utf8')"`,
+      {
+        policy: { worktree: wt, homeDir: home, network: 'none', extraWritableDirs: [extraDir] },
+        env: buildBaseWinEnv(home),
+        timeoutMs: 15_000,
+      },
+    );
+    assert.equal(rGrant.exitCode, 0, rGrant.stderr);
+    assert.equal(readFileSync(empFile, 'utf8'), 'EMP_OK');
+
+    // 2. 紧接着以不含 extraDir 的只读沙箱运行：Windows 内核必须拒绝向 extraDir 新建或覆盖文件，同时仍保持只读可读
+    const roCmdFile = path.join(extraDir, 'ro-cmd.txt');
+    const roNodeFile = path.join(extraDir, 'ro-node.txt');
+
+    const rReadBack = await runSandboxedShell(`type "${empFile}"`, {
+      policy: { worktree: wt, homeDir: home, network: 'none', worktreeWritable: false },
+      env: buildBaseWinEnv(home),
+      timeoutMs: 15_000,
+    });
+    assert.equal(rReadBack.exitCode, 0, rReadBack.stderr);
+    assert.match(rReadBack.stdout, /EMP_OK/);
+
+    const rDenyCmd = await runSandboxedShell(`echo bad> "${roCmdFile}"`, {
+      policy: { worktree: wt, homeDir: home, network: 'none', worktreeWritable: false },
+      env: buildBaseWinEnv(home),
+      timeoutMs: 15_000,
+    });
+    assert.notEqual(rDenyCmd.exitCode, 0, '退出后已恢复完整性标签的 extraDir 不得被只读沙箱 cmd 写入');
+    assert.equal(existsSync(roCmdFile), false, '只读沙箱不得在曾授权的 extraDir 中新建文件');
+
+    const rDenyNode = await runSandboxedShell(
+      `"${process.execPath}" -e "require('node:fs').writeFileSync(${JSON.stringify(roNodeFile)}, 'bad')"`,
+      {
+        policy: { worktree: wt, homeDir: home, network: 'none', worktreeWritable: false },
+        env: buildBaseWinEnv(home),
+        timeoutMs: 15_000,
+      },
+    );
+    assert.notEqual(rDenyNode.exitCode, 0, '退出后已恢复完整性标签的 extraDir 不得被只读沙箱 Node 写入');
+    assert.equal(existsSync(roNodeFile), false);
+
+    const rDenyOverwrite = await runSandboxedShell(
+      `"${process.execPath}" -e "require('node:fs').writeFileSync(${JSON.stringify(empFile)}, 'TAMPERED')"`,
+      {
+        policy: { worktree: wt, homeDir: home, network: 'none', worktreeWritable: false },
+        env: buildBaseWinEnv(home),
+        timeoutMs: 15_000,
+      },
+    );
+    assert.notEqual(rDenyOverwrite.exitCode, 0, '只读沙箱不得篡改此前在 extraDir 中新建的文件');
+    assert.equal(readFileSync(empFile, 'utf8'), 'EMP_OK');
+
+    // 3. 同一 Worktree 先以可写运行再切换为 worktreeWritable=false 只读运行，同样不得残留 Low Integrity 写权限
+    const reusedWt = path.join(root, 'worktree-reused-ro');
+    mkdirSync(reusedWt, { recursive: true });
+    const rwFile = path.join(reusedWt, 'rw.txt');
+    const roLeakFile = path.join(reusedWt, 'ro-leak.txt');
+
+    const rRw = await runSandboxedShell(`echo rw-ok> "${rwFile}"`, {
+      policy: { worktree: reusedWt, homeDir: home, network: 'none', worktreeWritable: true },
+      env: buildBaseWinEnv(home),
+      timeoutMs: 15_000,
+    });
+    assert.equal(rRw.exitCode, 0, rRw.stderr);
+    assert.match(readFileSync(rwFile, 'utf8'), /rw-ok/);
+
+    const rRoAfterRw = await runSandboxedShell(`echo bad> "${roLeakFile}"`, {
+      policy: { worktree: reusedWt, homeDir: home, network: 'none', worktreeWritable: false },
+      env: buildBaseWinEnv(home),
+      timeoutMs: 15_000,
+    });
+    assert.notEqual(rRoAfterRw.exitCode, 0, '可写轮次退出后，同 Worktree 切为只读模式必须不可写');
+    assert.equal(existsSync(roLeakFile), false);
   });
 });
