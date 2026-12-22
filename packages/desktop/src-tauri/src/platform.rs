@@ -35,6 +35,8 @@ pub const CURRENT_ARCH: &str = std::env::consts::ARCH;
 
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+pub const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 
 /// 将 `std::env::consts::ARCH` 归一化为宿主桥接架构名（`arm64` / `x64`）
 #[cfg_attr(not(test), allow(dead_code))]
@@ -156,13 +158,22 @@ pub fn windows_explorer_path(system_root: Option<&str>) -> PathBuf {
     PathBuf::from(format!(r"{root}\explorer.exe"))
 }
 
-/// 构造 Windows `explorer.exe` 单参数 `/select,<stripped_path>`（参数数组，不经 Shell）。
+/// 构造 Windows `explorer.exe` 原始参数 `/select,"<stripped_path>"`（配合 `CommandExt::raw_arg` 使用）：
+/// 仅包裹路径部分以正确支持含空格路径，并严格拒绝 `"`、`\r`、`\n`、`\0`、其他控制字符及以 `\` 结尾的路径（防引号逃逸与注入）。
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-pub fn windows_reveal_arg(path: &Path) -> OsString {
+pub fn windows_reveal_raw_arg(path: &Path) -> Result<OsString, String> {
     let clean = strip_verbatim_prefix(path);
-    let mut arg = OsString::from("/select,");
-    arg.push(clean.as_os_str());
-    arg
+    let raw = clean
+        .to_str()
+        .ok_or_else(|| "路径包含无法编码的字符".to_string())?;
+    if raw.is_empty()
+        || raw.contains(['"', '\r', '\n', '\0'])
+        || raw.chars().any(char::is_control)
+        || raw.ends_with('\\')
+    {
+        return Err("路径包含非法字符或以反斜杠结尾，已拒绝定位".into());
+    }
+    Ok(OsString::from(format!("/select,\"{raw}\"")))
 }
 
 /// 构造 Windows `rundll32.exe` 绝对路径（`%SystemRoot%\System32\rundll32.exe`）。
@@ -229,10 +240,12 @@ pub fn reveal_path(path: &Path) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        let raw_arg = windows_reveal_raw_arg(&clean)?;
         let sys_root = std::env::var("SystemRoot").ok();
         let explorer = windows_explorer_path(sys_root.as_deref());
         let mut cmd = Command::new(explorer);
-        cmd.arg(windows_reveal_arg(&clean))
+        cmd.raw_arg(raw_arg)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -410,7 +423,9 @@ pub fn open_in_ide(ide_key: &str, path: &Path) -> Result<(), String> {
     {
         let _ = macos_app;
         let candidates = linux_ide_candidates(ide_key)?;
-        let search_path = std::env::var("PATH").unwrap_or_default();
+        let raw_path = std::env::var("PATH").unwrap_or_default();
+        let home = std::env::var("HOME").unwrap_or_default();
+        let search_path = crate::env::merge_path(&raw_path, &home);
         let bin = candidates
             .iter()
             .find_map(|name| crate::env::which(name, &search_path))
@@ -431,6 +446,7 @@ pub fn open_in_ide(ide_key: &str, path: &Path) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         let _ = macos_app;
         let local_app_data = std::env::var("LOCALAPPDATA").ok();
         let program_files = std::env::var("ProgramFiles").ok();
@@ -455,6 +471,7 @@ pub fn open_in_ide(ide_key: &str, path: &Path) -> Result<(), String> {
             .ok_or_else(|| format!("未找到 {label} 可执行文件（请确认已安装）"))?;
 
         let mut cmd = Command::new(&bin);
+        let mut interactive_console = false;
         if ide_key == "terminal" {
             let is_wt = bin
                 .file_name()
@@ -464,14 +481,18 @@ pub fn open_in_ide(ide_key: &str, path: &Path) -> Result<(), String> {
                 cmd.arg("-d").arg(&clean);
             } else {
                 cmd.current_dir(&clean);
+                cmd.creation_flags(CREATE_NEW_CONSOLE);
+                interactive_console = true;
             }
         } else {
             cmd.arg(&clean);
         }
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+        if !interactive_console {
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+        }
+        cmd.spawn()
             .map(|_| ())
             .map_err(|e| format!("无法启动 {label}：{e}"))
     }
@@ -599,9 +620,31 @@ mod tests {
             PathBuf::from(r"C:\Windows\explorer.exe")
         );
         assert_eq!(
-            windows_reveal_arg(Path::new(r"\\?\C:\Users\boss\repo")),
-            OsString::from(r"/select,C:\Users\boss\repo")
+            windows_reveal_raw_arg(Path::new(r"\\?\C:\Users\boss\repo")).unwrap(),
+            OsString::from(r#"/select,"C:\Users\boss\repo""#)
         );
+        assert_eq!(
+            windows_reveal_raw_arg(Path::new(r"\\?\C:\Users\John Doe\my repo")).unwrap(),
+            OsString::from(r#"/select,"C:\Users\John Doe\my repo""#)
+        );
+        assert_eq!(
+            windows_reveal_raw_arg(Path::new(r"\\?\UNC\srv\share\dir name")).unwrap(),
+            OsString::from(r#"/select,"\\srv\share\dir name""#)
+        );
+        for bad_path in [
+            "",
+            r#"C:\Users\boss\"evil"#,
+            "C:\\Users\\boss\rcalc",
+            "C:\\Users\\boss\ncalc",
+            "C:\\Users\\boss\0calc",
+            r"C:\Users\boss\repo\",
+            r"C:\",
+        ] {
+            assert!(
+                windows_reveal_raw_arg(Path::new(bad_path)).is_err(),
+                "必须拒绝非法或尾反斜杠定位路径：{bad_path:?}"
+            );
+        }
 
         assert_eq!(
             windows_rundll32_path(Some(r"C:\Windows")),

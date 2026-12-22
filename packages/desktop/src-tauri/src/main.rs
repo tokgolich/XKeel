@@ -938,16 +938,19 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("启动 XKeel 桌面壳失败");
 
-    app.run(|app, e| match e {
-        RunEvent::ExitRequested { api, .. } => {
-            if !shared(app).quitting.load(Ordering::SeqCst) {
-                api.prevent_exit();
-                quit_flow(app.clone());
+    app.run(|app, e| {
+        #[allow(clippy::single_match)]
+        match e {
+            RunEvent::ExitRequested { api, .. } => {
+                if !shared(app).quitting.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                    quit_flow(app.clone());
+                }
             }
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => show_main(app),
+            _ => {}
         }
-        #[cfg(target_os = "macos")]
-        RunEvent::Reopen { .. } => show_main(app),
-        _ => {}
     });
 }
 

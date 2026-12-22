@@ -60,6 +60,24 @@ const WINDOWS_BUNDLED_FILES: [&str; 5] = [
     "web/index.html",
 ];
 
+fn build_packaged_runtime(
+    runtime_dir: &Path,
+    home: &Path,
+    node_bin: &str,
+    is_windows: bool,
+) -> Runtime {
+    let runtime_dir = crate::platform::strip_verbatim_prefix(runtime_dir);
+    let home = crate::platform::strip_verbatim_prefix(home);
+    let win_sandbox = is_windows.then(|| runtime_dir.join(WIN_SANDBOX_BIN));
+    Runtime {
+        node: runtime_dir.join(node_bin),
+        entry: runtime_dir.join("daemon/main.mjs"),
+        cwd: home,
+        web_dir: Some(runtime_dir.join("web")),
+        win_sandbox,
+    }
+}
+
 fn packaged_with_files(
     runtime_dir: &Path,
     home: &Path,
@@ -67,17 +85,17 @@ fn packaged_with_files(
     node_bin: &str,
     is_windows: bool,
 ) -> Result<Runtime, String> {
+    let runtime_dir = crate::platform::strip_verbatim_prefix(runtime_dir);
+    let home = crate::platform::strip_verbatim_prefix(home);
     if let Some(missing) = required.iter().find(|f| !runtime_dir.join(f).is_file()) {
         return Err(format!("安装包不完整：缺少 runtime/{missing}"));
     }
-    let win_sandbox = is_windows.then(|| runtime_dir.join(WIN_SANDBOX_BIN));
-    Ok(Runtime {
-        node: runtime_dir.join(node_bin),
-        entry: runtime_dir.join("daemon/main.mjs"),
-        cwd: home.to_path_buf(),
-        web_dir: Some(runtime_dir.join("web")),
-        win_sandbox,
-    })
+    Ok(build_packaged_runtime(
+        &runtime_dir,
+        &home,
+        node_bin,
+        is_windows,
+    ))
 }
 
 /// 按目标平台校验安装包运行时目录（供跨平台单测直接覆盖 Windows fail-closed 与 Unix 路径）。
@@ -97,10 +115,12 @@ pub fn packaged(runtime_dir: &Path, home: &Path) -> Result<Runtime, String> {
 
 /// dev：本机 Node + 仓库源码
 pub fn from_repo(repo: &Path, node: PathBuf) -> Runtime {
+    let repo = crate::platform::strip_verbatim_prefix(repo);
+    let node = crate::platform::strip_verbatim_prefix(&node);
     Runtime {
         node,
         entry: repo.join("packages/daemon/src/main.ts"),
-        cwd: repo.to_path_buf(),
+        cwd: repo,
         web_dir: None,
         win_sandbox: None,
     }
@@ -171,6 +191,57 @@ mod tests {
         assert!(err.contains("node.exe"), "{err}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn packaged_runtime_strips_windows_verbatim_prefix_from_resource_dir_and_home() {
+        let rt = build_packaged_runtime(
+            Path::new(r"\\?\C:\Program Files\XKeel\runtime"),
+            Path::new(r"\\?\C:\Users\boss"),
+            "node.exe",
+            true,
+        );
+        assert_eq!(
+            rt.node,
+            PathBuf::from(r"C:\Program Files\XKeel\runtime").join("node.exe")
+        );
+        assert_eq!(
+            rt.entry,
+            PathBuf::from(r"C:\Program Files\XKeel\runtime").join("daemon/main.mjs")
+        );
+        assert_eq!(rt.cwd, PathBuf::from(r"C:\Users\boss"));
+        assert_eq!(
+            rt.web_dir,
+            Some(PathBuf::from(r"C:\Program Files\XKeel\runtime").join("web"))
+        );
+        assert_eq!(
+            rt.win_sandbox,
+            Some(PathBuf::from(r"C:\Program Files\XKeel\runtime").join(WIN_SANDBOX_BIN))
+        );
+        for p in [
+            rt.node.as_path(),
+            rt.entry.as_path(),
+            rt.cwd.as_path(),
+            rt.web_dir.as_deref().unwrap(),
+            rt.win_sandbox.as_deref().unwrap(),
+        ] {
+            assert!(
+                !p.to_string_lossy().starts_with(r"\\?\"),
+                "Runtime 路径不得携带 \\\\?\\ 前缀：{p:?}"
+            );
+        }
+
+        let unc = build_packaged_runtime(
+            Path::new(r"\\?\UNC\fileserver\share\XKeel\runtime"),
+            Path::new(r"\\?\UNC\fileserver\home\boss"),
+            "node.exe",
+            true,
+        );
+        assert_eq!(
+            unc.node,
+            PathBuf::from(r"\\fileserver\share\XKeel\runtime").join("node.exe")
+        );
+        assert_eq!(unc.cwd, PathBuf::from(r"\\fileserver\home\boss"));
     }
 
     #[test]
