@@ -7,6 +7,7 @@ export * from './adapters/contract.ts';
 export * from './adapters/stub-adapter.ts';
 export * from './sandbox/seatbelt.ts';
 export * from './sandbox/bubblewrap.ts';
+export * from './sandbox/windows-sandbox.ts';
 export * from './sandbox/provider.ts';
 export { runSandboxedShell } from './sandbox/provider.ts';
 export * from './sandbox/runners.ts';
