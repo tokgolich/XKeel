@@ -110,7 +110,7 @@ export const ProjectSchema = z
     /** 业务仓库绝对路径 */
     repo: z.string().refine((p) => path.isAbsolute(p), '必须是绝对路径'),
     targetBranch: z.string().min(1).max(200).default('main'),
-    /** 主管员工 id；不填则由总控担任 */
+    /** 主管员工 id；不填则由总控担任，没有总控时项目无主管（仍可直派） */
     manager: Id.optional(),
     /** managed：Daemon 在公司目录 workspaces/ 下托管的工作区；external：关联已有仓库 */
     kind: z.enum(['managed', 'external']).default('external'),
@@ -254,8 +254,8 @@ export interface AutomationEntry {
 }
 
 export type CompanyConfig = z.infer<typeof CompanySchema>;
-/** 加载后 manager 一定有值（未填时取总控） */
-export type ProjectConfig = Omit<z.infer<typeof ProjectSchema>, 'manager'> & { readonly manager: string };
+/** manager：未填时取协调 Agent（company.chief）；两者都没有时为 null，此时只能直派，不能新建计划 */
+export type ProjectConfig = Omit<z.infer<typeof ProjectSchema>, 'manager'> & { readonly manager: string | null };
 export type EmployeeConfig = z.infer<typeof EmployeeSchema>;
 export type RoleConfig = z.infer<typeof RoleSchema>;
 
@@ -483,13 +483,11 @@ export function loadCompanyConfig(companyDir: string, opts?: LoadCompanyConfigOp
 
   const projects = new Map<string, ProjectConfig>();
   for (const p of rawProjects.values()) {
-    const manager = p.manager ?? company?.chief;
+    const manager = p.manager ?? company?.chief ?? null;
+    const m = manager ? employees.get(manager) : undefined;
     if (!manager) {
-      issues.push(`projects/${p.id}.yaml：未指定主管，公司也没有总控`);
-      continue;
-    }
-    const m = employees.get(manager);
-    if (!m) issues.push(`projects/${p.id}.yaml：主管「${manager}」不在花名册中`);
+      // 没有协调 Agent：项目只支持直派，合法
+    } else if (!m) issues.push(`projects/${p.id}.yaml：主管「${manager}」不在花名册中`);
     else if (m.archived) issues.push(`projects/${p.id}.yaml：主管「${manager}」已归档`);
     else if (roles.size && !rolePerms(manager).includes('manage_plan')) issues.push(`projects/${p.id}.yaml：主管「${manager}」的岗位没有 manage_plan 权限`);
     validateProjectSandboxPaths(
@@ -530,6 +528,28 @@ function loadAutomations(dir: string, snap: Pick<CompanySnapshot, 'projects' | '
 
 export type ConfigListener = (e: { ok: true; snapshot: CompanySnapshot } | { ok: false; error: ConfigError }) => void;
 
+/** company.yaml 的规范写法（改写公司级配置的入口共用） */
+export function companyToYamlObject(company: CompanyConfig): Record<string, unknown> {
+  const auditObj: Record<string, unknown> = {
+    level: company.audit.level,
+    rawLogRetentionDays: company.audit.rawLogRetentionDays,
+    ...(company.audit.eventsRetentionDays !== undefined ? { eventsRetentionDays: company.audit.eventsRetentionDays } : {}),
+  };
+  return {
+    name: company.name,
+    ...(company.mission ? { mission: company.mission } : {}),
+    ...(company.chief ? { chief: company.chief } : {}),
+    autonomy: { approvePlans: company.autonomy.approvePlans },
+    concurrency: {
+      global: company.concurrency.global,
+      perAdapterDefault: company.concurrency.perAdapterDefault,
+      perAdapter: { ...company.concurrency.perAdapter },
+    },
+    automations: { enabled: company.automations.enabled },
+    audit: auditObj,
+  };
+}
+
 /** 持有当前生效配置；监听 .xkeel/ 变化并热加载（校验失败保留旧配置） */
 export class ConfigStore {
   readonly companyDir: string;
@@ -538,6 +558,7 @@ export class ConfigStore {
   private watcher: FSWatcher | null = null;
   private timer: NodeJS.Timeout | null = null;
   private readonly listeners = new Set<ConfigListener>();
+  private writeChain: Promise<unknown> = Promise.resolve();
 
   constructor(companyDir: string, opts?: LoadCompanyConfigOptions) {
     this.companyDir = path.resolve(companyDir);
@@ -547,6 +568,16 @@ export class ConfigStore {
 
   get snapshot(): CompanySnapshot {
     return this.current;
+  }
+
+  /** 串行执行「读快照 → 校验 → 写文件 → 重载」：所有改配置的入口共用，防止互相覆盖。不可嵌套调用 */
+  exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.writeChain.then(fn, fn);
+    this.writeChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   onChange(l: ConfigListener): () => void {

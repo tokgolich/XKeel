@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import type { Server } from 'node:http';
 import path from 'node:path';
@@ -9,7 +9,7 @@ import type { AgentRuntimeAdapter } from '@xkeel/core';
 import { Sessions } from './auth/sessions.ts';
 import type { DetectedTool } from './adapters/registry.ts';
 import { BotChatDesk } from './company/bot-chat.ts';
-import { discoverCompanyDir, persistCompanyPointer } from './cli/company-discovery.ts';
+import { discoverCompanyDir, isValidCompanyDir, persistCompanyPointer } from './cli/company-discovery.ts';
 import { AutomationScheduler } from './runtime/automations.ts';
 import {
   auditEnvFromEnv,
@@ -33,7 +33,10 @@ import {
 } from './runtime/audit.ts';
 import { ProposalDesk } from './company/proposals.ts';
 import { ConfigStore } from './config/company-config.ts';
-import { createCompany } from './config/company-repo.ts';
+import { createWorkspace, WorkspaceInitError } from './config/company-repo.ts';
+import { pickFirstBot } from './adapters/tool-catalog.ts';
+import { Toolbox, type DetectionResult } from './adapters/toolbox.ts';
+import { ensureFirstBot } from './company/bots.ts';
 import { Store } from './db/store.ts';
 import { Workflow } from './domain/workflow.ts';
 import { EventBus } from './events/bus.ts';
@@ -55,7 +58,7 @@ export { Workflow } from './domain/workflow.ts';
 export { serve, serveUnix } from './http/node-server.ts';
 export { runCli } from './cli/commands.ts';
 export { SupervisorController, buildSecureNodeArgs, spawnBackgroundSupervisor } from './cli/supervisor.ts';
-export { discoverCompanyDir, ensureCompanyInitialized, assertNoCompanyConflict, CompanyDiscoveryError } from './cli/company-discovery.ts';
+export { discoverCompanyDir, locateCompany, assertNoCompanyConflict, CompanyDiscoveryError } from './cli/company-discovery.ts';
 export { auditEnvFromEnv, resolveAuditStatus, resolveBuildAnchor, resolveEffectiveAudit, shouldAttachRawLog };
 export type { AuditEnvConfig, AuditLevel, AuditStatusSnapshot, BuildAnchor, CompanyAuditConfig, EffectiveAudit, FreezeVerdict, ReasonCode, TaskKind, TaskPhase, ToolCallSummary, TurnPurpose };
 export type {
@@ -109,14 +112,16 @@ export interface DaemonOptions {
   readonly dataDir?: string;
   /** 默认 3737；传 0 由系统分配 */
   readonly port?: number;
-  /** 公司目录（含 `.xkeel/` 配置）：参数 > XKEEL_COMPANY_DIR > 上次向导创建的目录 > ~/XKeel/company。不存在公司时进入向导模式 */
+  /** 公司目录（含 `.xkeel/` 配置）：参数 > XKEEL_COMPANY_DIR > 上次向导创建的目录 > ~/XKeel/company。还没有工作区时自动准备 */
   readonly companyDir?: string;
   /** 控制台静态文件目录，默认 packages/web/dist；null 不托管 */
   readonly webDir?: string | null;
-  /** 本机工具探测结果（向导里展示、判断能否当总控） */
+  /** 本机工具探测结果（展示安装 / 登录提示，挑选首个 Bot 的工具） */
   readonly tools?: readonly DetectedTool[];
   /** 已接入的适配器（按员工配置的 adapter 键索引）；命令行入口由 detectAdapters 探测，测试注入 StubAdapter */
-  readonly adapters?: ReadonlyMap<string, AgentRuntimeAdapter>;
+  readonly adapters?: Map<string, AgentRuntimeAdapter>;
+  /** 重新探测本机工具；新变为可用的适配器会加入上面的 `adapters` */
+  readonly redetect?: () => Promise<DetectionResult>;
   readonly limits?: Partial<OrchestratorLimits>;
   /** 测试用：注入定时自动化的时钟（注入后不起计时器，由测试手动 tick） */
   readonly automationClock?: () => number;
@@ -197,10 +202,14 @@ export interface RunningDaemon {
   readonly readKeyFile: string;
   /** 本地 0600 CLI Unix Socket 路径（关闭时为 null） */
   readonly cliSocketPath: string | null;
-  /** setup：向导模式（还没有公司）；running：正常模式 */
+  /** setup：目录冲突，等用户换目录；running：正常模式 */
   readonly mode: 'setup' | 'running';
   readonly companyDir: string;
-  /** 向导模式下访问会抛错 */
+  /** 本次启动是否刚创建了工作区 */
+  readonly initialized: boolean;
+  /** 目录冲突时不能使用该目录的原因 */
+  readonly setupProblem: string | null;
+  /** 目录冲突模式下访问会抛错 */
   readonly orchestrator: Orchestrator;
   readonly config: ConfigStore;
   readonly chief: BotChatDesk;
@@ -261,7 +270,35 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   let port = options.port ?? 3737;
   const webDir = options.webDir === undefined ? DEFAULT_WEB_DIR : options.webDir;
 
-  /** 加载公司配置并启动编排器（启动时或向导完成后各调用一次） */
+  const need = (): Booted => {
+    if (!running) throw new Error('工作区目录还没有选好');
+    return running;
+  };
+  const toolbox = new Toolbox({ adapters: options.adapters ?? new Map(), tools: options.tools ?? [], ...(options.redetect ? { detect: options.redetect } : {}) });
+  let initialized = false;
+  let problem: WorkspaceInitError | null = null;
+
+  /** 准备工作区：没有就建一个（首个 Bot 用第一个可用工具，没有协调 Agent），已有的原样使用 */
+  const prepareWorkspace = async (dir: string): Promise<void> => {
+    if (isValidCompanyDir(dir)) return;
+    const { created } = await createWorkspace({ dir, firstBot: pickFirstBot(toolbox.availableKeys()) });
+    initialized = created;
+    persistCompanyPointer(dataDir, dir);
+  };
+  const recordCreated = (): void => {
+    if (initialized) store.appendEvent({ entityType: 'system', entityId: 'company', type: 'company.created', payload: { name: running?.config.snapshot.company.name ?? '' } });
+  };
+  const redetectTools = async (): Promise<{ added: string[]; createdBotId: string | null }> => {
+    const { orchestrator, config } = need();
+    const added = await toolbox.redetect();
+    // 清掉「未接入」的提示并唤醒排队中的任务
+    for (const key of added) await orchestrator.resetAdapter(key);
+    const createdBotId = await ensureFirstBot(config, toolbox.availableKeys(), dataDir);
+    if (createdBotId) store.appendEvent({ entityType: 'system', entityId: createdBotId, type: 'config.reloaded', payload: { action: 'first_bot', employeeId: createdBotId } });
+    return { added, createdBotId };
+  };
+
+  /** 加载配置并启动编排器（启动时或换目录后各调用一次） */
   const boot = (): Booted => {
     const config = new ConfigStore(companyDir, { dataDir });
     config.onChange((e) =>
@@ -275,7 +312,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       store,
       workflow,
       config,
-      adapters: options.adapters ?? new Map(),
+      adapters: toolbox.adapters,
       dataDir,
       mcpUrl: () => `http://127.0.0.1:${port}/mcp`,
       limits: { ...limitsFromEnv(), ...options.limits },
@@ -296,36 +333,55 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
 
   const buildApp = (): { fetch: (req: Request) => Response | Promise<Response> } =>
     running
-      ? createApp({ store, bus, sessions, workflow, orchestrator: running.orchestrator, config: running.config, chief: running.chief, automations: running.automations, port, dataDir, webDir })
+      ? createApp({ store, bus, sessions, workflow, orchestrator: running.orchestrator, config: running.config, chief: running.chief, automations: running.automations, toolbox, redetectTools, initialized, port, dataDir, webDir })
       : createSetupApp({
           port,
           webDir,
           sessions,
           defaultDir: companyDir,
-          tools: options.tools ?? [],
+          problem: problem ?? new WorkspaceInitError('init_failed', '工作区尚未准备好'),
           onCreate: async (input) => {
-            const dir = path.resolve(input.dir);
+            const dir = path.resolve(input);
             assertSeparateDirs(dataDir, dir);
-            await createCompany({ dir, name: input.name, mission: input.mission, chief: { name: input.chief.name, adapter: input.chief.adapter, ...(input.chief.model ? { model: input.chief.model } : {}) } });
-            persistCompanyPointer(dataDir, dir);
+            await prepareWorkspace(dir);
+            const previous = companyDir;
             companyDir = dir;
-            const booted = boot();
+            let booted: Booted;
+            try {
+              booted = boot();
+            } catch (e) {
+              companyDir = previous;
+              throw e;
+            }
+            persistCompanyPointer(dataDir, dir);
+            problem = null;
             app = buildApp();
             await booted.orchestrator.recover();
             booted.automations.start();
-            store.appendEvent({ entityType: 'system', entityId: 'company', type: 'company.created', payload: { name: input.name } });
+            recordCreated();
           },
         });
 
-  const hasCompany = existsSync(path.join(companyDir, '.xkeel', 'company.yaml'));
   try {
-    // 有 company.yaml 但配置无效：仍然抛 ConfigError（不进向导，避免覆盖老板的配置）
-    if (hasCompany) {
-      boot();
+    try {
+      await prepareWorkspace(companyDir);
+    } catch (e) {
+      // 目录被占用或不可写：不动它，进入目录冲突模式让用户换一个；其余失败照常抛出
+      if (!(e instanceof WorkspaceInitError) || e.reason === 'init_failed') throw e;
+      problem = e;
+    }
+    // 配置无效时抛 ConfigError，绝不新建工作区顶替
+    if (!problem) {
+      const booted = boot();
+      // 上次启动时还没有可用工具、这次有了：补上第一个 Bot
+      if (!initialized) await ensureFirstBot(booted.config, toolbox.availableKeys(), dataDir);
       // boot 后再执行一次清理，确保 company.yaml 内的 audit.eventsRetentionDays / rawLogRetentionDays 立即生效
       cleanRawLog();
+      recordCreated();
     }
   } catch (e) {
+    clearInterval(rawLogTimer);
+    (running as Booted | null)?.config.close();
     store.close();
     throw e;
   }
@@ -389,10 +445,6 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   const loginUrl = newLoginUrl();
   store.appendEvent({ entityType: 'system', entityId: 'daemon', type: 'daemon.started', payload: { port, mode: running ? 'running' : 'setup', ...(cliSocketPath ? { cliSocketPath } : {}) } });
 
-  const need = (): Booted => {
-    if (!running) throw new Error('Daemon 处于向导模式：还没有公司');
-    return running;
-  };
   return {
     port,
     loginUrl,
@@ -401,6 +453,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     cliSocketPath,
     get mode() {
       return running ? 'running' : 'setup';
+    },
+    get initialized() {
+      return initialized;
+    },
+    get setupProblem() {
+      return problem?.message ?? null;
     },
     get companyDir() {
       return companyDir;

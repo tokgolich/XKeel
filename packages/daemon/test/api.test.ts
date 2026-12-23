@@ -12,6 +12,7 @@ import { Sessions, SESSION_COOKIE } from '../src/auth/sessions.ts';
 import { ChiefDesk } from '../src/company/chief.ts';
 import { ProposalDesk } from '../src/company/proposals.ts';
 import { ConfigStore } from '../src/config/company-config.ts';
+import { Toolbox } from '../src/adapters/toolbox.ts';
 import { Orchestrator } from '../src/runtime/orchestrator.ts';
 import { makeCompany } from './helpers.ts';
 import { Store } from '../src/db/store.ts';
@@ -47,7 +48,8 @@ function setup() {
   const proposals = new ProposalDesk({ store, config, orchestrator, dataDir: path.join(root, 'data') });
   const chief = new ChiefDesk({ store, bus, config, orchestrator, proposals, mcpUrl: () => `${ORIGIN}/mcp` });
   const automations = new AutomationScheduler({ store, bus, config, orchestrator, autoTick: false });
-  const app = createApp({ store, bus, sessions, workflow, orchestrator, config, chief, automations, port: PORT });
+  const toolbox = new Toolbox({ adapters: new Map(), tools: [] });
+  const app = createApp({ store, bus, sessions, workflow, orchestrator, config, chief, automations, toolbox, redetectTools: async () => ({ added: [], createdBotId: null }), initialized: false, port: PORT });
   const sid = sessions.consumeLoginNonce(sessions.issueLoginNonce()) as string;
   return { app, store, sessions, sid, orchestrator, chief };
 }

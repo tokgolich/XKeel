@@ -21,6 +21,7 @@ import {
   ConfigError,
   foldPathCase,
   isSecurityPathInside,
+  companyToYamlObject,
   permissionsOf,
   ProjectSchema,
   type CompanyConfig,
@@ -329,7 +330,7 @@ function listSanitizedBackups(dataDir?: string): DiagnosticsBackupEntry[] {
   return out.sort((a, b) => (a.modifiedAt < b.modifiedAt ? 1 : a.modifiedAt > b.modifiedAt ? -1 : a.name.localeCompare(b.name)));
 }
 
-function projectToYamlObject(project: ProjectConfig, overrides: {
+function projectToYamlObject(project: ProjectConfig, chiefId: string | undefined, overrides: {
   readonly name?: string;
   readonly executionMode?: 'guarded' | 'auto_in_sandbox';
   readonly auditLevel?: 'off' | 'metrics' | 'full' | null;
@@ -353,7 +354,8 @@ function projectToYamlObject(project: ProjectConfig, overrides: {
     name: nextName,
     repo: project.repo,
     targetBranch: project.targetBranch,
-    manager: project.manager,
+    // 主管就是协调 Agent（或没有主管）时不写死，跟随公司配置
+    ...(project.manager && project.manager !== chiefId ? { manager: project.manager } : {}),
     kind: project.kind,
     executionMode: nextMode,
     ...(nextAuditLevel ? { auditLevel: nextAuditLevel } : {}),
@@ -363,43 +365,13 @@ function projectToYamlObject(project: ProjectConfig, overrides: {
   };
 }
 
-function companyToYamlObject(company: CompanyConfig): Record<string, unknown> {
-  const auditObj: Record<string, unknown> = {
-    level: company.audit.level,
-    rawLogRetentionDays: company.audit.rawLogRetentionDays,
-    ...(company.audit.eventsRetentionDays !== undefined ? { eventsRetentionDays: company.audit.eventsRetentionDays } : {}),
-  };
-  return {
-    name: company.name,
-    ...(company.mission ? { mission: company.mission } : {}),
-    ...(company.chief ? { chief: company.chief } : {}),
-    autonomy: { approvePlans: company.autonomy.approvePlans },
-    concurrency: {
-      global: company.concurrency.global,
-      perAdapterDefault: company.concurrency.perAdapterDefault,
-      perAdapter: { ...company.concurrency.perAdapter },
-    },
-    automations: { enabled: company.automations.enabled },
-    audit: auditObj,
-  };
-}
-
 export function mountHarborRoutes(
   app: Hono<AppEnv>,
   deps: AppDeps,
   need: (level: RequiredAuth) => MiddlewareHandler<AppEnv>,
 ): void {
   const companyWriteOpts = deps.dataDir ? { dataDir: deps.dataDir } : undefined;
-  let configWriteChain: Promise<unknown> = Promise.resolve();
-
-  const serializeConfigWrite = <T>(fn: () => Promise<T>): Promise<T> => {
-    const run = configWriteChain.then(fn, fn);
-    configWriteChain = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
-  };
+  const serializeConfigWrite = <T>(fn: () => Promise<T>): Promise<T> => deps.config.exclusive(fn);
 
   const runtimeSecrets = (): string[] => {
     const secrets: string[] = [];
@@ -647,7 +619,7 @@ export function mountHarborRoutes(
       const cur = deps.config.snapshot.projects.get(projectId);
       if (!cur) throw new NotFoundError('Project', projectId);
 
-      const nextObj = projectToYamlObject(cur, {
+      const nextObj = projectToYamlObject(cur, deps.config.snapshot.company.chief, {
         ...(body.name !== undefined ? { name: body.name } : {}),
         ...(body.executionMode !== undefined ? { executionMode: body.executionMode } : {}),
         ...(body.auditLevel !== undefined ? { auditLevel: body.auditLevel } : {}),
@@ -699,16 +671,15 @@ export function mountHarborRoutes(
         throw new CommandInvalidError(`目标分支名不合法：${body.targetBranch}`);
       }
 
-      // 校验主管
+      // 校验主管（没有协调 Agent 也没有指定主管时，项目只支持直派）
       const managerId = body.manager ?? snap.company.chief;
-      if (!managerId) {
-        throw new CommandInvalidError('未指定项目主管，且公司尚未设置总控');
-      }
-      const mgr = snap.employees.get(managerId);
-      if (!mgr) throw new CommandInvalidError(`项目主管「${managerId}」不在花名册中`);
-      if (mgr.archived) throw new CommandInvalidError(`项目主管「${managerId}」已归档`);
-      if (snap.roles.size && !permissionsOf(snap, managerId).has('manage_plan')) {
-        throw new CommandInvalidError(`员工「${managerId}」的岗位不具备 manage_plan 权限，无法担任项目主管`);
+      if (managerId) {
+        const mgr = snap.employees.get(managerId);
+        if (!mgr) throw new CommandInvalidError(`项目主管「${managerId}」不在花名册中`);
+        if (mgr.archived) throw new CommandInvalidError(`项目主管「${managerId}」已归档`);
+        if (snap.roles.size && !permissionsOf(snap, managerId).has('manage_plan')) {
+          throw new CommandInvalidError(`员工「${managerId}」的岗位不具备 manage_plan 权限，无法担任项目主管`);
+        }
       }
 
       let finalRepo: string;
@@ -797,7 +768,7 @@ export function mountHarborRoutes(
         repo: finalRepo,
         targetBranch: finalTargetBranch,
         kind: body.kind,
-        ...(body.manager ? { manager: body.manager } : snap.company.chief ? {} : { manager: managerId }),
+        ...(body.manager ? { manager: body.manager } : {}),
         ...(body.executionMode ? { executionMode: body.executionMode } : {}),
         ...(body.verifyCmd ? { verify_cmd: body.verifyCmd } : {}),
       };

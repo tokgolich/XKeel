@@ -12,7 +12,7 @@ import { parseArgs } from 'node:util';
 import { probeUnixSocketAlive, resolveCliSocketPath } from '../http/cli-socket.ts';
 import { XKEEL_VERSION } from '../version.ts';
 import { CliHttpError, CliSocketClient } from './client.ts';
-import { assertNoCompanyConflict, CompanyDiscoveryError, discoverCompanyDir, ensureCompanyInitialized } from './company-discovery.ts';
+import { assertNoCompanyConflict, CompanyDiscoveryError, discoverCompanyDir, locateCompany } from './company-discovery.ts';
 import { DAEMON_LOG_FILE, spawnBackgroundSupervisor } from './supervisor.ts';
 
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -33,7 +33,18 @@ interface SetupInfo {
   readonly companyDir: string;
   readonly defaultDir?: string;
   readonly port: number;
+  /** 正常模式：这次启动是否刚创建了工作区 */
+  readonly initialized?: boolean;
+  /** 目录冲突模式：不能使用该目录的原因 */
+  readonly message?: string;
 }
+
+/** 工作区目录不能用时，报出原因和换目录的方法 */
+const setupError = (s: SetupInfo): Error =>
+  new CompanyDiscoveryError(
+    'non_empty_non_company_dir',
+    `${s.message ?? `目录 ${s.companyDir} 不能用作工作区。`}\n请在 Web 控制台换一个目录，或停止 Daemon 后用 XKEEL_COMPANY_DIR 指定目录重试。`,
+  );
 
 const HELP_TEXT = [
   `XKeel CLI ${XKEEL_VERSION} — 极简本机多 Agent 派活与验收工具`,
@@ -84,7 +95,7 @@ async function waitForDaemonSocket(socketPath: string, timeoutMs: number): Promi
     if (await probeUnixSocketAlive(socketPath, 200)) {
       try {
         const info = await client.get<SetupInfo>('/api/setup', 2_000);
-        if (info && info.mode === 'running' && typeof info.port === 'number') return info;
+        if (info && typeof info.port === 'number') return info;
       } catch (err) {
         lastErr = err;
       }
@@ -100,7 +111,6 @@ async function connectRunningDaemon(opts: {
   readonly env: NodeJS.ProcessEnv;
   readonly homeDir: string;
   readonly autoStart: boolean;
-  readonly defaultAdapter?: string;
   readonly spawnSupervisor: typeof spawnBackgroundSupervisor;
   readonly startupTimeoutMs: number;
 }): Promise<{ readonly client: CliSocketClient; readonly setup: SetupInfo; readonly startedDaemon: boolean; readonly initializedCompany: boolean }> {
@@ -116,11 +126,7 @@ async function connectRunningDaemon(opts: {
       homeDir: opts.homeDir,
     });
     assertNoCompanyConflict(setup.companyDir, target.companyDir);
-    if (setup.mode !== 'running') {
-      throw new Error(
-        `本机 Daemon 当前处于向导模式（默认公司目录：${setup.companyDir}），尚未完成公司创建。请前往 Web 控制台完成向导，或停止 Daemon 后重新执行 xkeel run 隐式初始化。`,
-      );
-    }
+    if (setup.mode !== 'running') throw setupError(setup);
     return { client, setup, startedDaemon: false, initializedCompany: false };
   }
 
@@ -128,35 +134,32 @@ async function connectRunningDaemon(opts: {
     throw new Error(`本机 XKeel Daemon 未运行（未发现活跃 ${resolvedSocket.socketPath}）。请先运行 "xkeel run" 或 "npm run daemon"。`);
   }
 
-  const ensured = await ensureCompanyInitialized({
-    dataDir: opts.dataDir,
-    env: opts.env,
-    homeDir: opts.homeDir,
-    ...(opts.defaultAdapter ? { defaultAdapter: opts.defaultAdapter } : {}),
-  });
+  const target = locateCompany({ dataDir: opts.dataDir, env: opts.env, homeDir: opts.homeDir });
 
   const envPort = opts.env.XKEEL_PORT?.trim();
   const parsedPort = envPort !== undefined && envPort !== '' && Number.isFinite(Number(envPort)) ? Number(envPort) : undefined;
   opts.spawnSupervisor({
     dataDir: opts.dataDir,
-    companyDir: ensured.companyDir,
+    companyDir: target.companyDir,
     ...(parsedPort !== undefined ? { port: parsedPort } : {}),
     env: opts.env,
   });
 
+  let setup: SetupInfo;
   try {
-    const setup = await waitForDaemonSocket(resolvedSocket.socketPath, opts.startupTimeoutMs);
-    assertNoCompanyConflict(setup.companyDir, ensured.companyDir);
-    return {
-      client: new CliSocketClient(resolvedSocket.socketPath),
-      setup,
-      startedDaemon: true,
-      initializedCompany: ensured.initialized,
-    };
+    setup = await waitForDaemonSocket(resolvedSocket.socketPath, opts.startupTimeoutMs);
+    assertNoCompanyConflict(setup.companyDir, target.companyDir);
   } catch (err) {
     const logPath = path.join(opts.dataDir, DAEMON_LOG_FILE);
     throw new Error(`${err instanceof Error ? err.message : String(err)}；请检查日志：${logPath}`);
   }
+  if (setup.mode !== 'running') throw setupError(setup);
+  return {
+    client: new CliSocketClient(resolvedSocket.socketPath),
+    setup,
+    startedDaemon: true,
+    initializedCompany: setup.initialized === true,
+  };
 }
 
 async function cmdRun(args: readonly string[], ctx: Required<CliRuntimeContext>): Promise<number> {
@@ -225,7 +228,6 @@ async function cmdRun(args: readonly string[], ctx: Required<CliRuntimeContext>)
     env: ctx.env,
     homeDir: ctx.homeDir,
     autoStart: true,
-    ...(adapter ? { defaultAdapter: adapter } : {}),
     spawnSupervisor: ctx.spawnSupervisor,
     startupTimeoutMs: ctx.startupTimeoutMs,
   });
@@ -370,7 +372,7 @@ async function cmdRun(args: readonly string[], ctx: Required<CliRuntimeContext>)
     return readinessOk ? 0 : 3;
   }
 
-  if (initializedCompany) ctx.stdout(`[xkeel] 已隐式初始化公司目录：${setup.companyDir}`);
+  if (initializedCompany) ctx.stdout(`[xkeel] 已准备好工作区：${setup.companyDir}`);
   if (startedDaemon) ctx.stdout(`[xkeel] 已通过监督守护启动后台 Daemon（端口 ${setup.port}）`);
   if (bootstrapped.createdProject) ctx.stdout(`[xkeel] 已登记项目：${bootstrapped.project.id}（${bootstrapped.project.repo}）`);
   ctx.stdout(`[xkeel] 已派发任务：${dispatched.task.id}`);

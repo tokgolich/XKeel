@@ -175,7 +175,7 @@ describe('宿主模式（真实子进程）', () => {
     const p = launch({ XKEEL_HOST: 'desktop' });
     const ready = json(await p.line('XKEEL_READY '));
     assert.equal(ready.v, 1);
-    assert.equal(ready.mode, 'setup');
+    assert.equal(ready.mode, 'running', '首次启动自动准备好工作区，不再停在向导');
     assert.ok(ready.port > 0);
     assert.match(ready.loginUrl, new RegExp(`^http://127\\.0\\.0\\.1:${ready.port}/auth/login\\?nonce=[A-Za-z0-9_-]{43}$`));
     assert.ok(ready.readKeyFile.endsWith('daemon.token'));
@@ -208,7 +208,7 @@ describe('宿主模式（真实子进程）', () => {
     await assert.rejects(fetch(`http://127.0.0.1:${ready.port}/api/health`), '端口已释放');
   });
 
-  it('桌面壳默认冷启动（未设 XKEEL_DATA_DIR / XKEEL_COMPANY_DIR）→ READY setup 且绝不误触发 supervisor', { timeout: 60_000 }, async () => {
+  it('桌面壳默认冷启动（未设 XKEEL_DATA_DIR / XKEEL_COMPANY_DIR）→ READY running 且绝不误触发 supervisor', { timeout: 60_000 }, async () => {
     const p = launch(
       {
         XKEEL_HOST: 'desktop',
@@ -219,7 +219,7 @@ describe('宿主模式（真实子进程）', () => {
     );
     const ready = json(await p.line('XKEEL_READY '));
     assert.equal(ready.v, 1);
-    assert.equal(ready.mode, 'setup');
+    assert.equal(ready.mode, 'running', '首次启动自动准备好工作区，不再停在向导');
     assert.equal(ready.version, XKEEL_VERSION);
     assert.ok(!p.stderr().includes('[xkeel-supervisor]'), `默认冷启动不得误触发 supervisor，stderr=${p.stderr()}`);
     assert.equal(existsSync(path.join(p.root, '.xkeel', 'supervisor.pid')), false, '默认冷启动不得写入 supervisor.pid');
