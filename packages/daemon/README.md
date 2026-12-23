@@ -50,7 +50,7 @@
 
 ## 公司配置（`<公司目录>/.xkeel/`，配置唯一真相）
 
-第一次启动时公司目录里没有 `company.yaml`，Daemon 进入**向导模式**（见下文接口），由向导生成整套配置并 `git init`。手写配置也可以：
+第一次启动时如果还没有工作区，Daemon 会**自动准备好**（临时目录写齐、校验、提交后整体改名，失败不留半成品）：名称「我的工作区」，一个用第一个可用工具（Claude → Codex → Antigravity → 其余）创建的普通 Bot，没有协调 Agent。没有可用工具时先建零 Bot 的工作区，装好后点「重新检测」即可。默认目录里已有其他文件或不可写时不动它，改为进入目录冲突模式让用户换目录。手写配置也可以：
 
 ```yaml
 # company.yaml
@@ -69,7 +69,7 @@ id: web
 name: 官网
 repo: /Users/me/code/web      # 绝对路径
 targetBranch: main
-manager: lead                 # 主管员工 id；不填由总控担任
+manager: lead                 # 主管员工 id；不填由协调 Agent 担任，两者都没有时项目只能直派
 kind: external                # external：关联已有仓库；managed：<公司目录>/workspaces/<id> 托管工作区
 executionMode: guarded        # guarded（默认）| auto_in_sandbox；unsandboxed 绝不写入 YAML，仅存 Daemon SQLite
 sandbox:
@@ -155,8 +155,12 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | GET | `/api/usage?range=today\|7d\|30d\|all&groupBy=adapter\|employee\|project\|plan\|kind\|day` | read | 用量台账汇总：合计 + 分组（轮次、输入 / 输出 Token、金额、耗时，及已采集的 `cacheReadTokens` / `cacheWriteTokens` / `thoughtTokens`，全部未采集时返回 `null` 不伪造 `0`）。时间按 Daemon 本机时区；金额只来自工具自报，`costedTurns < turns` 表示金额不完整，没有金额的组 `costUsd` 为 null（不估价） |
 | GET | `/api/overview` | read | 控制台首屏聚合：当前事件序号 `seq`（SSE 从这里续订）、访问级别、公司、项目（进行中计划数）、花名册（空闲 / 忙碌 / 离线）、适配器状态、计划列表、`projectTasks`（左栏「按项目」视图：进行中计划的全部任务，含计划标题、员工名、工具 / 模型、`needsBoss`（与收件箱口径一致）、`stateSince`、`automationId`、`resumeAfterAt`、`diffFilesCount`、`suspicionsCount`）、收件箱计数、今日用量 `usageToday`、全局与按引擎并发占用 `concurrency: { used, limit, perAdapter }`、防休眠守护 `sleepGuard: { active, supported, reason }`；花名册每人另带 `chatBusy` / `activeTasks` / `attentionCount` / `lastPreview` / `lastActivityAt` / `primaryThreadId` |
 | GET | `/api/tasks/:id` | read | 任务详情（含 Daemon 实测 `diffStat` 文本与逐文件 `diffFiles: [{ path, added, deleted }]`，v6 前的旧任务 `diffFiles` 为 null）+ 待审批请求 + 老板指示 + Daemon 疑点 `suspicions` + 该任务的事件流 `events` |
-| GET | `/api/setup` | boss（向导）/ read | 向导模式：默认公司目录 + 本机工具检测（能否当总控、安装 / 登录命令）；正常模式返回 `{ mode: 'running' }` |
-| POST | `/api/setup` | boss（仅向导模式） | `{ dir?, name, mission, chief: { adapter, name?, model? } }`：建公司并任命总控，原地切到正常模式；向导模式下其余 `/api/*` 返回 409 `setup_required` |
+| GET | `/api/setup` | read | 正常模式：`{ mode: 'running', initialized, companyDir, port }`（`initialized` 表示本次启动刚创建了工作区）；目录冲突模式：`{ mode: 'setup', reason: 'dir_not_empty' \| 'dir_unwritable', message, defaultDir, … }` |
+| POST | `/api/setup` | boss（仅目录冲突模式） | `{ dir }`：换一个目录准备工作区，原地切到正常模式；该模式下其余 `/api/*` 返回 409 `setup_required` |
+| GET | `/api/tools` | read | 本机工具状态与安装 / 登录命令（不含账号信息） |
+| POST | `/api/tools/redetect` | boss | 重新检测工具：只新增可用的，不移除在用的；工作区从未有过 Bot 时顺带建第一个。返回 `{ tools, added, createdBotId }` |
+| POST | `/api/coordinator` | boss | `{ adapter, name?, model? }`：启用协调 Agent（写 `company.chief`；停用过的恢复原 Bot 与对话）。已启用返回 409 |
+| DELETE | `/api/coordinator` | boss | 停用协调 Agent：它负责的计划或分给它的任务未结束时返回 409 `coordinator_busy` 与清单（未启动的草稿计划不算） |
 | GET | `/api/inbox` | read / `cli.sock` | Boss Inbox：待老板拍板的计划、高危审批与任务、安全冻结计划列表 `frozenPlans`（排在高危审批之后、常规审批之前）与待批提议 |
 | GET | `/api/projects/:id/trust` | read / `cli.sock` | 返回项目执行模式与无沙箱信任状态：`{ projectId, yamlMode, effectiveMode, unsandboxedGrant, grantStatus, downgradedReason, evaluation, effectiveExpiresAt }` |
 | POST | `/api/projects/:id/trust/unsandboxed` | **仅 boss Cookie** | 签发或续期项目级无沙箱授权（30 天绝对租期并刷新 `last_used_at`），发 `trust.granted` 事件 |
@@ -179,6 +183,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | POST | `/api/proposals/:id/decision` | boss | `{ decision: 'approve' \| 'reject', note?, overrides?: { adapter?, model? } }`：批准即执行（写配置并提交、建托管工作区、开计划） |
 | GET | `/api/company` | read | 公司配置只读视图 + 适配器在线 / 熔断状态 |
 | PATCH | `/api/company` | **仅 boss Cookie** | 更新 `.xkeel/company.yaml`（公司名、使命、计划审批自主权、并发上限、自动化总开关、公司级审计档位与保留期）；先整套校验再提交公司 Git 并热重载，返回 `{ company, auditStatus }`（不突破 `XKEEL_AUDIT_LEVEL=off` 急停） |
+| POST | `/api/employees` | **仅 boss Cookie** | 添加 Bot：只有 `{ name, adapter }` 必填；`employee_id` 自动分配，`role` 默认 `assistant`（老工作区缺少该岗位时同一次提交补上） |
 | POST | `/api/projects` | **仅 boss Cookie** | 新增外部（`external`）或托管（`managed`，自动 `git init`）项目，复用 ID / 路径防穿越 / 禁止与公司与运行态目录互相包含校验并提交公司 Git、热重载，返回 201 `{ project }` |
 | PATCH | `/api/projects/:id` | **仅 boss Cookie** | 更新 `.xkeel/projects/<id>.yaml`（项目名、受限执行模式 `guarded` / `auto_in_sandbox`、单项目 `auditLevel`、`verifyCmd`）；严禁设为 `unsandboxed`（400），提交公司 Git 并热重载，返回 `{ project, auditStatus, effectiveAudit }` |
 | POST | `/api/projects/:id/readiness` | boss Cookie / `cli.sock` | 不建计划的项目级就绪预检：`{ adapter?, overnight?, skipVerifyProbe? }` → `{ ok, projectId, blockers[], warnings[], checks }`（检测仓库/分支、引擎在线、防休眠、无沙箱租期与可选临时 `guarded` 沙箱 `verify_cmd` 探活） |
@@ -189,7 +194,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | GET | `/api/deliverables?status=all\|reviewing\|rework\|completed\|conflict&projectId=` | read | 交付中心聚合（最多 100 条）：近期有产出或处于验收 / 返工 / 完成 / 冲突态的任务及所属计划 / 项目元信息与实测验证/疑点计数 |
 | GET | `/api/diagnostics` | read | 严格脱敏运行摘要 `{ version, gitSha, dataDirName, companyDirName, port, auditStatus, sleepGuard, backups, adapters }`（绝不含凭据、Token 或完整敏感路径） |
 | GET | `/api/events?after_seq=N` | read | SSE：先补齐 `seq > N` 的历史，再推送实时事件 |
-| POST | `/api/plans` | boss | `{ projectId, title, goal }` |
+| POST | `/api/plans` | boss | `{ projectId, title, goal }`；项目没有主管时返回 409 `coordinator_required`（`BOSS_REQUEST` 同样检查） |
 | POST | `/api/plans/:id/tasks` | boss | `{ title, brief, employeeId?, dependsOn? }`（老板手动加任务，计划执行中会直接入队） |
 | POST | `/api/plans/:id/events` | boss | `{ type, note?, answers?, saveToKb?, kbScope? }`（`answers` 只用于 `BOSS_ANSWERED`，见上方「结构化提问选项」）（`BOSS_ANSWERED` 默认把问答存入知识库）：`BOSS_REQUEST` / `PLAN_APPROVED` / `REPLAN_REQUESTED` / `BOSS_CANCEL` / `BOSS_ANSWERED` / `BOSS_ABANDON` / `BOSS_MERGE_CONFIRMED` / `BOSS_SENT_BACK`；`note` 记为老板指示 |
 | POST | `/api/tasks/:id/events` | boss | `{ type, note?, answers?, saveToKb?, kbScope? }`（同上）：`APPROVAL_ALLOWED` / `APPROVAL_DENIED` / `BOSS_INTERRUPT` / `BOSS_ANSWERED` / `CONFLICT_REWORK` / `CONFLICT_RESOLVED_BY_BOSS` / `STALE_REDO` / `RETRY` / `SKIP` / `BOSS_CANCEL` |

@@ -25,7 +25,7 @@ const key = process.env.XKEEL_LIVE_WEB ?? '';
 const WEB_DIST = fileURLToPath(new URL('../dist', import.meta.url));
 
 describe('真实工具 + 真实浏览器（XKEEL_LIVE_WEB）', () => {
-  it(`${key || '未指定'}：向导 → 对话 → 提议 → 计划审批 → 员工执行 → 主管验收 → 确认合并`, { skip: !key && '未设置 XKEEL_LIVE_WEB', timeout: 25 * 60_000 }, async () => {
+  it(`${key || '未指定'}：启用协调 Agent → 对话 → 提议 → 计划审批 → 员工执行 → 主管验收 → 确认合并`, { skip: !key && '未设置 XKEEL_LIVE_WEB', timeout: 25 * 60_000 }, async () => {
     assert.ok(existsSync(path.join(WEB_DIST, 'index.html')), '先运行 npm run build');
     const budget = Number(process.env.XKEEL_LIVE_BUDGET_USD ?? '2');
     const root = mkdtempSync(path.join(tmpdir(), 'xkeel-live-web-'));
@@ -61,16 +61,18 @@ describe('真实工具 + 真实浏览器（XKEEL_LIVE_WEB）', () => {
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
     try {
-      // 1) 向导（登录链接只在进程内使用，不打印）
+      // 1) 首次打开直接进 Bot 对话，再启用协调 Agent（登录链接只在进程内使用，不打印）
       await page.goto(d.loginUrl);
-      await page.getByText('创建你的一人公司').waitFor();
-      await page.getByLabel('公司名').fill('试跑公司');
-      await page.getByLabel(/使命/).fill('用 AI 员工做小而美的软件');
-      await page.getByRole('radio', { name: key }).check();
-      await snap('wizard');
-      await page.getByRole('button', { name: '创建公司' }).click();
       await page.getByText('还没有对话').waitFor({ timeout: 30_000 });
-      log('向导完成，进入总控对话');
+      await snap('first-chat');
+      await page.getByTestId('nav-team').click();
+      await page.getByTestId('coordinator-toggle').click();
+      await page.getByLabel('协调 Agent 使用的工具').selectOption(key);
+      await page.getByTestId('coordinator-enable').click();
+      await page.getByTestId('coordinator-toggle').filter({ hasText: '停用' }).waitFor({ timeout: 30_000 });
+      await page.getByTestId('bot-chief').click();
+      await page.getByText('还没有对话').waitFor({ timeout: 30_000 });
+      log('协调 Agent 已启用，进入对话');
 
       // 2) 对话：提需求，最多追问 2 次，直到收件箱里有招聘 + 立项两个提议
       const asks = [

@@ -55,7 +55,7 @@ interface Harness {
 async function bootHarness(opts: {
   verifyCmd?: string;
   auditEnv?: ReturnType<typeof auditEnvFromEnv>;
-  adapters?: ReadonlyMap<string, StubAdapter>;
+  adapters?: Map<string, StubAdapter>;
 } = {}): Promise<Harness> {
   const root = makeTmp();
   const companyDir = path.join(root, 'company');

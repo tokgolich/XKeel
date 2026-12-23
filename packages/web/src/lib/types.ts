@@ -128,7 +128,8 @@ export interface OverviewProject {
   readonly id: string;
   readonly name: string;
   readonly kind: string;
-  readonly manager: string;
+  /** 没有协调 Agent 也没指定主管时为 null：只能直接派活 */
+  readonly manager: string | null;
   readonly repo: string;
   readonly activePlans: number;
   readonly executionMode?: ExecutionMode;
@@ -188,20 +189,23 @@ export interface UsageReport {
 
 export interface SetupInfo {
   readonly mode: 'setup' | 'running';
+  /** setup 模式：默认目录不能使用的原因 */
+  readonly reason?: 'dir_not_empty' | 'dir_unwritable';
+  readonly message?: string;
   readonly defaultDir?: string;
   readonly companyDir?: string;
-  readonly tools?: ReadonlyArray<{
-    readonly key: string;
-    readonly installed: boolean;
-    readonly loggedIn: boolean;
-    readonly version: string | null;
-    readonly canBeChief: boolean;
-    readonly label?: string;
-    readonly vendor?: string;
-    readonly region?: 'domestic' | 'global';
-    readonly protocol?: string;
-    readonly hint?: { readonly install: string; readonly login: string };
-  }>;
+}
+
+/** GET /api/tools：本机工具状态 */
+export interface ToolStatus {
+  readonly key: string;
+  readonly installed: boolean;
+  readonly loggedIn: boolean;
+  readonly version: string | null;
+  readonly available: boolean;
+  readonly unusable?: string;
+  readonly label?: string;
+  readonly hint?: { readonly install: string; readonly login: string };
 }
 
 export interface ProjectTask {
@@ -482,7 +486,8 @@ export interface ProjectConfigSummary {
   readonly name: string;
   readonly repo: string;
   readonly targetBranch: string;
-  readonly manager: string;
+  /** 没有协调 Agent 也没指定主管时为 null：只能直接派活 */
+  readonly manager: string | null;
   readonly kind: 'managed' | 'external';
   readonly verify_cmd?: string;
   readonly worktree: {

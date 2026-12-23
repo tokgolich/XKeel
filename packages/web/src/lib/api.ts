@@ -18,7 +18,7 @@ const MESSAGES: Record<string, string> = {
   boss_session_required: '只读访问：需要老板会话才能操作',
   forbidden_origin: '请求来源不被信任',
   conflict: '状态已变化，请刷新后重试',
-  setup_required: '还没有公司，请先完成创建向导',
+  setup_required: '还没有可用的工作区，请先选择一个目录',
 };
 
 async function parse<T>(res: Response): Promise<T> {

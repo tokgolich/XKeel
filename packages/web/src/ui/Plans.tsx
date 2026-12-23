@@ -5,6 +5,7 @@ import { apiGet, apiPost } from '../lib/api.ts';
 import { overviewSupportsTrustApi } from '../lib/trust.ts';
 import type { Overview, PlanRow, TaskRow, UsageTotals } from '../lib/types.ts';
 import { CanWrite, ErrorBox, fmtTime, Loadable, StateBadge } from './common.tsx';
+import { CoordinatorNotice, managerText } from './harbor/Coordinator.tsx';
 import { go, useAction, useCache, useQuery } from './hooks.tsx';
 import { IconAlertTriangle, IconFolder, IconGitBranch, IconLayers, IconSparkles } from './Icons.tsx';
 import { PlanActionBar } from './Inbox.tsx';
@@ -269,14 +270,14 @@ export function ProjectView(props: { id: string; overview: Overview }) {
     <div className="project">
       <h2>{project.name}</h2>
       <div className="muted small">
-        {project.kind === 'external' ? '关联仓库' : '托管工作区'} <code>{project.repo}</code> · 主管 {project.manager}
+        {project.kind === 'external' ? '关联仓库' : '托管工作区'} <code>{project.repo}</code> · {managerText(props.overview, project.manager)}
       </div>
       <ProjectTrustPanel
         projectId={project.id}
         projectName={project.name}
         fallbackYamlMode={project.executionMode === 'auto_in_sandbox' ? 'auto_in_sandbox' : 'guarded'}
       />
-      <NewPlanForm projectId={project.id} />
+      {project.manager === null ? <CoordinatorNotice /> : <NewPlanForm projectId={project.id} />}
       <h3>计划</h3>
       {plans.length === 0 ? <div className="muted empty">这个项目还没有计划</div> : null}
       <ul className="plans">

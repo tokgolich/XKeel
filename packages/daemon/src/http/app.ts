@@ -17,7 +17,12 @@ import { ConcurrentUpdateError, PrimaryThreadError, USAGE_GROUPS, type ChatImage
 import type { BotChatDesk } from '../company/bot-chat.ts';
 import { bossAnswerEntry } from '../company/knowledge.ts';
 import { DecisionBody } from '../company/proposals.ts';
-import { toYaml, writeCompanyFiles } from '../config/company-repo.ts';
+import { botYaml, toYaml, writeCompanyFiles } from '../config/company-repo.ts';
+import { ASSISTANT_ROLE } from '../config/templates.ts';
+import { toolHints } from '../adapters/tool-catalog.ts';
+import type { Toolbox } from '../adapters/toolbox.ts';
+import { allocateBotId, assistantRoleFiles } from '../company/bots.ts';
+import { mountWorkspaceRoutes } from './workspace-routes.ts';
 import { PERSONA_CATEGORIES, PERSONA_PRESETS } from '../config/persona-presets.ts';
 import { COMPANY_READ_TOOLS, handleCompanyMcp } from '../mcp/company-mcp.ts';
 import { EMPLOYEE_CHAT_TOOLS, handleEmployeeChatMcp } from '../mcp/employee-chat-mcp.ts';
@@ -28,7 +33,7 @@ import { loadKnowledge } from '../company/knowledge.ts';
 import { canonicalizeSecurityPath, permissionsOf } from '../config/company-config.ts';
 import { mountStatic } from './static.ts';
 import { evidenceSuspicions } from '../company/evidence.ts';
-import { CommandInvalidError, CommandRejectedError, type Orchestrator } from '../runtime/orchestrator.ts';
+import { CommandInvalidError, CommandRejectedError, CoordinatorRequiredError, type Orchestrator } from '../runtime/orchestrator.ts';
 import { FREEZE_VERDICTS, REASON_CODES, type FreezeVerdict } from '../runtime/audit.ts';
 import { createUnsandboxedGrant, evaluateUnsandboxedGrant, type TrustGrantEvaluation } from '../runtime/trust-grants.ts';
 import type { AutomationScheduler } from '../runtime/automations.ts';
@@ -49,6 +54,11 @@ export interface AppDeps {
   readonly orchestrator: Orchestrator;
   readonly config: ConfigStore;
   readonly chief: BotChatDesk;
+  readonly toolbox: Toolbox;
+  /** 重新检测本机工具；工作区从未有过 Bot 时顺带建第一个 */
+  readonly redetectTools: () => Promise<{ added: string[]; createdBotId: string | null }>;
+  /** 本次启动是否刚创建了工作区 */
+  readonly initialized: boolean;
   /** 定时自动化调度器（docs/20261203-定时自动化设计.md） */
   readonly automations: AutomationScheduler;
   /** 实际监听端口：Host / Origin 白名单据此计算 */
@@ -106,6 +116,9 @@ interface OvernightOrchestratorExt {
 export type TrustGrantStatus = 'none' | 'active' | 'revoked' | 'expired' | 'invalid';
 
 export type RequiredAuth = 'read' | 'cli_or_boss' | 'cli_only' | 'boss';
+
+/** 没有任何可用工具，也没有现成的 Bot，派不了活 */
+class NoAvailableToolError extends Error {}
 
 type Env = { Variables: { auth: AuthLevel } };
 export type AppEnv = Env;
@@ -371,6 +384,8 @@ export function securedApp(port: number, sessions: Sessions): { app: Hono<Env>; 
     if (err instanceof NotFoundError) return c.json({ error: 'not_found', message: err.message }, 404);
     if (err instanceof IllegalTransitionError) return c.json({ error: 'illegal_transition', message: err.message }, 409);
     if (err instanceof ConcurrentUpdateError) return c.json({ error: 'conflict', message: err.message }, 409);
+    if (err instanceof CoordinatorRequiredError) return c.json({ error: 'coordinator_required', message: err.message }, 409);
+    if (err instanceof NoAvailableToolError) return c.json({ error: 'no_available_tool', message: err.message }, 409);
     if (err instanceof CommandRejectedError || err instanceof PrimaryThreadError) return c.json({ error: 'rejected', message: err.message }, 409);
     if (err instanceof CommandInvalidError) return c.json({ error: 'invalid_request', message: err.message }, 400);
     if (err instanceof ProfileError) {
@@ -408,19 +423,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
   const id = (c: Context<Env>): string => IdParam.parse(c.req.param('id'));
   const ext = deps.orchestrator as unknown as OvernightOrchestratorExt;
   const companyWriteOpts = deps.dataDir ? { dataDir: deps.dataDir } : undefined;
-  let bootstrapChain: Promise<unknown> = Promise.resolve();
-
-  const serializeBootstrap = <T>(fn: () => Promise<T>): Promise<T> => {
-    const run = bootstrapChain.then(fn, fn);
-    bootstrapChain = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
-  };
 
   // —— 只读（会话、只读密钥或 cli.sock） ——
-  app.get('/api/setup', need('read'), (c) => c.json({ mode: 'running', companyDir: deps.config.companyDir, port: deps.port }));
+  app.get('/api/setup', need('read'), (c) => c.json({ mode: 'running', initialized: deps.initialized, companyDir: deps.config.companyDir, port: deps.port }));
   // 控制台首屏聚合查询（Web 控制台设计 §3）
   app.get('/api/overview', need('read'), (c) => {
     const seq = deps.store.lastEventSeq();
@@ -600,6 +605,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
     });
   });
   // 内置员工岗位身份模板库（供一键招募弹窗与右栏人设编辑套用）
+  mountWorkspaceRoutes(app, deps, need);
   app.get('/api/persona-presets', need('read'), (c) => {
     const roles = [...deps.config.snapshot.roles.values()]
       .filter((r) => !r.permissions.includes('boss_chat'))
@@ -607,12 +613,12 @@ export function createApp(deps: AppDeps): Hono<Env> {
     return c.json({ categories: PERSONA_CATEGORIES, presets: PERSONA_PRESETS, roles });
   });
 
-  // 老板直接招募新员工（原子写入 .xkeel/employees/<id>.yaml + 可选人设 <id>.md 并提交公司 Git）
+  // 老板直接添加 Bot：只有工具和名字必填，id 自动分配、岗位默认通用 Bot（原子写入 .xkeel/employees/<id>.yaml + 可选人设 <id>.md 并提交公司 Git）
   const DirectHireBody = z
     .object({
-      employee_id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, '员工 ID 只允许小写字母、数字与连字符'),
+      employee_id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, '员工 ID 只允许小写字母、数字与连字符').optional(),
       name: z.string().trim().min(1, '请填写员工姓名').max(100),
-      role: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+      role: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).optional(),
       adapter: z.string().trim().min(1, '请选择工具适配器').max(50),
       model: z.string().trim().max(100).optional(),
       capability_tags: z.array(z.string().trim().min(1).max(50)).max(20).default([]),
@@ -622,40 +628,31 @@ export function createApp(deps: AppDeps): Hono<Env> {
 
   app.post('/api/employees', need('boss'), async (c) => {
     const body = DirectHireBody.parse(await c.req.json());
-    const snap = deps.config.snapshot;
-    if (snap.employees.has(body.employee_id)) throw new CommandInvalidError(`员工 id「${body.employee_id}」已被占用`);
-    if (snap.roles.size && !snap.roles.has(body.role)) {
-      throw new CommandInvalidError(`岗位「${body.role}」不存在，可用岗位：${[...snap.roles.keys()].join('、')}`);
-    }
-    if (snap.roles.get(body.role)?.permissions.includes('boss_chat')) {
-      throw new CommandInvalidError('总控岗位全公司只能有一位，不能重复招募');
-    }
-    const model = body.model?.trim() || undefined;
-    const yaml = toYaml({
-      id: body.employee_id,
-      name: body.name,
-      role: body.role,
-      adapter: body.adapter,
-      ...(model ? { model } : {}),
-      capability_tags: body.capability_tags,
+    const created = await deps.config.exclusive(async () => {
+      const snap = deps.config.snapshot;
+      const employeeId = body.employee_id ?? allocateBotId(body.adapter, snap.employees);
+      const role = body.role ?? ASSISTANT_ROLE.id;
+      const roleFiles = body.role ? {} : assistantRoleFiles(snap);
+      if (snap.employees.has(employeeId)) throw new CommandInvalidError(`员工 id「${employeeId}」已被占用`);
+      if (body.role && snap.roles.size && !snap.roles.has(role)) {
+        throw new CommandInvalidError(`岗位「${role}」不存在，可用岗位：${[...snap.roles.keys()].join('、')}`);
+      }
+      if (snap.roles.get(role)?.permissions.includes('boss_chat')) {
+        throw new CommandInvalidError('总控岗位全公司只能有一位，不能重复招募');
+      }
+      const model = body.model?.trim() || undefined;
+      const files: Record<string, string> = {
+        ...roleFiles,
+        [`.xkeel/employees/${employeeId}.yaml`]: botYaml({ id: employeeId, name: body.name, role, adapter: body.adapter, model, capability_tags: body.capability_tags }),
+      };
+      const personaText = body.persona?.trim() ?? '';
+      if (personaText) files[`.xkeel/employees/${employeeId}.md`] = `${personaText}\n`;
+      await writeCompanyFiles(deps.config.companyDir, files, `老板招募「${body.name}」（${role}）`, companyWriteOpts);
+      deps.config.reload();
+      return { employeeId, name: body.name, role, adapter: body.adapter, ...(model ? { model } : {}), hasPersona: Boolean(personaText) };
     });
-    const files: Record<string, string> = { [`.xkeel/employees/${body.employee_id}.yaml`]: yaml };
-    const personaText = body.persona?.trim() ?? '';
-    if (personaText) files[`.xkeel/employees/${body.employee_id}.md`] = `${personaText}\n`;
-    await writeCompanyFiles(deps.config.companyDir, files, `老板招募「${body.name}」（${body.role}）`, companyWriteOpts);
-    deps.config.reload();
-    deps.store.appendEvent({ entityType: 'system', entityId: body.employee_id, type: 'config.reloaded', payload: { action: 'direct_hire', employeeId: body.employee_id } });
-    return c.json(
-      {
-        employeeId: body.employee_id,
-        name: body.name,
-        role: body.role,
-        adapter: body.adapter,
-        ...(model ? { model } : {}),
-        hasPersona: Boolean(personaText),
-      },
-      201,
-    );
+    deps.store.appendEvent({ entityType: 'system', entityId: created.employeeId, type: 'config.reloaded', payload: { action: 'direct_hire', employeeId: created.employeeId } });
+    return c.json(created, 201);
   });
 
   // 老板在线编辑员工配置（改名 / 切换 CLI↔IDE-MCP 引擎 / 调模型 / 改能力标签 / 归档停用）
@@ -671,44 +668,46 @@ export function createApp(deps: AppDeps): Hono<Env> {
     .strict();
 
   app.patch('/api/employees/:id', need('boss'), async (c) => {
-    const emp = employeeOf(c);
     const body = PatchEmployeeBody.parse(await c.req.json());
-    const isChief = deps.chief.chief()?.id === emp.id;
-    if (body.archived && isChief) throw new CommandInvalidError('总控不可归档，请先更换总控人选');
-    if (isChief && body.adapter && isExternalMcpAdapter(body.adapter)) {
-      throw new CommandInvalidError('总控需绑定本机 CLI / ACP 引擎以支持主动统筹对话');
-    }
-    const nextName = body.name ?? emp.name;
-    const nextAdapter = body.adapter ?? emp.adapter;
-    const nextModel = body.model === undefined ? emp.model : body.model?.trim() || undefined;
-    const nextEffort = body.effort === undefined ? emp.effort : body.effort?.trim() || undefined;
-    const nextTags = body.capability_tags ?? emp.capability_tags;
-    const nextArchived = body.archived ?? emp.archived;
-    const yaml = toYaml({
-      id: emp.id,
-      name: nextName,
-      role: emp.role,
-      adapter: nextAdapter,
-      ...(nextModel ? { model: nextModel } : {}),
-      ...(nextEffort ? { effort: nextEffort } : {}),
-      capability_tags: nextTags,
-      ...(nextArchived ? { archived: true } : {}),
-    });
-    const actionLabel = body.archived ? '归档员工' : '更新员工配置';
-    await writeCompanyFiles(deps.config.companyDir, { [`.xkeel/employees/${emp.id}.yaml`]: yaml }, `老板${actionLabel}「${nextName}」(${nextAdapter})`, companyWriteOpts);
-    deps.config.reload();
-    deps.store.appendEvent({ entityType: 'system', entityId: emp.id, type: 'config.reloaded', payload: { action: 'patch_employee', employeeId: emp.id, archived: Boolean(nextArchived) } });
-    return c.json({
-      employee: {
+    return deps.config.exclusive(async () => {
+      const emp = employeeOf(c);
+      const isChief = deps.chief.chief()?.id === emp.id;
+      if (body.archived && isChief) throw new CommandInvalidError('请先停用协调 Agent');
+      if (isChief && body.adapter && isExternalMcpAdapter(body.adapter)) {
+        throw new CommandInvalidError('总控需绑定本机 CLI / ACP 引擎以支持主动统筹对话');
+      }
+      const nextName = body.name ?? emp.name;
+      const nextAdapter = body.adapter ?? emp.adapter;
+      const nextModel = body.model === undefined ? emp.model : body.model?.trim() || undefined;
+      const nextEffort = body.effort === undefined ? emp.effort : body.effort?.trim() || undefined;
+      const nextTags = body.capability_tags ?? emp.capability_tags;
+      const nextArchived = body.archived ?? emp.archived;
+      const yaml = toYaml({
         id: emp.id,
         name: nextName,
         role: emp.role,
         adapter: nextAdapter,
-        model: nextModel ?? null,
-        effort: nextEffort ?? null,
-        capabilityTags: nextTags,
-        archived: Boolean(nextArchived),
-      },
+        ...(nextModel ? { model: nextModel } : {}),
+        ...(nextEffort ? { effort: nextEffort } : {}),
+        capability_tags: nextTags,
+        ...(nextArchived ? { archived: true } : {}),
+      });
+      const actionLabel = body.archived ? '归档员工' : '更新员工配置';
+      await writeCompanyFiles(deps.config.companyDir, { [`.xkeel/employees/${emp.id}.yaml`]: yaml }, `老板${actionLabel}「${nextName}」(${nextAdapter})`, companyWriteOpts);
+      deps.config.reload();
+      deps.store.appendEvent({ entityType: 'system', entityId: emp.id, type: 'config.reloaded', payload: { action: 'patch_employee', employeeId: emp.id, archived: Boolean(nextArchived) } });
+      return c.json({
+        employee: {
+          id: emp.id,
+          name: nextName,
+          role: emp.role,
+          adapter: nextAdapter,
+          model: nextModel ?? null,
+          effort: nextEffort ?? null,
+          capabilityTags: nextTags,
+          archived: Boolean(nextArchived),
+        },
+      });
     });
   });
 
@@ -1257,7 +1256,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
   app.post('/api/cli/bootstrap-project', need('cli_only'), async (c) => {
     const body = CliBootstrapProjectBody.parse(await c.req.json());
     return c.json(
-      await serializeBootstrap(async () => {
+      await deps.config.exclusive(async () => {
         if (!existsSync(body.repo)) {
           throw new CommandInvalidError(`目标路径不存在：${body.repo}`);
         }
@@ -1296,9 +1295,6 @@ export function createApp(deps: AppDeps): Hono<Env> {
 
         if (!project) {
           const managerId = snap.company.chief ?? [...snap.employees.values()].find((e) => !e.archived && permissionsOf(snap, e.id).has('manage_plan'))?.id;
-          if (!managerId) {
-            throw new CommandInvalidError('当前公司没有总控或具备 manage_plan 权限的主管，无法登记项目');
-          }
           projectId = allocateProjectId(repoRoot, snap.projects);
           const targetBranch = await detectTargetBranch(repoRoot);
           const name = body.name ?? (path.basename(repoRoot) || projectId);
@@ -1308,7 +1304,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
             repo: repoRoot,
             targetBranch,
             kind: 'external',
-            ...(snap.company.chief ? {} : { manager: managerId }),
+            ...(!snap.company.chief && managerId ? { manager: managerId } : {}),
           });
           createdProject = true;
         }
@@ -1327,6 +1323,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
         let employeeId = employee?.id ?? '';
 
         if (!employee) {
+          if (!deps.toolbox.availableKeys().length && !snap.company.chief) {
+            throw new NoAvailableToolError(`本机没有可用的 Agent 工具，任务没有派发。请先安装并登录其中一个：\n${toolHints(['claude', 'codex', 'agy'])}`);
+          }
           const adapterStatuses = deps.orchestrator.adapterStatus();
           const onlinePreferred = ['claude', 'codex', 'agy'].find((k) => adapterStatuses.some((a) => a.type === k && a.online));
           const anyOnline = adapterStatuses.find((a) => a.online)?.type;
@@ -1394,6 +1393,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
       return c.json({ error: 'cli_socket_forbidden', message: 'CLI 禁止直接指定无沙箱模式或自动批准计划，请在 Web 控制台操作' }, 403);
     }
     const body = CreatePlanBody.parse(raw);
+    if (deps.config.snapshot.projects.get(body.projectId)?.manager === null) throw new CoordinatorRequiredError();
     const inputTrust: InputTrust = body.inputTrust ?? 'trusted_local';
     return c.json({ plan: await ext.createPlan({ projectId: body.projectId, title: body.title, goal: body.goal, inputTrust }) }, 201);
   });

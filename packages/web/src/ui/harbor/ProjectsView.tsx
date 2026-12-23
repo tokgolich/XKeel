@@ -51,6 +51,7 @@ import {
   IconX,
 } from '../Icons.tsx';
 import { ProjectTrustBanner, ProjectTrustPanel, UnsandboxedBadge, useCachedProjectTrusts } from '../ProjectTrust.tsx';
+import { CoordinatorNotice, managerText, needsCoordinator } from './Coordinator.tsx';
 import { MergeConfirmModal } from './MergeConfirmModal.tsx';
 import { useOptionalHarborShell } from './shell-context.tsx';
 import { TaskModal } from './TaskModal.tsx';
@@ -254,7 +255,7 @@ export function ProjectsView(props: { overview: Overview }) {
                             {p.name}
                           </strong>
                           <small className="hb-clip" style={{ display: 'block' }}>
-                            {p.kind === 'managed' ? '托管工作区' : '关联仓库'} · 主管 {p.manager}
+                            {p.kind === 'managed' ? '托管工作区' : '关联仓库'} · {managerText(o, p.manager)}
                             {p.targetBranch ? ` · ${p.targetBranch}` : ''}
                           </small>
                         </div>
@@ -518,7 +519,7 @@ export function ProjectDetailView(props: { id: string; overview: Overview }) {
           </h1>
           <p>
             {project.kind === 'external' ? '关联本地仓库' : '托管工作区'} <code>{project.repo}</code> · 目标分支{' '}
-            <code>{resolvedTargetBranch}</code> · 主管 {project.manager}
+            <code>{resolvedTargetBranch}</code> · {managerText(o, project.manager)}
           </p>
         </div>
         <div className="hb-wrap" style={{ gap: 8 }}>
@@ -1031,7 +1032,8 @@ function CreateProjectModal(props: { overview: Overview; open: boolean; onClose:
   const [kind, setKind] = useState<'managed' | 'external'>('managed');
   const [repo, setRepo] = useState('');
   const [targetBranch, setTargetBranch] = useState('main');
-  const [manager, setManager] = useState(o.chief?.id ?? o.employees[0]?.id ?? '');
+  /** 空：交给协调 Agent；没有协调 Agent 时项目只能直接派活 */
+  const [manager, setManager] = useState('');
   const [executionMode, setExecutionMode] = useState<'guarded' | 'auto_in_sandbox'>('guarded');
   const [verifyCmd, setVerifyCmd] = useState('');
 
@@ -1040,9 +1042,7 @@ function CreateProjectModal(props: { overview: Overview; open: boolean; onClose:
     if (!dlg) return;
     if (open) {
       clearError();
-      if (!manager && (o.chief?.id || o.employees[0]?.id)) {
-        setManager(o.chief?.id ?? o.employees[0]?.id ?? '');
-      }
+      setManager('');
       if (!dlg.open) {
         try {
           dlg.showModal();
@@ -1199,11 +1199,14 @@ function CreateProjectModal(props: { overview: Overview; open: boolean; onClose:
                     onChange={(e) => setManager(e.target.value)}
                     disabled={pending}
                   >
-                    {o.employees.map((e) => (
-                      <option key={e.id} value={e.id}>
-                        {e.name}（{e.roleName}）
-                      </option>
-                    ))}
+                    <option value="">{o.chief ? `${o.chief.name}（协调 Agent）` : '不设主管（直接派活）'}</option>
+                    {o.employees
+                      .filter((e) => e.id !== o.chief?.id)
+                      .map((e) => (
+                        <option key={e.id} value={e.id}>
+                          {e.name}（{e.roleName}）
+                        </option>
+                      ))}
                   </select>
                 </label>
 
@@ -1336,6 +1339,8 @@ function QuickPlanOrDispatchModal(props: {
     }
   };
 
+  const blocked = mode === 'plan' && needsCoordinator(o, projectId);
+
   return (
     <dialog
       ref={dialogRef}
@@ -1382,6 +1387,7 @@ function QuickPlanOrDispatchModal(props: {
                 </select>
               </label>
 
+              {blocked ? <CoordinatorNotice onNavigate={onClose} /> : null}
               {mode === 'dispatch' ? (
                 <label className="hb-field">
                   <span>指派员工</span>
@@ -1439,7 +1445,7 @@ function QuickPlanOrDispatchModal(props: {
               <button
                 type="submit"
                 className="hb-btn hb-btn-primary"
-                disabled={!canWrite || pending || !projectId || !title.trim() || !bodyText.trim()}
+                disabled={!canWrite || pending || blocked || !projectId || !title.trim() || !bodyText.trim()}
               >
                 {pending ? '提交中…' : mode === 'dispatch' ? '确认直派' : '创建并交给主管'}
               </button>

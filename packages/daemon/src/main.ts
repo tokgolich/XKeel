@@ -237,12 +237,13 @@ async function runMain(): Promise<void> {
   // 仅在未设置全局急停且未显式禁用 XKEEL_RAW_LOG=off 时挂载 RawLog 实例（构造不落盘；由单轮 recordRawLog 门控）
   const rawLog = shouldAttachRawLog(auditEnv) ? new RawLog({ dataDir, retentionDays: auditEnv.rawLogRetentionDays ?? 14 }) : null;
   const initialAudit = resolveAuditStatus(auditEnv);
-  const { adapters, tools, sandboxed } = await detectAdapters({
+  const detect = () => detectAdapters({
     approvalWaitMs: limitsFromEnv().approvalWaitMs ?? DEFAULT_LIMITS.approvalWaitMs,
     osSandbox: sandboxOff ? null : { protectDirs: [dataDir] },
     rawLog,
     ...(only?.length ? { only } : {}),
   });
+  const { adapters, tools, sandboxed } = await detect();
   for (const t of tools) {
     const state = !t.probe.installed ? '未安装' : !t.probe.loggedIn ? '已安装但未登录（请先在终端登录该工具）' : t.unusable ? `不可用：${t.unusable}` : '可用';
     console.log(`[xkeel]   ${t.key}：${state}${t.probe.version ? `（${t.probe.version}）` : ''}`);
@@ -265,6 +266,7 @@ async function runMain(): Promise<void> {
       port,
       adapters,
       tools,
+      redetect: detect,
       rawLog,
       auditEnv,
       webDir,
@@ -281,9 +283,10 @@ async function runMain(): Promise<void> {
     process.exit(1);
   }
   if (daemon.mode === 'setup') {
-    console.log(`[xkeel] 还没有公司：已进入创建向导模式，打开下面的登录链接完成创建（默认公司目录 ${daemon.companyDir}）`);
+    console.log(`[xkeel] ${daemon.setupProblem}`);
+    console.log('[xkeel] 打开下面的登录链接换一个目录，或用环境变量 XKEEL_COMPANY_DIR 指定后重启。');
   } else {
-    console.log(`[xkeel] 公司目录：${daemon.companyDir}`);
+    console.log(`[xkeel] ${daemon.initialized ? '已准备好工作区' : '工作区目录'}：${daemon.companyDir}`);
     const effectiveAudit = daemon.orchestrator.auditStatus();
     if (
       effectiveAudit.level !== initialAudit.level ||
@@ -296,7 +299,7 @@ async function runMain(): Promise<void> {
       );
     }
   }
-  if (!adapters.size) console.log('[xkeel] 提示：没有可用的 Agent 工具，任务会停在 QUEUED。安装并登录 claude、agy 或 codex 后重启 Daemon。');
+  if (!adapters.size) console.log('[xkeel] 提示：没有可用的 Agent 工具，任务会停在 QUEUED。安装并登录 claude、codex 或 agy 后，在控制台点「重新检测」。');
 
   if (!existsSync(path.join(webDir, 'index.html'))) {
     console.log(

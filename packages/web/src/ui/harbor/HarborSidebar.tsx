@@ -10,6 +10,7 @@
 import type { ReactNode } from 'react';
 
 import type { ResourceNavKey } from '../../lib/harbor-prefs.ts';
+import { defaultBotId } from '../../lib/bots.ts';
 import { botOf, navGroupForView, type Route, type View } from '../../lib/route.ts';
 import { frozenPlansCountOf, type ProjectsTrustSummary } from '../../lib/trust.ts';
 import type { Overview } from '../../lib/types.ts';
@@ -93,7 +94,7 @@ export function HarborSidebar(props: HarborSidebarProps) {
 
   const folded = inDrawer ? false : shell.sidebarFolded;
   const activeGroup = navGroupForView(route.view);
-  const activeBotId = botOf(route, o.chief?.id ?? null);
+  const activeBotId = botOf(route, defaultBotId(o));
   const chiefId = o.chief?.id ?? null;
   const employees = [...o.employees].sort((a, b) => (a.id === chiefId ? -1 : b.id === chiefId ? 1 : 0));
   const frozenCount = frozenPlansCountOf(o);
@@ -318,7 +319,7 @@ export function HarborSidebar(props: HarborSidebarProps) {
             )
           ) : employees.length === 0 ? (
             <div className="hb-fine" style={{ padding: '6px 10px' }}>
-              暂无员工
+              还没有 Bot
             </div>
           ) : (
             employees.slice(0, 8).map((e) => {

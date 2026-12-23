@@ -341,7 +341,7 @@ export function OrchestraCanvas(props: OrchestraCanvasProps) {
   const project = useMemo(() => (plan ? (o.projects.find((p) => p.id === plan.projectId) ?? null) : null), [o.projects, plan]);
   const managerEmp = useMemo(() => {
     if (!project) return o.chief ? (empById.get(o.chief.id) ?? null) : null;
-    return empById.get(project.manager) ?? (o.chief ? (empById.get(o.chief.id) ?? null) : null);
+    return (project.manager ? empById.get(project.manager) : undefined) ?? (o.chief ? (empById.get(o.chief.id) ?? null) : null);
   }, [project, empById, o.chief]);
 
   const dag = useMemo(() => layoutTaskDag(tasks), [tasks]);

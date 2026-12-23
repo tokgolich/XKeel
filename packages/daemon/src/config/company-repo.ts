@@ -5,7 +5,7 @@
  * 写入前先用 Zod 校验整套配置（写入临时副本后整体加载），校验失败不落盘。
  * 所有 Git 操作经 @xkeel/core 的 runGit（禁用仓库钩子、清洗环境变量）。
  */
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync, cpSync, mkdtempSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -14,7 +14,7 @@ import { dump } from 'js-yaml';
 
 import { DAEMON_IDENTITY } from '../runtime/git-ops.ts';
 import { loadCompanyConfig, type CompanySnapshot, type LoadCompanyConfigOptions } from './company-config.ts';
-import { charterTemplate, ROLE_TEMPLATES } from './templates.ts';
+import { ASSISTANT_ROLE, charterTemplate, ROLE_TEMPLATES, WORKSPACE_CHARTER, WORKSPACE_ROLE_TEMPLATES } from './templates.ts';
 
 export const toYaml = (o: unknown): string => dump(o, { lineWidth: 120, noRefs: true });
 
@@ -33,7 +33,7 @@ export interface CreateCompanyInput {
   readonly chief: { readonly name: string; readonly adapter: string; readonly model?: string };
 }
 
-/** 首次启动向导：建公司目录、预置岗位与章程、任命总控、git init + 首次提交 */
+/** 建一套带总控的公司配置（主管评测与既有测试使用；首次启动走 createWorkspace） */
 export async function createCompany(input: CreateCompanyInput): Promise<CompanySnapshot> {
   const dir = path.resolve(input.dir);
   const cfg = path.join(dir, '.xkeel');
@@ -61,6 +61,93 @@ export async function createCompany(input: CreateCompanyInput): Promise<CompanyS
   await runGit(['init', '-q', '-b', 'main'], { cwd: dir });
   await commitAll(dir, `创建公司「${input.name}」`);
   return snap;
+}
+
+export type WorkspaceInitReason = 'dir_not_empty' | 'dir_unwritable' | 'init_failed';
+
+/** 没能自动准备工作区（目标目录里的文件一律没有动过） */
+export class WorkspaceInitError extends Error {
+  readonly reason: WorkspaceInitReason;
+  constructor(reason: WorkspaceInitReason, message: string) {
+    super(message);
+    this.name = 'WorkspaceInitError';
+    this.reason = reason;
+  }
+}
+
+export interface CreateWorkspaceInput {
+  readonly dir: string;
+  /** 没有可用工具时传 null：先建零 Bot 的工作区 */
+  readonly firstBot: { readonly name: string; readonly adapter: string } | null;
+}
+
+const isWorkspace = (dir: string): boolean => existsSync(path.join(dir, '.xkeel', 'company.yaml'));
+const STAGE_PREFIX = '.xkeel-init-';
+
+export function botYaml(b: { id: string; name: string; role: string; adapter: string; model?: string | undefined; capability_tags?: readonly string[] | undefined }): string {
+  return toYaml({ id: b.id, name: b.name, role: b.role, adapter: b.adapter, ...(b.model ? { model: b.model } : {}), capability_tags: b.capability_tags ?? [] });
+}
+
+/**
+ * 首次启动自动准备工作区：在目标旁的临时目录写齐、校验、提交，再整体改名到位，中途失败不留半成品。
+ * 返回 created=false 表示另一个进程刚好先建好了，直接使用对方的结果。
+ */
+export async function createWorkspace(input: CreateWorkspaceInput): Promise<{ readonly created: boolean }> {
+  let dir = path.resolve(input.dir);
+  const occupied = (): WorkspaceInitError => new WorkspaceInitError('dir_not_empty', `目录 ${dir} 已有其他文件，XKeel 没有改动它。请换一个空目录。`);
+  let stage: string | null = null;
+  try {
+    if (existsSync(dir)) {
+      dir = realpathSync.native(dir);
+      if (isWorkspace(dir)) return { created: false };
+      if (readdirSync(dir).some((f) => f !== '.DS_Store')) throw occupied();
+    }
+    const parent = path.dirname(dir);
+    mkdirSync(parent, { recursive: true });
+    stage = mkdtempSync(path.join(parent, STAGE_PREFIX));
+    const cfg = path.join(stage, '.xkeel');
+    for (const d of ['roles', 'employees', 'projects']) mkdirSync(path.join(cfg, d), { recursive: true });
+    mkdirSync(path.join(stage, 'knowledge'));
+    mkdirSync(path.join(stage, 'workspaces'));
+    writeFileSync(path.join(cfg, 'company.yaml'), toYaml({ name: '我的工作区', autonomy: { approvePlans: false } }));
+    writeFileSync(path.join(cfg, 'charter.md'), WORKSPACE_CHARTER);
+    for (const r of WORKSPACE_ROLE_TEMPLATES) writeFileSync(path.join(cfg, 'roles', `${r.id}.yaml`), toYaml(r));
+    writeFileSync(path.join(cfg, 'employees', '.gitkeep'), '');
+    writeFileSync(path.join(cfg, 'projects', '.gitkeep'), '');
+    if (input.firstBot) {
+      const id = input.firstBot.adapter;
+      writeFileSync(path.join(cfg, 'employees', `${id}.yaml`), botYaml({ id, name: input.firstBot.name, role: ASSISTANT_ROLE.id, adapter: id }));
+    }
+    writeFileSync(path.join(stage, 'knowledge', 'README.md'), '# 知识库\n\n你回答过的问题会自动沉淀到这里，Bot 遇到同类问题时先查这里。只有你可以修改。\n');
+    writeFileSync(path.join(stage, '.gitignore'), '# 托管工作区各自是独立的 Git 仓库\nworkspaces/\n.DS_Store\n');
+    loadCompanyConfig(stage);
+    await runGit(['init', '-q', '-b', 'main'], { cwd: stage });
+    await commitAll(stage, '初始化工作区');
+
+    try {
+      if (existsSync(dir)) {
+        rmSync(path.join(dir, '.DS_Store'), { force: true });
+        rmdirSync(dir); // 只删得掉空目录：检查之后又有文件写进来时会失败，不会误删
+      }
+      renameSync(stage, dir);
+    } catch (e) {
+      if (isWorkspace(dir)) return { created: false };
+      if (existsSync(dir) && readdirSync(dir).length) throw occupied();
+      throw e;
+    }
+    stage = null;
+    return { created: true };
+  } catch (e) {
+    if (e instanceof WorkspaceInitError) throw e;
+    const code = (e as NodeJS.ErrnoException).code;
+    const detail = e instanceof Error ? e.message : String(e);
+    if (code && ['EACCES', 'EPERM', 'EROFS', 'ENOTDIR', 'EEXIST', 'ENOSPC'].includes(code)) {
+      throw new WorkspaceInitError('dir_unwritable', `没法在 ${dir} 创建工作区（${code}）。请换一个可写的目录。`);
+    }
+    throw new WorkspaceInitError('init_failed', `准备工作区失败：${detail}`);
+  } finally {
+    if (stage) rmSync(stage, { recursive: true, force: true });
+  }
 }
 
 /**

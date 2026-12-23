@@ -72,6 +72,49 @@ ${mission}
 `;
 }
 
+/** 普通 Bot 的默认岗位：没有任何额外权限 */
+export const ASSISTANT_ROLE: RoleConfig = {
+  id: 'assistant',
+  name: '通用 Bot',
+  duty: '按用户的要求回答问题、查阅资料、修改代码或撰写文档。',
+  deliverable: '说明做了什么、怎么验证的；没有完成或没有验证的部分如实写明。',
+  permissions: [],
+};
+
+/** 自动初始化的工作区预置的岗位：不含协调 Agent（启用时才补上 `chief`） */
+export const WORKSPACE_ROLE_TEMPLATES: readonly RoleConfig[] = [
+  ASSISTANT_ROLE,
+  ...ROLE_TEMPLATES.filter((r) => ['developer', 'researcher'].includes(r.id)),
+  {
+    id: 'writer',
+    name: '内容写作',
+    duty: '按任务说明撰写文档、文案或说明材料（Markdown）。',
+    deliverable: '涉及事实、数据、引用的地方都要有出处；不确定的内容明确标出，留给用户确认。',
+    permissions: [],
+  },
+  {
+    id: 'reviewer',
+    name: '审核员',
+    duty: '检查其他 Bot 的交付：事实是否有依据、是否满足任务要求、有没有遗漏和风险。',
+    deliverable: '逐条列出问题和依据；没有问题也要说明检查了哪些方面。',
+    permissions: [],
+  },
+];
+
+export const WORKSPACE_CHARTER = `# 工作区约定
+
+## 做事规矩（所有 Bot 都要遵守）
+1. 不确定的内容要明确标出，不许编造事实、数据、引用或测试结果。
+2. 结论要附依据：链接、\`文件:行号\` 或执行过的命令。
+3. 遇到缺信息、缺权限、需要主观取舍的事，交“需要澄清”（needs_input）或“卡住了”（blocked），这不算失败。
+
+## 永远由用户决定
+合并进主分支、高危操作、花钱、对外发布。
+
+## 补充约定
+（可以在这里写自己的规矩，例如风格偏好、常用工具、禁止事项。）
+`;
+
 /**
  * 每个员工 Prompt 里都会注入的公司规矩（公司模型修订 §7.1），岗位说明不能覆盖。
  * 和章程里的“做事规矩”保持一致；章程被老板改掉时，这几条依然生效。

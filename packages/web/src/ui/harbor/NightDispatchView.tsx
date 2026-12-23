@@ -30,6 +30,7 @@ import {
   IconShieldCheck,
   IconWorkflow,
 } from '../Icons.tsx';
+import { CoordinatorNotice, needsCoordinator } from './Coordinator.tsx';
 import { useOptionalHarborShell } from './shell-context.tsx';
 
 type DispatchMode = 'plan' | 'direct';
@@ -211,7 +212,7 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
   const canWrite = useContext(CanWrite);
   const offline = shell?.offline ?? false;
 
-  const [mode, setMode] = useState<DispatchMode>('plan');
+  const [mode, setMode] = useState<DispatchMode>(() => (o.chief ? 'plan' : 'direct'));
   const [projectId, setProjectId] = useState<string>(() => o.projects[0]?.id ?? '');
   const [title, setTitle] = useState('');
   const [goal, setGoal] = useState('');
@@ -362,6 +363,7 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
   };
 
   const hostPlatform = getHostPlatform();
+  const blocked = mode === 'plan' && needsCoordinator(o, projectId);
   const hasFreshBlocker = Boolean(readiness && !readinessStale && readiness.blockers.length > 0);
   const checkRows = useMemo(() => (readiness ? renderChecksSummary(readiness.checks, hostPlatform) : []), [readiness, hostPlatform]);
 
@@ -656,6 +658,7 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
             )}
           </section>
 
+          {blocked ? <CoordinatorNotice /> : null}
           {validationError ? <ErrorBox message={validationError} /> : null}
           {dispatchAction.error ? <ErrorBox message={`派发失败：${dispatchAction.error}`} /> : null}
 
@@ -670,7 +673,7 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
               type="button"
               className="hb-btn hb-btn-primary"
               data-testid="night-dispatch-submit"
-              disabled={!canWrite || offline || dispatchAction.pending || hasFreshBlocker}
+              disabled={!canWrite || offline || dispatchAction.pending || hasFreshBlocker || blocked}
               onClick={() => void handleDispatch()}
             >
               <IconMoon size={15} />

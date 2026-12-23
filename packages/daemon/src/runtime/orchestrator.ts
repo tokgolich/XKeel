@@ -163,6 +163,14 @@ export class CommandRejectedError extends Error {
   }
 }
 
+/** 项目没有主管，不能新建需要拆解的计划（映射为 HTTP 409 coordinator_required） */
+export class CoordinatorRequiredError extends CommandRejectedError {
+  constructor() {
+    super('这个项目没有协调 Agent，不能拆解计划。请先启用协调 Agent，或者直接把任务派给某个 Bot。');
+    this.name = 'CoordinatorRequiredError';
+  }
+}
+
 /** 命令参数不合法（映射为 HTTP 400 / MCP isError） */
 export class CommandInvalidError extends Error {
   constructor(message: string) {
@@ -929,6 +937,26 @@ export class Orchestrator {
     return run;
   }
 
+  /** 与调度互斥地执行一段操作。锁顺序固定为「配置写入队列 → 本锁」，不可反向嵌套 */
+  withLock<T>(fn: () => Promise<T>): Promise<T> {
+    return this.lock(fn);
+  }
+
+  /** 某个 Bot 名下还没结束的工作：它担任主管的计划，以及分给它的任务 */
+  openWorkOf(employeeId: string): { plans: Array<{ id: string; title: string; state: string }>; tasks: Array<{ id: string; title: string; state: string; planId: string }> } {
+    const plans = this.store.listPlans().filter((p) => !PLAN_TERMINAL_STATES.includes(p.state));
+    return {
+      plans: plans
+        // CREATED 只是还没交给主管的草稿（状态机不支持取消它），不算在做的工作；之后启动仍会被 BOSS_REQUEST 的检查拒绝
+        .filter((p) => p.state !== 'CREATED' && p.ctx.reviewer === 'manager' && this.config.snapshot.projects.get(p.projectId)?.manager === employeeId)
+        .map((p) => ({ id: p.id, title: p.title, state: p.state })),
+      tasks: plans
+        .flatMap((p) => this.store.listTasks(p.id))
+        .filter((t) => t.employeeId === employeeId && !isTerminal(t.state))
+        .map((t) => ({ id: t.id, title: t.title, state: t.state, planId: t.planId })),
+    };
+  }
+
   /** 后台任务：异常必须落事件留痕，不得静默 */
   private spawn(label: string, fn: () => Promise<void>): void {
     const p = fn().catch((err: unknown) => {
@@ -1259,7 +1287,7 @@ export class Orchestrator {
       const tasks = this.store.listTasks(planId);
       const adapterKeys = new Set<string>();
       if (plan.ctx.reviewer === 'manager') {
-        const mgr = this.config.snapshot.employees.get(project.manager);
+        const mgr = project.manager ? this.config.snapshot.employees.get(project.manager) : undefined;
         if (mgr && !isExternalMcpAdapter(mgr.adapter)) adapterKeys.add(mgr.adapter);
       }
       for (const t of tasks) {
@@ -1345,7 +1373,7 @@ export class Orchestrator {
       if (opts.adapter) {
         adapterKeys.add(opts.adapter);
       } else {
-        const mgr = snap.employees.get(project.manager);
+        const mgr = project.manager ? snap.employees.get(project.manager) : undefined;
         if (mgr && !mgr.archived && !isExternalMcpAdapter(mgr.adapter)) adapterKeys.add(mgr.adapter);
         for (const emp of snap.employees.values()) {
           if (!emp.archived && !isExternalMcpAdapter(emp.adapter)) adapterKeys.add(emp.adapter);
@@ -2417,6 +2445,7 @@ export class Orchestrator {
   bossPlanEvent(planId: string, type: PlanEvent['type'], note?: string, answers?: Answers, reasonCode?: ReasonCode): Promise<PlanRow> {
     return this.lock(async () => {
       const plan = this.plan(planId);
+      if (type === 'BOSS_REQUEST' && !this.project(plan).manager) throw new CoordinatorRequiredError();
       // 冻结检查点（mergePlan / PLAN_APPROVED）：严禁对已冻结计划执行最终合并或批准开工
       if (plan.frozenReason !== null && (type === 'BOSS_MERGE_CONFIRMED' || type === 'PLAN_APPROVED')) {
         throw new CommandRejectedError(`计划已因安全事后核对异常冻结，禁止执行 ${type}：${plan.frozenReason}`);
@@ -2962,7 +2991,7 @@ export class Orchestrator {
   managerPermissions(planId: string): ReadonlySet<Permission> {
     const plan = this.store.getPlan(planId);
     const project = plan ? this.config.snapshot.projects.get(plan.projectId) : undefined;
-    return project ? permissionsOf(this.config.snapshot, project.manager) : new Set();
+    return project?.manager ? permissionsOf(this.config.snapshot, project.manager) : new Set();
   }
 
   /** 知识库检索（全公司 + 本项目范围） */
@@ -4130,11 +4159,11 @@ export class Orchestrator {
         continue;
       }
       const project = this.config.snapshot.projects.get(plan.projectId);
-      const manager = project ? this.config.snapshot.employees.get(project.manager) : undefined;
+      const manager = project?.manager ? this.config.snapshot.employees.get(project.manager) : undefined;
       const adapter = manager ? this.adapters.get(manager.adapter) : undefined;
       if (!project || !manager || !adapter || this.offlineAdapters.has(manager.adapter)) {
         drop();
-        const reason = !project ? '项目不在配置中' : !manager ? '主管不在花名册中' : `主管适配器 ${manager.adapter} 未接入或已熔断`;
+        const reason = !project ? '项目不在配置中' : !project.manager ? '项目没有协调 Agent' : !manager ? '主管不在花名册中' : `主管适配器 ${manager.adapter} 未接入或已熔断`;
         this.store.appendEvent({ entityType: 'plan', entityId: planId, type: 'plan.manager_unavailable', payload: { reason } });
         // pump 是同步的；需要 await 的转移放到下一个锁周期执行
         void this.lock(() => this.handleManagerUnavailable(planId, reason));
@@ -4206,7 +4235,7 @@ export class Orchestrator {
       reasons,
       summary,
       canAskBoss: this.managerPermissions(plan.id).has('ask_boss'),
-      profile: profileBlock(this.config.companyDir, project.manager),
+      profile: profileBlock(this.config.companyDir, manager.id),
     });
     const audit = this.auditForProject(plan.projectId);
     const anchor = audit.level !== 'off' ? this.anchor() : null;

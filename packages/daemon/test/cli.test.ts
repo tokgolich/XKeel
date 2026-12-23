@@ -22,7 +22,7 @@ import {
   CompanyDiscoveryError,
   LAST_COMPANY_POINTER,
   discoverCompanyDir,
-  ensureCompanyInitialized,
+  locateCompany,
   persistCompanyPointer,
 } from '../src/cli/company-discovery.ts';
 import { runCli } from '../src/cli/commands.ts';
@@ -37,6 +37,7 @@ import {
   type SupervisorFatalAlert,
 } from '../src/cli/supervisor.ts';
 import { cleanupCliSocketFile, prepareCliSocketPath, resolveCliSocketPath } from '../src/http/cli-socket.ts';
+import { createWorkspace } from '../src/config/company-repo.ts';
 import { startDaemon, type RunningDaemon } from '../src/index.ts';
 import { git, makeRepo } from './helpers.ts';
 
@@ -102,25 +103,29 @@ describe('AC-2.1 启动入口加固与 bin.xkeel 包装', () => {
 });
 
 describe('AC-11 隐式公司发现与 3 个安全边界', () => {
-  it('无配置新环境静默初始化 <home>/XKeel/company（独立于 dataDir）并持久化 last-company-dir', async () => {
+  it('全新环境：命令行只定位不创建；Daemon 启动时准备 <home>/XKeel/company 并记住目录', async () => {
     const root = makeTmp('xkeel-cli-init-');
     const homeDir = path.join(root, 'home');
     const dataDir = path.join(homeDir, '.xkeel');
     mkdirSync(homeDir, { recursive: true });
+    const opts = { dataDir, homeDir, env: { HOME: homeDir } };
 
-    const ensured = await ensureCompanyInitialized({ dataDir, homeDir, env: { HOME: homeDir } });
-    assert.equal(ensured.initialized, true);
-    assert.equal(ensured.source, 'default');
-    assert.equal(ensured.companyDir, path.join(homeDir, 'XKeel', 'company'));
-    assert.ok(existsSync(path.join(ensured.companyDir, '.xkeel', 'company.yaml')));
-    assert.ok(existsSync(path.join(ensured.companyDir, '.git')));
-    assert.equal(readFileSync(path.join(dataDir, LAST_COMPANY_POINTER), 'utf8').trim(), ensured.companyDir);
+    const target = locateCompany(opts);
+    assert.equal(target.source, 'default');
+    assert.equal(target.companyDir, path.join(homeDir, 'XKeel', 'company'));
+    assert.equal(existsSync(target.companyDir), false, '命令行自己不建工作区');
 
-    // 再次调用直接复用，不重新初始化
-    const second = await ensureCompanyInitialized({ dataDir, homeDir, env: { HOME: homeDir } });
-    assert.equal(second.initialized, false);
+    const d = await startDaemon({ dataDir, companyDir: target.companyDir, port: 0, watchConfig: false, adapters: new Map(), webDir: null });
+    runningDaemons.push(d);
+    assert.equal(d.initialized, true);
+    assert.ok(existsSync(path.join(target.companyDir, '.xkeel', 'company.yaml')));
+    assert.ok(existsSync(path.join(target.companyDir, '.git')));
+    assert.equal(readFileSync(path.join(dataDir, LAST_COMPANY_POINTER), 'utf8').trim(), target.companyDir);
+
+    const second = locateCompany(opts);
+    assert.equal(second.existsAsCompany, true);
     assert.equal(second.source, 'last_company_dir');
-    assert.equal(second.companyDir, ensured.companyDir);
+    assert.equal(second.companyDir, target.companyDir);
   });
 
   it('失效的 last-company-dir（不存在或缺 .xkeel/company.yaml）自动作废并回落 ~/XKeel/company', () => {
@@ -157,8 +162,8 @@ describe('AC-11 隐式公司发现与 3 个安全边界', () => {
     const userFile = path.join(occupied, 'important-notes.txt');
     writeFileSync(userFile, '老板的私人文件');
 
-    await assert.rejects(
-      ensureCompanyInitialized({ dataDir, homeDir, env: { HOME: homeDir } }),
+    assert.throws(
+      () => locateCompany({ dataDir, homeDir, env: { HOME: homeDir } }),
       (err: unknown) => {
         assert.ok(err instanceof CompanyDiscoveryError);
         assert.equal(err.code, 'non_empty_non_company_dir');
@@ -178,7 +183,7 @@ describe('AC-11 隐式公司发现与 3 个安全边界', () => {
     const companyB = path.join(root, 'company-b');
     mkdirSync(homeDir, { recursive: true });
 
-    await ensureCompanyInitialized({ dataDir, explicitCompanyDir: companyA, homeDir, env: { HOME: homeDir } });
+    await createWorkspace({ dir: companyA, firstBot: { name: 'Claude', adapter: 'claude' } });
     const d = await startDaemon({ dataDir, companyDir: companyA, port: 0, watchConfig: false, adapters: new Map(), webDir: null });
     runningDaemons.push(d);
 
@@ -209,7 +214,7 @@ describe('Unix Socket 路径回落与陈旧 socket 清理', () => {
       assert.equal(winRes.fallbackDir, null);
       assert.match(winRes.socketPath, /^\\\\\.\\pipe\\xkeel-[a-f0-9]{8}-[a-f0-9]{8}$/);
       const companyDir = path.join(winRoot, 'company');
-      await ensureCompanyInitialized({ dataDir: winDataDir, explicitCompanyDir: companyDir, homeDir: winRoot, env: { HOME: winRoot } });
+      await createWorkspace({ dir: companyDir, firstBot: { name: 'Claude', adapter: 'claude' } });
       const d = await startDaemon({ dataDir: winDataDir, companyDir, port: 0, watchConfig: false, adapters: new Map(), webDir: null });
       runningDaemons.push(d);
       assert.equal(d.cliSocketPath, winRes.socketPath);
@@ -256,7 +261,7 @@ describe('Unix Socket 路径回落与陈旧 socket 清理', () => {
 
     // 3. 真实启动 Daemon 验证 0600 权限与关闭自动清理
     const companyDir = path.join(longRoot, 'company');
-    await ensureCompanyInitialized({ dataDir: longDataDir, explicitCompanyDir: companyDir, homeDir: longRoot, env: { HOME: longRoot } });
+    await createWorkspace({ dir: companyDir, firstBot: { name: 'Claude', adapter: 'claude' } });
     const d = await startDaemon({ dataDir: longDataDir, companyDir, port: 0, watchConfig: false, adapters: new Map(), webDir: null });
     runningDaemons.push(d);
     assert.equal(d.cliSocketPath, longRes.socketPath);
@@ -321,6 +326,7 @@ describe('AC-11 极简 CLI 端到端链路（run / status / diff / approve）', 
     assert.equal(runResult.ok, true);
     assert.equal(runResult.dispatched, true);
     assert.equal(runResult.initializedCompany, true);
+    assert.equal(runResult.employee.id, 'claude', '直接用自动创建的首个 Bot');
     assert.equal(runResult.startedDaemon, true);
     assert.equal(runResult.project.id, 'my-app');
     assert.equal(runResult.plan.state, 'EXECUTING');
@@ -416,6 +422,62 @@ describe('AC-11 极简 CLI 端到端链路（run / status / diff / approve）', 
     persistCompanyPointer(dataDir, daemon.companyDir);
   });
 
+  it('AC-5：桌面端先启动后 xkeel run 直接可用，不建协调 Agent，沿用首个 Bot', async () => {
+    const root = makeTmp('xkeel-cli-desktop-first-');
+    const homeDir = path.join(root, 'home');
+    const dataDir = path.join(homeDir, '.xkeel');
+    const repoDir = makeRepo(path.join(root, 'app'));
+    const d = await startDaemon({
+      dataDir,
+      companyDir: path.join(homeDir, 'XKeel', 'company'),
+      port: 0,
+      watchConfig: false,
+      adapters: new Map([['codex', new StubAdapter([{ steps: [{ hang: true }] }])]]),
+      webDir: null,
+    });
+    runningDaemons.push(d);
+    const io = captureCli();
+    const code = await runCli(['run', '修个错字', '--project', repoDir, '--json'], { cwd: repoDir, homeDir, env: { HOME: homeDir, XKEEL_DATA_DIR: dataDir }, stdout: io.stdout, stderr: io.stderr });
+    assert.equal(code, 0, io.errText());
+    const out = JSON.parse(io.outText()) as any;
+    assert.deepEqual([out.dispatched, out.startedDaemon, out.initializedCompany, out.employee.id], [true, false, false, 'codex']);
+    assert.equal(d.config.snapshot.company.chief, undefined);
+    assert.equal(d.config.snapshot.projects.get(out.project.id)?.manager, null);
+  });
+
+  it('AC-5：全新环境没有可用工具 → 不派发，提示安装或登录；目录冲突 → 报出原因和换目录的方法', async () => {
+    const root = makeTmp('xkeel-cli-no-tool-');
+    const homeDir = path.join(root, 'home');
+    const dataDir = path.join(homeDir, '.xkeel');
+    const repoDir = makeRepo(path.join(root, 'app'));
+    const companyDir = path.join(homeDir, 'XKeel', 'company');
+    const start = (o: { dataDir: string; companyDir: string }) => startDaemon({ ...o, port: 0, watchConfig: false, adapters: new Map(), webDir: null });
+    const run = async (data: string) => {
+      const io = captureCli();
+      const env = { HOME: homeDir, XKEEL_DATA_DIR: data, ...(data === dataDir ? {} : { XKEEL_COMPANY_DIR: path.join(root, 'busy') }) };
+      return { code: await runCli(['run', '修个错字', '--project', repoDir], { cwd: repoDir, homeDir, env, stdout: io.stdout, stderr: io.stderr }), err: io.errText() };
+    };
+    const d = await start({ dataDir, companyDir });
+    runningDaemons.push(d);
+    const none = await run(dataDir);
+    assert.equal(none.code, 1);
+    assert.match(none.err, /没有可用的 Agent 工具，任务没有派发/);
+    assert.match(none.err, /npm install -g @anthropic-ai\/claude-code/);
+    assert.equal(d.store.listTasks().length, 0);
+    assert.equal(d.config.snapshot.projects.size, 0, '没派出去就不留下项目');
+
+    const busyDir = path.join(root, 'busy');
+    mkdirSync(busyDir);
+    writeFileSync(path.join(busyDir, 'mine.txt'), 'x');
+    const conflicted = await start({ dataDir: path.join(root, 'data2'), companyDir: busyDir });
+    runningDaemons.push(conflicted);
+    assert.equal(conflicted.mode, 'setup');
+    const blocked = await run(path.join(root, 'data2'));
+    assert.equal(blocked.code, 1);
+    assert.match(blocked.err, /已有其他文件/);
+    assert.match(blocked.err, /XKEEL_COMPANY_DIR/);
+  });
+
   it('M1：xkeel run --overnight 派发前无沙箱租期不足覆盖 12h 时直接阻断（不派发、ok=false、退出码 3）；readiness 有 blocker 返回退出码 3', async () => {
     const root = makeTmp('xkeel-cli-overnight-block-');
     const homeDir = path.join(root, 'home');
@@ -425,7 +487,7 @@ describe('AC-11 极简 CLI 端到端链路（run / status / diff / approve）', 
     makeRepo(repoDir);
 
     const companyDir = path.join(root, 'company');
-    await ensureCompanyInitialized({ dataDir, explicitCompanyDir: companyDir, homeDir, env: { HOME: homeDir } });
+    await createWorkspace({ dir: companyDir, firstBot: { name: 'Claude', adapter: 'claude' } });
     const d = await startDaemon({ dataDir, companyDir, port: 0, watchConfig: false, adapters: new Map(), webDir: null });
     runningDaemons.push(d);
 

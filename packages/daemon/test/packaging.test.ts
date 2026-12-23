@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { CLAUDE_HOOK_SCRIPT, ClaudeAdapter, hookScriptFor } from '../src/adapters/claude-adapter.ts';
 import { MIGRATIONS, migrate } from '../src/db/migrations.ts';
-import { chiefEligible } from '../src/http/setup-app.ts';
+import { chatEligible } from '../src/adapters/tool-catalog.ts';
 import { DEFAULT_WEB_DIR, startDaemon, webDirFromEnv } from '../src/index.ts';
 import { XKEEL_VERSION } from '../src/version.ts';
 import {
@@ -85,7 +85,7 @@ describe('Claude Hook 脚本定位', () => {
     assert.equal(new ClaudeAdapter({ hookTimeoutSec: 30 }).unusableReason(), null);
   });
 
-  it('Hook 脚本缺失 → 适配器不可用、拒绝开轮次、不能当总控（绝不在没有 Hook 的情况下运行 claude）', async () => {
+  it('Hook 脚本缺失 → 适配器不可用、拒绝开轮次、不能当 Bot 的工具（绝不在没有 Hook 的情况下运行 claude）', async () => {
     const adapter = new ClaudeAdapter({ bin: '/nonexistent/claude', hookTimeoutSec: 30, hookScript: path.join(tmp(), 'claude-hook.mjs') });
     assert.match(adapter.unusableReason() ?? '', /审批 Hook 脚本缺失（claude-hook\.mjs）/);
     await assert.rejects(
@@ -93,8 +93,8 @@ describe('Claude Hook 脚本定位', () => {
       /审批 Hook 脚本缺失/,
     );
     const probe = { installed: true, loggedIn: true, version: '1', capabilities: { mcp: true } } as never;
-    assert.equal(chiefEligible({ key: 'claude', probe }), true);
-    assert.equal(chiefEligible({ key: 'claude', probe, unusable: '缺件' }), false);
+    assert.equal(chatEligible({ key: 'claude', probe }), true);
+    assert.equal(chatEligible({ key: 'claude', probe, unusable: '缺件' }), false);
   });
 });
 

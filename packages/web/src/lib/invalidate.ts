@@ -33,6 +33,7 @@ export function invalidationsFor(e: SseEvent): string[] {
   if (t.startsWith('config.') || t.startsWith('adapter.') || t === 'company.created') {
     out.add('overview');
     out.add('setup');
+    out.add('tools');
     // 自动化定义在公司配置里；适配器离线会影响能否触发
     out.add('automations');
     if (t.startsWith('config.')) out.add('project-trust');

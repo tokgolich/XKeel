@@ -16,7 +16,7 @@ import { permissionsOf, type ConfigStore } from '../config/company-config.ts';
 import { createManagedWorkspace, toYaml, writeCompanyFiles } from '../config/company-repo.ts';
 import type { ProposalRow, Store } from '../db/store.ts';
 import { NotFoundError } from '../domain/workflow.ts';
-import { CommandInvalidError, CommandRejectedError, type Orchestrator } from '../runtime/orchestrator.ts';
+import { CommandInvalidError, CommandRejectedError, CoordinatorRequiredError, type Orchestrator } from '../runtime/orchestrator.ts';
 
 const Id = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, '只允许小写字母、数字与连字符');
 
@@ -101,6 +101,7 @@ export class ProposalDesk {
     const existing = snap.projects.get(p.project_id);
     if (existing) {
       if (!p.plan) throw new CommandInvalidError(`项目「${p.project_id}」已存在：要在其中立新计划请填写 plan`);
+      if (!existing.manager) throw new CoordinatorRequiredError();
       return;
     }
     if (!p.name) throw new CommandInvalidError('新建项目必须填写 name');
@@ -112,7 +113,7 @@ export class ProposalDesk {
     if (p.workspace === 'managed' && existsSync(path.join(this.config.companyDir, 'workspaces', p.project_id))) {
       throw new CommandInvalidError(`托管工作区 workspaces/${p.project_id} 已存在`);
     }
-    if (!snap.company.chief) throw new CommandInvalidError('公司没有总控，新项目没有主管');
+    if (!snap.company.chief) throw new CoordinatorRequiredError();
   }
 
   private checkHire(h: HireProposal): void {
@@ -155,7 +156,7 @@ export class ProposalDesk {
         this.store.appendEvent({ entityType: 'system', entityId: id, type: 'proposal.decided', payload: { status: 'rejected' } });
         return r;
       }
-      const result = row.kind === 'hire' ? await this.applyHire(row, d) : await this.applyProject(row);
+      const result = await this.config.exclusive(() => (row.kind === 'hire' ? this.applyHire(row, d) : this.applyProject(row)));
       const r = this.store.decideProposal(id, 'approved', d.note ?? null, result);
       this.store.appendEvent({ entityType: 'system', entityId: id, type: 'proposal.decided', payload: { status: 'approved', result } });
       return r;

@@ -400,12 +400,14 @@ export class AutomationScheduler {
   }
 
   private async write(id: string, yaml: string | null, message: string): Promise<void> {
-    try {
-      await writeCompanyFiles(this.config.companyDir, { [`.xkeel/automations/${id}.yaml`]: yaml }, message);
-    } catch (e) {
-      throw new CommandInvalidError(e instanceof Error ? e.message : String(e));
-    }
-    if (!this.config.reload()) throw new CommandInvalidError('配置写入后重载失败，请检查 .xkeel/');
+    await this.config.exclusive(async () => {
+      try {
+        await writeCompanyFiles(this.config.companyDir, { [`.xkeel/automations/${id}.yaml`]: yaml }, message);
+      } catch (e) {
+        throw new CommandInvalidError(e instanceof Error ? e.message : String(e));
+      }
+      if (!this.config.reload()) throw new CommandInvalidError('配置写入后重载失败，请检查 .xkeel/');
+    });
   }
 }
 

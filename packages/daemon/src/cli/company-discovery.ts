@@ -1,5 +1,5 @@
 /**
- * 极简 CLI 隐式公司发现与初始化（AC-11 / design.md §3.4）：
+ * 极简 CLI 隐式公司发现（AC-11 / design.md §3.4）：
  *
  * 严格覆盖 3 个安全与一致性边界：
  * 1. 发现顺序：`XKEEL_COMPANY_DIR` → `<dataDir>/last-company-dir`（兼容 `<dataDir>/company-dir`；
@@ -12,8 +12,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-
-import { createCompany } from '../config/company-repo.ts';
 
 export const LAST_COMPANY_POINTER = 'last-company-dir';
 export const LEGACY_COMPANY_POINTER = 'company-dir';
@@ -186,47 +184,24 @@ export function assertNoCompanyConflict(runningCompanyDir: string, targetCompany
   }
 }
 
-export interface EnsureCompanyOptions extends DiscoverCompanyOptions {
-  /** 隐式初始化时首选的总控适配器（默认 claude） */
-  readonly defaultAdapter?: string;
-}
-
-export interface EnsuredCompany extends DiscoveredCompany {
-  readonly initialized: boolean;
-}
-
 /**
- * 发现并在需要时隐式初始化公司目录：
- * - 若目标目录已是合法公司：直接复用并刷新 `last-company-dir`；
- * - 若目标目录已存在且非空但缺 `.xkeel/company.yaml`：立即报错中止，绝不覆盖；
- * - 否则静默初始化公司骨架与 Git 仓库，并持久化 `last-company-dir`。
+ * 命令行派活前定位工作区。只发现、不创建——工作区一律由 Daemon 启动时准备：
+ * - 已有工作区：刷新 `last-company-dir`；
+ * - 目标目录被其他文件占用：立即报错，绝不覆盖；
+ * - 其余情况原样返回，交给 Daemon 初始化。
  */
-export async function ensureCompanyInitialized(opts: EnsureCompanyOptions): Promise<EnsuredCompany> {
+export function locateCompany(opts: DiscoverCompanyOptions): DiscoveredCompany {
   const discovered = discoverCompanyDir(opts);
-  if (discovered.existsAsCompany) {
-    persistCompanyPointer(opts.dataDir, discovered.companyDir);
-    return { ...discovered, initialized: false };
-  }
-
-  if (isNonEmptyDirectory(discovered.companyDir)) {
+  if (discovered.existsAsCompany) persistCompanyPointer(opts.dataDir, discovered.companyDir);
+  else if (isNonEmptyDirectory(discovered.companyDir)) {
     throw new CompanyDiscoveryError(
       'non_empty_non_company_dir',
       [
-        `目标目录 ${discovered.companyDir} 已存在且非空，但不是 XKeel 公司目录（缺少 .xkeel/company.yaml）。`,
-        '为避免覆盖已有文件，已中止隐式初始化。',
-        '请通过环境变量指定一个空目录或已有公司目录，例如：',
-        '  XKEEL_COMPANY_DIR=~/XKeel/my-company xkeel run "..."',
+        `目录 ${discovered.companyDir} 已有其他文件，XKeel 没有改动它。`,
+        '请用环境变量指定一个空目录或已有的 XKeel 工作区，例如：',
+        '  XKEEL_COMPANY_DIR=~/XKeel/workspace xkeel run "..."',
       ].join('\n'),
     );
   }
-
-  const adapter = opts.defaultAdapter ?? 'claude';
-  await createCompany({
-    dir: discovered.companyDir,
-    name: 'My XKeel',
-    mission: '本机多 Agent 无人值守协作与编排',
-    chief: { name: '总控', adapter },
-  });
-  persistCompanyPointer(opts.dataDir, discovered.companyDir);
-  return { ...discovered, existsAsCompany: true, initialized: true };
+  return discovered;
 }

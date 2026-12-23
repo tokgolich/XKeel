@@ -503,7 +503,7 @@ export class BotChatDesk {
       .join('\n');
     const plans = this.store.listPlans().filter((p) => !['MERGED', 'CANCELLED', 'FAILED'].includes(p.state));
     const planLines = plans.length ? plans.map((p) => `- \`${p.id}\` ${p.title}（项目 ${p.projectId}，状态 ${p.state}）`).join('\n') : '（无）';
-    const projects = [...snap.projects.values()].map((p) => `- \`${p.id}\` ${p.name}（${p.kind === 'managed' ? '托管工作区' : '关联仓库'}，主管 ${p.manager}）`).join('\n') || '（还没有项目）';
+    const projects = [...snap.projects.values()].map((p) => `- \`${p.id}\` ${p.name}（${p.kind === 'managed' ? '托管工作区' : '关联仓库'}，${p.manager ? `主管 ${p.manager}` : '无主管'}）`).join('\n') || '（还没有项目）';
     const pending = this.store.listProposals('pending');
     const proposalLines = pending.length ? pending.map((p) => `- ${p.kind === 'project' ? '立项' : '招聘'}提议 \`${p.id.slice(0, 8)}\`：${p.reason.slice(0, 100)}`).join('\n') : '（无）';
     return `### 员工\n${roster || '（无）'}\n\n### 项目\n${projects}\n\n### 进行中的计划\n${planLines}\n\n### 等老板处理的提议\n${proposalLines}`;
