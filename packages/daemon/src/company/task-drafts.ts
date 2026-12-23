@@ -74,6 +74,8 @@ export interface TaskDraftView {
   readonly repo: string | null;
   readonly projectMode: ExecutionMode;
   readonly defaultMode: ExecutionMode;
+  /** 这个项目和 Bot 允许选择的模式，从严到宽 */
+  readonly modes: readonly ExecutionMode[];
   readonly task: { readonly id: string; readonly planId: string; readonly state: string; readonly requestedMode: ExecutionMode | null } | null;
 }
 
@@ -91,13 +93,25 @@ async function currentProjectMode(store: Store, project: ProjectConfig): Promise
   return grant && (await evaluateUnsandboxedGrant(grant, project.repo)).valid ? 'unsandboxed' : project.executionMode;
 }
 
-export async function taskDraftView(deps: Pick<DraftDeps, 'store' | 'config'>, d: TaskDraftRow): Promise<TaskDraftView> {
+/** 用户在卡上改选的执行位置；不传则用草稿自己的 */
+export interface DraftChoice {
+  readonly projectId: string | null;
+  readonly employeeId: string;
+}
+
+const MODES: readonly ExecutionMode[] = ['guarded', 'auto_in_sandbox', 'unsandboxed'];
+const allowedModes = (projectMode: ExecutionMode, adapter: string | undefined): ExecutionMode[] =>
+  MODES.filter((m) => m === 'guarded' || (stricterMode(projectMode, m) === m && !DOMESTIC_ACP_KEYS.has(adapter ?? '')));
+
+export async function taskDraftView(deps: Pick<DraftDeps, 'store' | 'config'>, d: TaskDraftRow, choice?: DraftChoice): Promise<TaskDraftView> {
   const snap = deps.config.snapshot;
   const task = d.taskId ? deps.store.getTask(d.taskId) : null;
-  const emp = snap.employees.get(task?.employeeId ?? d.employeeId);
-  const chosen = d.projectId ? snap.projects.get(d.projectId) : undefined;
+  const emp = snap.employees.get(task?.employeeId ?? choice?.employeeId ?? d.employeeId);
+  const projectId = task || !choice ? d.projectId : choice.projectId;
+  const chosen = projectId ? snap.projects.get(projectId) : undefined;
   const project = chosen ?? personalProject(deps.config, deps.store);
   const projectMode = project ? await currentProjectMode(deps.store, project) : 'guarded';
+  const modes = allowedModes(projectMode, emp?.adapter);
   return {
     id: d.id,
     threadId: d.threadId,
@@ -111,7 +125,8 @@ export async function taskDraftView(deps: Pick<DraftDeps, 'store' | 'config'>, d
     projectName: chosen?.name ?? PERSONAL_PROJECT_NAME,
     repo: chosen?.repo ?? null,
     projectMode,
-    defaultMode: projectMode === 'unsandboxed' || (emp && DOMESTIC_ACP_KEYS.has(emp.adapter)) ? 'guarded' : projectMode,
+    defaultMode: projectMode !== 'unsandboxed' && modes.includes(projectMode) ? projectMode : 'guarded',
+    modes,
     task: task ? { id: task.id, planId: task.planId, state: task.state, requestedMode: task.requestedMode } : null,
   };
 }
@@ -145,8 +160,7 @@ export async function startTaskDraft(deps: DraftDeps, id: string, input: StartDr
     if ((input.projectId ? chosen?.repo : null) !== input.expected.repo || projectMode !== input.expected.projectMode) {
       throw new DraftStaleError('项目的仓库或执行模式有变化，请确认后再开始');
     }
-    if (stricterMode(projectMode, input.requestedMode) !== input.requestedMode) throw new CommandInvalidError('选择的执行模式超出了项目允许的范围');
-    if (input.requestedMode !== 'guarded' && DOMESTIC_ACP_KEYS.has(emp.adapter)) throw new CommandInvalidError(`「${emp.name}」使用的工具只支持受控沙箱`);
+    if (!allowedModes(projectMode, emp.adapter).includes(input.requestedMode)) throw new CommandInvalidError('选择的执行模式超出了这个项目或 Bot 允许的范围');
     if (!orchestrator.usableAdapter(emp.adapter)) throw new CommandRejectedError(`「${emp.name}」使用的工具当前不可用，请检查安装和登录状态`);
 
     const target = chosen ?? (await ensurePersonalProject(config, store, deps.dataDir));

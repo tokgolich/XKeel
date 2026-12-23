@@ -20,6 +20,14 @@ export function mountDraftRoutes(
   const changed = (id: string, threadId: string, status: string) =>
     deps.store.appendEvent({ entityType: 'system', entityId: threadId, type: 'task_draft.updated', payload: { draftId: id, threadId, status } });
 
+  // 按用户改选的项目 / Bot 重新算一遍卡片（projectId 为空表示个人工作区），界面不自己推断执行模式
+  app.get('/api/task-drafts/:id', need('read'), async (c) => {
+    const draft = visibleDraft(deps.store, c.req.param('id'));
+    const { projectId, employeeId } = c.req.query();
+    const choice = { projectId: projectId === undefined ? draft.projectId : projectId || null, employeeId: employeeId || draft.employeeId };
+    return c.json({ draft: await taskDraftView(deps, draft, choice) });
+  });
+
   app.post('/api/task-drafts/:id/start', need('boss'), async (c) => {
     const id = c.req.param('id');
     const body = StartDraftBody.parse(await c.req.json());
@@ -33,7 +41,7 @@ export function mountDraftRoutes(
       return c.json({ plan, task }, created ? 201 : 200);
     } catch (e) {
       if (!(e instanceof DraftStaleError)) throw e;
-      return c.json({ error: 'draft_stale', message: e.message, draft: await taskDraftView(deps, visibleDraft(deps.store, id)) }, 409);
+      return c.json({ error: 'draft_stale', message: e.message, draft: await taskDraftView(deps, visibleDraft(deps.store, id), body) }, 409);
     }
   });
 

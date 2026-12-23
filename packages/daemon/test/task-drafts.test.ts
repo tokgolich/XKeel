@@ -143,6 +143,7 @@ describe('AC-10 起草任务卡', () => {
       repo: t.d.config.snapshot.projects.get('demo')?.repo,
       projectMode: 'guarded',
       defaultMode: 'guarded',
+      modes: ['guarded'],
       task: null,
     });
     const reply = view.messages.at(-1);
@@ -308,7 +309,11 @@ describe('AC-11 点「开始」才执行', () => {
     t.d.store.touchProjectTrustGrantUsed('demo', old);
     await t.say(thread.id);
     const [, safe, free] = (await t.say(thread.id)).drafts;
-    assert.deepEqual([safe.projectMode, safe.defaultMode], ['unsandboxed', 'guarded']);
+    assert.deepEqual([safe.projectMode, safe.defaultMode, safe.modes], ['unsandboxed', 'guarded', ['guarded', 'auto_in_sandbox', 'unsandboxed']]);
+    // 在卡上改选个人工作区与别的 Bot：预览按新选择重算，不改草稿本身
+    const other = (await t.call('GET', `/api/task-drafts/${safe.id}?projectId=&employeeId=codex`)).json.draft;
+    assert.deepEqual([other.projectId, other.projectName, other.repo, other.modes, other.employee.id], [null, '个人工作区', null, ['guarded'], 'codex']);
+    assert.equal((await t.call('GET', `/api/task-drafts/${safe.id}`)).json.draft.projectId, 'demo');
 
     const a = await t.call('POST', `/api/task-drafts/${safe.id}/start`, bodyOf(safe));
     assert.deepEqual([a.status, a.json.task.requestedMode], [201, 'guarded'], JSON.stringify(a.json));
