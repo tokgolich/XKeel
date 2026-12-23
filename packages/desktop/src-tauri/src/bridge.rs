@@ -1,4 +1,4 @@
-//! HostBridge（设计 §7）：网页能调的只有 3 个命令，参数只收 taskId 或 http(s) URL。
+//! HostBridge（设计 §7）：网页能调的命令只收 taskId 或 http(s) URL，其余不收参数（如选择目录）。
 //! 路径一律由壳用只读密钥向 Daemon 查，再校验必须在 `<dataDir>/worktrees/` 下——网页没法指定任意路径。
 
 use std::path::{Path, PathBuf};

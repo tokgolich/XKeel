@@ -8,6 +8,7 @@ fn main() {
             "get_update_state",
             "check_for_updates",
             "open_update_page",
+            "pick_directory",
         ]),
     ))
     .expect("tauri build");
