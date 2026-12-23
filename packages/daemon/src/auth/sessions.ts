@@ -72,6 +72,7 @@ export class Sessions {
 
   /** 生成一次性登录 nonce（10 分钟有效，用后即废） */
   issueLoginNonce(): string {
+    for (const [old, expires] of this.loginNonces) if (expires < this.now()) this.loginNonces.delete(old);
     const nonce = random();
     this.loginNonces.set(nonce, this.now() + LOGIN_TTL_MS);
     return nonce;

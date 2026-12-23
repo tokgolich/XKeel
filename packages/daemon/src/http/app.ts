@@ -411,7 +411,7 @@ export function securedApp(port: number, sessions: Sessions): { app: Hono<Env>; 
       return c.json({ error: 'cli_socket_forbidden', message: 'cli.sock 禁止交换或获取登录会话' }, 403);
     }
     const sid = sessions.consumeLoginNonce(c.req.query('nonce') ?? '');
-    if (!sid) return c.text('登录链接无效或已过期，请查看 Daemon 终端输出的新链接。', 401);
+    if (!sid) return c.text('登录链接无效、已用过或已过期。请在登录过的浏览器里打开「设置」，点「在其他浏览器登录」复制新链接；没有的话，重启 XKeel 会显示新链接。', 401);
     setCookie(c, SESSION_COOKIE, sid, { httpOnly: true, sameSite: 'Strict', path: '/' });
     return c.redirect('/', 303);
   });
@@ -429,6 +429,11 @@ export function createApp(deps: AppDeps): Hono<Env> {
 
   // —— 只读（会话、只读密钥或 cli.sock） ——
   app.get('/api/setup', need('read'), (c) => c.json({ mode: 'running', initialized: deps.initialized, companyDir: deps.config.companyDir, port: deps.port }));
+  // 在其他浏览器登录：只有已登录的浏览器能签发，链接只放在响应里，不落库、不进日志
+  app.post('/api/auth/login-link', need('boss'), (c) => {
+    c.header('cache-control', 'no-store');
+    return c.json({ url: `http://127.0.0.1:${deps.port}/auth/login?nonce=${deps.sessions.issueLoginNonce()}` });
+  });
   // 控制台首屏聚合查询（Web 控制台设计 §3）
   app.get('/api/overview', need('read'), (c) => {
     const seq = deps.store.lastEventSeq();

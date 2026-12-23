@@ -11,7 +11,7 @@
  * 6. macOS Seatbelt 沙箱内直连 <dataDir>/cli.sock 与 /tmp/xkeel-* 回落路径均报 EPERM。
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -62,6 +62,37 @@ async function loginBoss(d: RunningDaemon): Promise<{ cookie: string; origin: st
   assert.match(cookie, new RegExp(`^${SESSION_COOKIE}=`));
   return { cookie, origin: base, base };
 }
+
+describe('在其他浏览器登录', () => {
+  it('只有已登录的浏览器能签发链接；链接只能用一次；不进事件', async () => {
+    const root = makeTmp('xkeel-login-link-');
+    const { companyDir } = makeCompany(path.join(root, 'co'));
+    const d = await startDaemon({ dataDir: path.join(root, 'data'), companyDir, port: 0, watchConfig: false, webDir: null, adapters: new Map() });
+    daemons.push(d);
+    const { cookie, origin, base } = await loginBoss(d);
+    const post = (headers: Record<string, string>) => fetch(`${base}/api/auth/login-link`, { method: 'POST', headers });
+    assert.equal((await post({ origin })).status, 401);
+    const readKey = readFileSync(d.readKeyFile, 'utf8').trim();
+    assert.equal((await post({ origin, authorization: `Bearer ${readKey}` })).status, 403);
+    assert.equal((await post({ cookie, origin: 'http://evil.example' })).status, 403);
+    assert.ok(d.cliSocketPath);
+    assert.equal((await requestUnixSocket(d.cliSocketPath, '/api/auth/login-link', { method: 'POST', body: {} })).status, 403);
+
+    const res = await post({ cookie, origin });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    const { url } = (await res.json()) as { url: string };
+    const login = await fetch(url, { redirect: 'manual' });
+    assert.equal(login.status, 303);
+    const other = (login.headers.get('set-cookie') ?? '').split(';')[0] as string;
+    assert.notEqual(other, cookie);
+    assert.equal((await post({ cookie: other, origin })).status, 200, '新浏览器已登录');
+    assert.equal((await post({ cookie, origin })).status, 200, '原来的浏览器仍然有效');
+    assert.equal((await fetch(url, { redirect: 'manual' })).status, 401, '用过即作废');
+    const nonce = new URL(url).searchParams.get('nonce') as string;
+    assert.ok(!JSON.stringify(d.store.listEvents(0)).includes(nonce));
+  });
+});
 
 describe('AC-12 CLI 禁止高危参数负向拦截', () => {
   for (const badArgs of [
