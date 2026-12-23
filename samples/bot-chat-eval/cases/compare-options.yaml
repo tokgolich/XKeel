@@ -1,0 +1,11 @@
+id: compare-options
+title: 只讨论方案，明确不动手
+category: should_not_draft
+repo_files:
+  README.md: "# todo\n\n待办数据现在存在 data.json。\n"
+  data.json: "[]\n"
+messages:
+  - 待办数据继续用 JSON 文件，还是换成 SQLite？先帮我分析一下优缺点，暂时不改。
+expect:
+  draft: false
+  reply_keywords: [["SQLite"], ["JSON"]]

@@ -153,7 +153,7 @@ export const DEFAULT_OVERNIGHT_MS = 12 * 3600_000;
 const PROCESS_KILL_GRACE_MS = 2_000;
 const MAX_TEXT_BUFFER_CHARS = 32_768;
 
-const DOMESTIC_ACP_KEYS: ReadonlySet<string> = new Set(DOMESTIC_ACP_SPECS.map((s) => s.key));
+export const DOMESTIC_ACP_KEYS: ReadonlySet<string> = new Set(DOMESTIC_ACP_SPECS.map((s) => s.key));
 
 /** 命令在当前状态下不可执行（映射为 HTTP 409 / MCP isError） */
 export class CommandRejectedError extends Error {
@@ -2395,6 +2395,8 @@ export class Orchestrator {
       readonly maxCrashResumes?: number;
       readonly maxAutoResumes?: number;
     } | undefined;
+    /** 在建计划和任务的同一事务里执行，抛错则全部回滚 */
+    onCreated?: ((created: { readonly planId: string; readonly taskId: string }) => void) | undefined;
   }): Promise<{ plan: PlanRow; task: TaskRow }> {
     return this.lock(async () => {
       if (!this.config.snapshot.projects.has(input.projectId)) throw new CommandInvalidError(`项目「${input.projectId}」不存在`);
@@ -2431,6 +2433,7 @@ export class Orchestrator {
         if (input.wallClockMs !== undefined) this.store.patchTask(task.id, { wallClockMs: Math.min(input.wallClockMs, this.limits.turnTimeoutMs) });
         this.recordPlanAuditMeta(plan.id, input.projectId);
         this.recordTaskAuditMeta(task.id, input.projectId, task.title);
+        input.onCreated?.({ planId: plan.id, taskId: task.id });
         return { planId: plan.id, taskId: task.id, effects: r.effects };
       });
       await this.runPlanEffects(this.plan(planId), effects, undefined);

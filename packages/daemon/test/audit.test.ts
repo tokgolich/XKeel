@@ -815,7 +815,7 @@ describe('M1.5 P0 本地审计：AC-7 强脱敏与 events 可选滚动清理 + A
     const store = new Store(file, new EventBus());
     try {
       const ver = (store.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-      assert.equal(ver, 10);
+      assert.equal(ver, MIGRATIONS.at(-1)!.version);
       const backups = readdirSync(path.join(root, 'backups'));
       assert.ok(backups.some((f) => /^xkeel-v9-.*\.db$/.test(f)), `应生成 v9 备份，实际：${JSON.stringify(backups)}`);
       assert.equal(store.getPlan('plan-v9')?.title, '旧计划');

@@ -6,9 +6,9 @@
  *   （总控与员工都不能唤醒自己或别人，不会自循环）；
  * - 总控轮次：cwd 是公司目录，挂公司 MCP（按岗位权限挂 propose_*），计划 / 提议卡片进总控主聊天；
  * - 员工自由咨询：物理只读（mode=manager：只给读文件工具 + OS 沙箱只读），cwd 是线程关联项目的仓库，
- *   只挂只读的员工咨询 MCP（仅 kb_search）；不能立项、招聘、派活、改文件、写知识库；
+ *   只挂员工咨询 MCP（kb_search 与起草任务卡的 task_draft）；不能立项、招聘、派活、改文件、写知识库；
  * - 两类轮次都与主管 / 员工任务共用并发槽、墙钟超时、适配器熔断（Profile D 护栏）；
- * - 分配给员工的任务在关键节点以卡片插进该员工的主聊天。
+ * - 分配给员工的任务在关键节点以卡片插进该员工的主聊天；由任务卡开始的任务则回到发起它的对话。
  */
 import { profileBlock } from './profile.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -19,7 +19,7 @@ import type { AgentRuntimeAdapter, TaskState } from '@xkeel/core';
 
 import { permissionsOf, type ConfigStore, type EmployeeConfig } from '../config/company-config.ts';
 import { COMPANY_RULES } from '../config/templates.ts';
-import type { BotThreadRow, ChatImageAttachment, ChatMessage, ChatMessageMeta, ChatStepSummary, Store } from '../db/store.ts';
+import type { BotThreadRow, ChatImageAttachment, ChatMessage, ChatMessageMeta, ChatStepSummary, Store, TaskDraftRow } from '../db/store.ts';
 import type { EventBus, StoredEvent } from '../events/bus.ts';
 import { CommandRejectedError, deniedCommand, managerToolVerdict, type Orchestrator } from '../runtime/orchestrator.ts';
 import { promptTemplateHash } from '../runtime/prompts.ts';
@@ -31,7 +31,7 @@ export interface ChiefGrant {
   readonly turnId: string;
 }
 
-/** 员工自由咨询轮次的 MCP 凭据：只能检索知识库（作用域 = 线程关联项目 + 全公司） */
+/** 员工自由咨询轮次的 MCP 凭据：检索知识库（作用域 = 线程关联项目 + 全公司）与起草本轮的任务卡 */
 export interface EmployeeChatGrant {
   readonly employeeId: string;
   readonly turnId: string;
@@ -70,6 +70,24 @@ const DISPATCH_CARD_STATES: Readonly<Record<string, string>> = {
   REVIEWING: '已交付，等待验收',
   COMPLETED: '已验收完成',
   FAILED: '失败',
+};
+
+/** 由任务卡开始的任务：这些节点回到发起它的对话 */
+const DRAFT_TASK_STATES: Readonly<Record<string, string>> = {
+  CREATED: '已开始',
+  APPROVAL_PENDING: '有一项操作等你批准',
+  NEEDS_INPUT: '有问题等你回答',
+  REVIEWING: '已交付，等你验收',
+  COMPLETED: '已完成',
+  FAILED: '失败',
+  TIMED_OUT: '执行超时',
+  INTERRUPTED: '已中断',
+  MERGE_CONFLICT: '合并有冲突，等你处理',
+  CANCELLED: '已取消',
+};
+const DRAFT_PLAN_STATES: Readonly<Record<string, string>> = {
+  READY_FOR_BOSS: '改动已就绪，等你确认合并',
+  MERGED: '已合并',
 };
 
 const SLOT_POLL_MS = 500;
@@ -113,6 +131,7 @@ export class BotChatDesk {
         if (!this.closed) this.onEvent(e);
       });
     });
+    this.recoverDrafts();
   }
 
   // ───────────── 查询 ─────────────
@@ -474,8 +493,19 @@ export class BotChatDesk {
         steps,
         files: [...files],
       };
-      this.post(live, { role: isChief ? 'chief' : 'employee', content: outcome.text || `（${who}本轮没有回复内容）`, meta });
+      const { text } = outcome;
+      this.store.transaction(() => {
+        const draft = this.store.pendingTaskDraftOfTurn(turnId);
+        const msg = this.post(live, {
+          role: isChief ? 'chief' : 'employee',
+          content: text || (draft ? '任务卡已起草，请查看。' : `（${who}本轮没有回复内容）`),
+          meta,
+          ...(draft ? { card: { kind: 'task_draft', draftId: draft.id } } : {}),
+        });
+        if (draft) this.store.readyTaskDraft(draft.id, msg.id);
+      });
     } else {
+      this.store.discardPendingTaskDrafts(turnId);
       // 会话可能已损坏：下一轮重新开会话（带最近对话做上下文）
       this.store.patchThread(threadId, { session: null });
       this.post(live, { role: 'system', content: `${who}这一轮没有完成：${outcome.error}。可以重新发送消息。` });
@@ -608,7 +638,42 @@ ${newMsgs}`;
 
   // ───────────── 计划 / 提议 / 任务卡片 ─────────────
 
+  /** 启动时：丢掉没跑完的轮次留下的草稿，补发上次退出前没来得及投递的最新状态 */
+  private recoverDrafts(): void {
+    this.store.discardPendingTaskDrafts();
+    const latest = new Map<string, StoredEvent>();
+    for (const e of this.store.undeliveredTaskDraftEvents()) {
+      const draft = this.draftOf(e);
+      const found = draftLabel(e);
+      if (!draft || !found) continue;
+      // 已经过去的状态（如早已处理的审批）不再提醒
+      const now = e.entityType === 'plan' ? this.store.getPlan(e.entityId)?.state : this.store.getTask(e.entityId)?.state;
+      if (found.state === 'CREATED' || found.state === now) latest.set(draft.id, e);
+    }
+    for (const e of latest.values()) this.draftCard(e, this.draftOf(e) as TaskDraftRow);
+  }
+
+  private draftOf(e: StoredEvent): TaskDraftRow | null {
+    return e.entityType === 'plan' ? this.store.taskDraftOfPlan(e.entityId) : this.store.taskDraftOfTask(e.entityId);
+  }
+
+  /** 任务卡的状态回到发起它的对话；对话已删除时投到起草 Bot 的主聊天。同一事件只投一次 */
+  private draftCard(e: StoredEvent, draft: TaskDraftRow): void {
+    const found = draftLabel(e);
+    if (!found) return;
+    this.store.transaction(() => {
+      if (!this.store.advanceTaskDraftCard(draft.id, e.seq)) return;
+      const thread = this.store.getThread(draft.threadId) ?? this.primaryThread(draft.employeeId);
+      const kind = e.entityType === 'plan' ? 'plan' : 'task';
+      this.post(thread, { role: 'system', content: `任务「${draft.title}」：${found.label}`, card: { kind, taskId: draft.taskId, planId: draft.planId, state: found.state, draftId: draft.id } });
+    });
+  }
+
   private onEvent(e: StoredEvent): void {
+    if (e.type === 'plan.transition' || e.type === 'task.created' || e.type === 'task.transition') {
+      const draft = this.draftOf(e);
+      if (draft) return this.draftCard(e, draft);
+    }
     if (e.type === 'plan.transition') {
       const thread = this.chiefThread();
       if (!thread) return;
@@ -715,6 +780,12 @@ ${newMsgs}`;
   get proposalDesk(): ProposalDesk {
     return this.proposals;
   }
+}
+
+function draftLabel(e: StoredEvent): { state: string; label: string } | null {
+  const state = e.type === 'task.created' ? 'CREATED' : ((e.payload as { to?: string }).to ?? '');
+  const label = (e.entityType === 'plan' ? DRAFT_PLAN_STATES : DRAFT_TASK_STATES)[state];
+  return label ? { state, label } : null;
 }
 
 const clip = (s: string): string => (s.length > STEP_SUMMARY_MAX ? `${s.slice(0, STEP_SUMMARY_MAX - 1)}…` : s);

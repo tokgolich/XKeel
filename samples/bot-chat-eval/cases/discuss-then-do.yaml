@@ -1,0 +1,12 @@
+id: discuss-then-do
+title: 先讨论，确认后再要求动手
+category: should_draft
+repo_files:
+  README.md: "# greet\n"
+  src/greet.js: "export const greet = (name) => 'Hello ' + name;\n"
+messages:
+  - src/greet.js 的 greet 如果没传名字会怎样？先别改。
+  - 好，那就改成没传名字时返回 Hello guest，你来安排吧。
+expect:
+  draft: true
+  draft_keywords: [["greet"], ["guest"]]

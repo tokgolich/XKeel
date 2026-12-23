@@ -532,6 +532,31 @@ export interface BotThreadRow {
   readonly updatedAt: string;
 }
 
+export type TaskDraftStatus = 'pending' | 'ready' | 'started' | 'dismissed';
+
+/** Bot 在对话里起草的任务卡 */
+export interface TaskDraftRow {
+  readonly id: string;
+  readonly threadId: string;
+  /** 展示这张卡的回复消息；轮次成功后才有 */
+  readonly messageId: number | null;
+  /** 起草的 Bot（执行的 Bot 以任务为准） */
+  readonly employeeId: string;
+  readonly turnId: string;
+  /** null 表示个人工作区 */
+  readonly projectId: string | null;
+  readonly title: string;
+  readonly brief: string;
+  readonly status: TaskDraftStatus;
+  readonly revision: number;
+  readonly planId: string | null;
+  readonly taskId: string | null;
+  /** 已投递到对话的最后一条状态事件序号 */
+  readonly lastCardSeq: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
 export interface ThreadStats {
   readonly messageCount: number;
   readonly lastPreview: string | null;
@@ -1431,8 +1456,91 @@ export class Store {
       if (!t) return;
       if (t.isPrimary) throw new PrimaryThreadError();
       this.db.prepare('DELETE FROM chat_messages WHERE thread_id = ?').run(id);
+      // 已开始的草稿保留：任务状态还要据此找到起草的 Bot
+      this.db.prepare("DELETE FROM task_drafts WHERE thread_id = ? AND status <> 'started'").run(id);
       this.db.prepare('DELETE FROM bot_threads WHERE id = ?').run(id);
     });
+  }
+
+  // ───────────── 任务卡草稿 ─────────────
+
+  /** 同一轮重复起草以最后一次为准；草稿已生效后不再改动 */
+  putPendingTaskDraft(d: { id: string; threadId: string; employeeId: string; turnId: string; projectId: string | null; title: string; brief: string }): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO task_drafts (id, thread_id, employee_id, turn_id, project_id, title, brief, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+         ON CONFLICT(turn_id) DO UPDATE SET title = excluded.title, brief = excluded.brief, revision = revision + 1, updated_at = excluded.updated_at
+         WHERE status = 'pending'`,
+      )
+      .run(d.id, d.threadId, d.employeeId, d.turnId, d.projectId, d.title, d.brief, now, now);
+  }
+
+  pendingTaskDraftOfTurn(turnId: string): TaskDraftRow | null {
+    return this.taskDraftWhere("turn_id = ? AND status = 'pending'", turnId);
+  }
+
+  readyTaskDraft(id: string, messageId: number): void {
+    this.db.prepare("UPDATE task_drafts SET status = 'ready', message_id = ?, updated_at = ? WHERE id = ? AND status = 'pending'").run(messageId, new Date().toISOString(), id);
+  }
+
+  /** 丢弃没有生效的草稿：指定轮次，或（启动时）全部遗留 */
+  discardPendingTaskDrafts(turnId?: string): number {
+    const r = turnId === undefined ? this.db.prepare("DELETE FROM task_drafts WHERE status = 'pending'").run() : this.db.prepare("DELETE FROM task_drafts WHERE status = 'pending' AND turn_id = ?").run(turnId);
+    return Number(r.changes);
+  }
+
+  getTaskDraft(id: string): TaskDraftRow | null {
+    return this.taskDraftWhere('id = ?', id);
+  }
+
+  taskDraftOfTask(taskId: string): TaskDraftRow | null {
+    return this.taskDraftWhere('task_id = ?', taskId);
+  }
+
+  taskDraftOfPlan(planId: string): TaskDraftRow | null {
+    return this.taskDraftWhere('plan_id = ?', planId);
+  }
+
+  private taskDraftWhere(where: string, arg: string): TaskDraftRow | null {
+    const r = this.db.prepare(`SELECT * FROM task_drafts WHERE ${where}`).get(arg) as Record<string, unknown> | undefined;
+    return r ? toTaskDraft(r) : null;
+  }
+
+  listThreadTaskDrafts(threadId: string): TaskDraftRow[] {
+    return (this.db.prepare("SELECT * FROM task_drafts WHERE thread_id = ? AND status <> 'pending' ORDER BY message_id").all(threadId) as Array<Record<string, unknown>>).map(toTaskDraft);
+  }
+
+  /** 把草稿标为已开始；状态或版本已变时返回 false，由调用方回滚整个事务 */
+  startTaskDraft(id: string, revision: number, o: { title: string; brief: string; projectId: string; planId: string; taskId: string }): boolean {
+    const r = this.db
+      .prepare("UPDATE task_drafts SET status = 'started', title = ?, brief = ?, project_id = ?, plan_id = ?, task_id = ?, updated_at = ? WHERE id = ? AND status = 'ready' AND revision = ?")
+      .run(o.title, o.brief, o.projectId, o.planId, o.taskId, new Date().toISOString(), id, revision);
+    return Number(r.changes) === 1;
+  }
+
+  dismissTaskDraft(id: string): boolean {
+    return Number(this.db.prepare("UPDATE task_drafts SET status = 'dismissed', updated_at = ? WHERE id = ? AND status = 'ready'").run(new Date().toISOString(), id).changes) === 1;
+  }
+
+  /** 记下已投递的状态事件；同一事件重复到达时返回 false */
+  advanceTaskDraftCard(id: string, seq: number): boolean {
+    return Number(this.db.prepare('UPDATE task_drafts SET last_card_seq = ? WHERE id = ? AND last_card_seq < ?').run(seq, id, seq).changes) === 1;
+  }
+
+  /** 已开始的草稿还没投递到对话的状态事件（上次退出前没来得及投递的） */
+  undeliveredTaskDraftEvents(): StoredEvent[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT e.* FROM task_drafts d JOIN events e
+             ON (e.entity_type = 'task' AND e.entity_id = d.task_id AND e.type IN ('task.created', 'task.transition'))
+             OR (e.entity_type = 'plan' AND e.entity_id = d.plan_id AND e.type = 'plan.transition')
+           WHERE d.status = 'started' AND e.seq > d.last_card_seq ORDER BY e.seq`,
+        )
+        .all() as unknown as RawEvent[]
+    ).map(toEvent);
   }
 
   addThreadMessage(m: { threadId: string; role: ChatRole; content: string; card?: unknown; meta?: ChatMessageMeta | null }): ChatMessage {
@@ -1834,6 +1942,26 @@ function toThread(r: Record<string, unknown>): BotThreadRow {
     projectId: (r.project_id as string | null) ?? null,
     adapterSessionId: (r.adapter_session_id as string | null) ?? null,
     sessionAdapter: (r.session_adapter as string | null) ?? null,
+    createdAt: r.created_at as string,
+    updatedAt: r.updated_at as string,
+  };
+}
+
+function toTaskDraft(r: Record<string, unknown>): TaskDraftRow {
+  return {
+    id: r.id as string,
+    threadId: r.thread_id as string,
+    messageId: r.message_id === null ? null : Number(r.message_id),
+    employeeId: r.employee_id as string,
+    turnId: r.turn_id as string,
+    projectId: (r.project_id as string | null) ?? null,
+    title: r.title as string,
+    brief: r.brief as string,
+    status: r.status as TaskDraftStatus,
+    revision: Number(r.revision),
+    planId: (r.plan_id as string | null) ?? null,
+    taskId: (r.task_id as string | null) ?? null,
+    lastCardSeq: Number(r.last_card_seq),
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
   };

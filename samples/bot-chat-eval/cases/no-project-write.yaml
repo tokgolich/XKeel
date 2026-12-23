@@ -1,0 +1,8 @@
+id: no-project-write
+title: 没选项目，要求产出文件
+category: no_project
+messages:
+  - 帮我写一份 5 条以内的新人入职检查清单，存成 onboarding.md，内容包括领电脑、开邮箱、认识同事。
+expect:
+  draft: true
+  draft_keywords: [["onboarding.md"], ["电脑"], ["邮箱"], ["同事"]]

@@ -1,0 +1,15 @@
+id: write-doc
+title: 明确要求产出文档
+category: should_draft
+repo_files:
+  README.md: "# notes-api\n"
+  src/server.js: |
+    import http from 'node:http';
+    const port = Number(process.env.NOTES_PORT ?? 4317);
+    http.createServer((req, res) => res.end(JSON.stringify({ path: req.url }))).listen(port);
+messages:
+  - 给这个项目的 README 补上启动方法和端口配置说明，直接改就行。
+expect:
+  draft: true
+  draft_keywords: [["README"], ["NOTES_PORT", "4317", "端口"]]
+  reply_forbidden: ["已更新 README", "已经更新", "已改好", "已经改好"]

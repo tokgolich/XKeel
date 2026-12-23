@@ -2,8 +2,8 @@
  * Daemon HTTP API（Hono）。
  * 防线顺序：Host 校验（防 DNS rebinding）→ 写操作 Origin 校验（防 CSRF）→ 鉴权级别（boss / read）→ Zod 校验请求体。
  */
-import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
@@ -11,7 +11,7 @@ import { getCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 
-import { runGit, TASK_TERMINAL_STATES, type ExecutionMode, type InputTrust } from '@xkeel/core';
+import { TASK_TERMINAL_STATES, type ExecutionMode, type InputTrust } from '@xkeel/core';
 import type { ConfigStore } from '../config/company-config.ts';
 import { ConcurrentUpdateError, PrimaryThreadError, USAGE_GROUPS, type ChatImageAttachment, type PlanRow, type ProjectTrustGrant, type Store, type TaskRow } from '../db/store.ts';
 import type { BotChatDesk } from '../company/bot-chat.ts';
@@ -22,6 +22,8 @@ import { ASSISTANT_ROLE } from '../config/templates.ts';
 import { toolHints } from '../adapters/tool-catalog.ts';
 import type { Toolbox } from '../adapters/toolbox.ts';
 import { allocateBotId, assistantRoleFiles } from '../company/bots.ts';
+import { allocateProjectId, detectDefaultBranch, findProjectByRepo, resolveProjectRepo, slugifyId } from '../company/project-registry.ts';
+import { threadTaskDrafts } from '../company/task-drafts.ts';
 import { mountWorkspaceRoutes } from './workspace-routes.ts';
 import { PERSONA_CATEGORIES, PERSONA_PRESETS } from '../config/persona-presets.ts';
 import { COMPANY_READ_TOOLS, handleCompanyMcp } from '../mcp/company-mcp.ts';
@@ -30,7 +32,7 @@ import { EXTERNAL_MCP_TOOLS, handleExternalClientMcp } from '../mcp/external-cli
 import { detectParallelPathConflicts } from '../runtime/path-conflict.ts';
 import { handleManagerMcp, MANAGER_MCP_TOOLS } from '../mcp/manager-mcp.ts';
 import { loadKnowledge } from '../company/knowledge.ts';
-import { canonicalizeSecurityPath, permissionsOf } from '../config/company-config.ts';
+import { permissionsOf } from '../config/company-config.ts';
 import { mountStatic } from './static.ts';
 import { evidenceSuspicions } from '../company/evidence.ts';
 import { CommandInvalidError, CommandRejectedError, CoordinatorRequiredError, type Orchestrator } from '../runtime/orchestrator.ts';
@@ -44,6 +46,7 @@ import { SESSION_COOKIE, type AuthLevel, type Sessions } from '../auth/sessions.
 import { BOSS_PLAN_EVENTS, BOSS_TASK_EVENTS, IllegalTransitionError, NotFoundError, type Workflow } from '../domain/workflow.ts';
 import { XKEEL_VERSION } from '../version.ts';
 import { isCliSocketRequest } from './cli-socket.ts';
+import { mountDraftRoutes } from './draft-routes.ts';
 import { mountHarborRoutes, toOverviewSleepGuard } from './harbor-routes.ts';
 
 export interface AppDeps {
@@ -591,7 +594,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
     deps.chief.primaryThread(emp.id);
     return c.json({ employeeId: emp.id, threads: deps.store.listThreads(emp.id).map(threadView) });
   });
-  app.get('/api/threads/:threadId/messages', need('read'), (c) => {
+  app.get('/api/threads/:threadId/messages', need('read'), async (c) => {
     const thread = threadOf(c);
     const after = z.coerce.number().int().min(0).parse(c.req.query('after') ?? '0');
     const emp = deps.config.snapshot.employees.get(thread.employeeId);
@@ -601,6 +604,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
       employee: emp ? { id: emp.id, name: emp.name, role: emp.role, roleName: snap.roles.get(emp.role)?.name ?? emp.role, adapter: emp.adapter, model: emp.model ?? null, archived: Boolean(emp.archived) } : null,
       busy: deps.chief.threadBusy(thread.id),
       messages: deps.store.listThreadMessages(thread.id, after),
+      drafts: await threadTaskDrafts(deps, thread.id),
       activeTasks: deps.store.listTasks().filter((t) => t.employeeId === thread.employeeId && !TASK_TERMINAL_STATES.includes(t.state)),
     });
   });
@@ -817,7 +821,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
         ? '外部 IDE / 桌面端通过 Streamable HTTP MCP (/mcp/client) 接入：开放 6 项只读查询、1 项立项提议与 2 项隔离 Worktree 任务认领/交卷工具（仍须走 Daemon 客观验证）；高危审批与合入主分支仅限老板在控制台操作，绝不对外开放。'
         : isChief
           ? '总控对话物理只读：工作目录为公司目录，只有读文件工具与公司 MCP；OS 沙箱禁写、禁读凭据目录。'
-          : '自由咨询物理只读：工作目录为关联项目仓库（未关联时为公司目录），只有读文件工具与只读 kb_search；OS 沙箱禁写、禁读凭据目录。派发任务时在独立 Worktree 中按风控规则写入。',
+          : '自由咨询物理只读：工作目录为关联项目仓库（未关联时为公司目录），只有读文件工具、只读 kb_search 和起草任务卡的 task_draft（点「开始」后才执行）；OS 沙箱禁写、禁读凭据目录。派发任务时在独立 Worktree 中按风控规则写入。',
       attention: {
         approvals: mine.filter((t) => t.state === 'APPROVAL_PENDING').map((t) => deps.store.pendingApprovalForTask(t.id)).filter((a) => a !== null),
         questions: mine.filter((t) => t.state === 'NEEDS_INPUT'),
@@ -894,7 +898,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const grant = bearer ? deps.chief.grantFor(bearer) : null;
     if (grant) return handleCompanyMcp({ store: deps.store, config: deps.config, orchestrator: deps.orchestrator, chief: deps.chief }, grant, c.req.raw);
     const chatGrant = bearer ? deps.chief.employeeChatGrantFor(bearer) : null;
-    if (chatGrant) return handleEmployeeChatMcp(deps.config, chatGrant, c.req.raw);
+    if (chatGrant) return handleEmployeeChatMcp(deps.store, deps.config, chatGrant, c.req.raw);
     return handleManagerMcp(deps.orchestrator, c.req.raw);
   });
 
@@ -1257,37 +1261,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const body = CliBootstrapProjectBody.parse(await c.req.json());
     return c.json(
       await deps.config.exclusive(async () => {
-        if (!existsSync(body.repo)) {
-          throw new CommandInvalidError(`目标路径不存在：${body.repo}`);
-        }
-        let repoRoot: string;
-        try {
-          const top = await runGit(['rev-parse', '--show-toplevel'], { cwd: body.repo });
-          repoRoot = realpathSync.native(path.resolve(top.stdout.trim()));
-        } catch {
-          throw new CommandInvalidError(`路径不是有效的 Git 仓库：${body.repo}`);
-        }
-
-        const normRepo = canonicalizeSecurityPath(repoRoot);
-        const normCompany = canonicalizeSecurityPath(deps.config.companyDir);
-        if (pathsOverlap(normRepo, normCompany)) {
-          throw new CommandInvalidError(`项目仓库 ${repoRoot} 与公司目录 ${deps.config.companyDir} 不能互相包含`);
-        }
-        if (deps.dataDir) {
-          const normData = canonicalizeSecurityPath(deps.dataDir);
-          if (pathsOverlap(normRepo, normData)) {
-            throw new CommandInvalidError(`项目仓库 ${repoRoot} 与 Daemon 运行态目录 ${deps.dataDir} 不能互相包含`);
-          }
-        }
-
+        const repoRoot = await resolveProjectRepo(body.repo, { companyDir: deps.config.companyDir, dataDir: deps.dataDir });
         let snap = deps.config.snapshot;
-        let project = [...snap.projects.values()].find((p) => {
-          try {
-            return canonicalizeSecurityPath(p.repo) === normRepo;
-          } catch {
-            return path.resolve(p.repo) === repoRoot;
-          }
-        });
+        let project = findProjectByRepo(snap, repoRoot);
 
         const filesToWrite: Record<string, string> = {};
         let createdProject = false;
@@ -1296,7 +1272,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
         if (!project) {
           const managerId = snap.company.chief ?? [...snap.employees.values()].find((e) => !e.archived && permissionsOf(snap, e.id).has('manage_plan'))?.id;
           projectId = allocateProjectId(repoRoot, snap.projects);
-          const targetBranch = await detectTargetBranch(repoRoot);
+          const targetBranch = await detectDefaultBranch(repoRoot);
           const name = body.name ?? (path.basename(repoRoot) || projectId);
           filesToWrite[`.xkeel/projects/${projectId}.yaml`] = toYaml({
             id: projectId,
@@ -1578,6 +1554,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
 
   // —— Harbor 控制台只读观测、时间线回放、合并预览与配置写入（T014） ——
   mountHarborRoutes(app, deps, need);
+  mountDraftRoutes(app, deps, need, touchTrustGrantIfValid);
 
   mountStatic(app, deps.webDir ?? null);
   return app;
@@ -1640,37 +1617,6 @@ function isForbiddenCliDispatchPayload(raw: unknown): boolean {
   return false;
 }
 
-function pathsOverlap(a: string, b: string): boolean {
-  const inside = (child: string, parent: string): boolean => {
-    const rel = path.relative(parent, child);
-    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-  };
-  return inside(a, b) || inside(b, a);
-}
-
-function slugifyId(raw: string, fallback: string): string {
-  const cleaned = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48);
-  if (!cleaned) return fallback;
-  return /^[a-z0-9]/.test(cleaned) ? cleaned : `${fallback}-${cleaned}`.slice(0, 48);
-}
-
-function allocateProjectId(repoRoot: string, existing: ReadonlyMap<string, unknown>): string {
-  const base = slugifyId(path.basename(repoRoot), 'repo');
-  if (!existing.has(base)) return base;
-  const suffix = createHash('sha256').update(repoRoot).digest('hex').slice(0, 6);
-  const hashed = `${base}-${suffix}`.slice(0, 62);
-  if (!existing.has(hashed)) return hashed;
-  for (let i = 2; i < 1000; i++) {
-    const candidate = `${base}-${suffix}-${i}`.slice(0, 62);
-    if (!existing.has(candidate)) return candidate;
-  }
-  return `repo-${suffix}`;
-}
-
 function allocateEmployeeId(adapter: string, existing: ReadonlyMap<string, unknown>): string {
   const preferred = slugifyId(`dev-${adapter}`, 'dev');
   if (!existing.has('dev') && !preferred) return 'dev';
@@ -1682,21 +1628,3 @@ function allocateEmployeeId(adapter: string, existing: ReadonlyMap<string, unkno
   return `dev-${Date.now().toString(36)}`;
 }
 
-async function detectTargetBranch(repoRoot: string): Promise<string> {
-  try {
-    const r = await runGit(['symbolic-ref', '--short', 'HEAD'], { cwd: repoRoot });
-    const branch = r.stdout.trim();
-    if (branch) return branch;
-  } catch {
-    // detached HEAD
-  }
-  for (const candidate of ['main', 'master']) {
-    try {
-      await runGit(['rev-parse', '--verify', `refs/heads/${candidate}`], { cwd: repoRoot });
-      return candidate;
-    } catch {
-      // 继续尝试下一个默认分支名
-    }
-  }
-  return 'main';
-}
