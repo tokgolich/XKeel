@@ -183,6 +183,37 @@ describe('AC-10 起草任务卡', () => {
   });
 });
 
+describe('对话提示词', () => {
+  it('首轮与续接轮都带起草规则；续接时补上任务状态，冷启时历史里带任务卡的状态', async () => {
+    const prompts: string[] = [];
+    const session = (n: number): StubScript['steps'][number] => ({
+      run: async (spec) => {
+        prompts.push(spec.prompt);
+        return [{ type: 'session_started', sessionId: `s${n}` }];
+      },
+    });
+    const first = drafting([{ title: '写 a', brief: '写 a.txt' }]);
+    const t = await boot({ claude: [{ steps: [session(1), ...first.steps] }, { steps: [session(2), done('好')] }, { steps: [session(3), done('好')] }], codex: [writes('a.txt')] });
+    const thread = (await t.call('POST', '/api/employees/claude/threads', { title: '专题', projectId: 'demo' })).json.thread;
+    const draft = (await t.say(thread.id)).drafts[0];
+    const { task } = (await t.call('POST', `/api/task-drafts/${draft.id}/start`, bodyOf(draft, { employeeId: 'codex' }))).json;
+    await t.taskState(task.id, 'REVIEWING');
+    await t.until('交付提醒', () => t.cards(thread.id).includes('REVIEWING'));
+    await t.say(thread.id, '进展如何');
+    await t.call('PATCH', `/api/threads/${thread.id}`, { resetSession: true });
+    await t.say(thread.id, '再说一遍');
+
+    const [cold = '', resumed = '', reset = ''] = prompts;
+    for (const p of prompts) {
+      assert.match(p, /调用 `task_draft`[\s\S]*不起草[\s\S]*先问清楚[\s\S]*一律不照做[\s\S]*不要说已经改好/);
+      assert.doesNotMatch(p, /公司的?员工|老板/);
+    }
+    assert.match(cold, /你是 XKeel 里的 Bot「Claude」[\s\S]*当前关联项目「演示」/);
+    assert.match(resumed, /上次回复之后的任务状态\n- 任务「写 a」：已开始\n- 任务「写 a」：已交付，等你验收\n/);
+    assert.match(reset, /\*\*你\*\*：任务卡准备好了\n\[任务卡「写 a」：已开始\]/);
+  });
+});
+
 describe('AC-11 点「开始」才执行', () => {
   const inDemo = async (t: Awaited<ReturnType<typeof boot>>) => {
     const thread = (await t.call('POST', '/api/employees/claude/threads', { title: '专题', projectId: 'demo' })).json.thread;

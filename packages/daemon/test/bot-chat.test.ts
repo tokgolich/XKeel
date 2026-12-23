@@ -246,7 +246,7 @@ describe('员工自由咨询（设计 §5.3、§5.4、§5.6-2）', () => {
     const spec = specs[0] as TurnSpec;
     assert.equal(spec.mode, 'manager');
     assert.equal(spec.cwd, b.repo);
-    assert.match(spec.prompt, /自由咨询（只读）模式/);
+    assert.match(spec.prompt, /XKeel 里的 Bot「开发」[\s\S]*这里是只读对话/);
     assert.deepEqual(tools, ['kb_search', 'task_draft'], '员工自由咨询 MCP 只有检索与起草，没有直接生效的工具');
 
     // 安全变异：5 个越权调用全部拒绝并留痕，仓库内只读放行
