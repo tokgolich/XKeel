@@ -1,7 +1,7 @@
 //! 跨平台系统集成抽象（多平台规格 AC-6 / design.md §3.4）：
 //! - 统一导出编译期平台与架构标识（`CURRENT_PLATFORM` / `CURRENT_ARCH`）；
 //! - 清洗 Windows `canonicalize()` 产生的 `\\?\` 与 `\\?\UNC\` 逐字路径前缀；
-//! - 原生退出确认对话框（`tauri-plugin-dialog`，替代 macOS 专属 `/usr/bin/osascript`）；
+//! - 原生目录选择框（网页不能传起始路径或选项）与退出确认对话框（`tauri-plugin-dialog`，替代 macOS 专属 `/usr/bin/osascript`）；
 //! - 三端文件定位（macOS `open -R` / Linux `dbus-send`→`xdg-open` / Windows `explorer.exe /select,`）；
 //! - 三端外部链接打开（macOS `open` / Linux `xdg-open` / Windows `rundll32.exe`，严禁 `cmd /c start`）；
 //! - 三端白名单 IDE 启动（全参数数组，绝不经 Shell）。
@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::AppHandle;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -90,6 +91,55 @@ pub fn confirm_quit(app: &AppHandle, message: &str) -> bool {
             "取消".into(),
         ))
         .blocking_show()
+}
+
+static PICKING: AtomicBool = AtomicBool::new(false);
+
+/// 同一时刻只开一个目录选择框，离开作用域时自动放开
+struct PickGuard;
+
+impl PickGuard {
+    fn acquire() -> Result<Self, String> {
+        if PICKING.swap(true, Ordering::SeqCst) {
+            return Err("目录选择框已经打开".into());
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for PickGuard {
+    fn drop(&mut self) {
+        PICKING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// 选中的目录 → 交给网页的路径：去掉 Windows 逐字前缀；不是 UTF-8 的路径 Daemon 用不了，直接说明
+fn picked_path(path: &Path) -> Result<String, String> {
+    strip_verbatim_prefix(path)
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "目录名含有无法识别的字符，请换一个目录".into())
+}
+
+/// 阻塞式系统目录选择框（必须在非主线程调用）；用户取消返回 None
+pub fn pick_directory(
+    app: &AppHandle,
+    parent: Option<&tauri::WebviewWindow>,
+) -> Result<Option<String>, String> {
+    let _guard = PickGuard::acquire()?;
+    let mut dialog = app.dialog().file().set_title("选择 Git 仓库");
+    if let Some(w) = parent {
+        dialog = dialog.set_parent(w);
+    }
+    match dialog.blocking_pick_folder() {
+        None => Ok(None),
+        Some(picked) => {
+            let path = picked
+                .into_path()
+                .map_err(|_| "没能读取选中的目录".to_string())?;
+            picked_path(&path).map(Some)
+        }
+    }
 }
 
 /// 校验外部 URL：只允许含非空主机名、无控制字符/空白符的 `http://` 或 `https://` 链接。
@@ -525,6 +575,32 @@ fn run_status(cmd: &mut Command, fail_msg: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_directory_dialog_at_a_time() {
+        let first = PickGuard::acquire().unwrap();
+        assert!(PickGuard::acquire().is_err());
+        drop(first);
+        assert!(PickGuard::acquire().is_ok(), "关掉后可以再开");
+    }
+
+    #[test]
+    fn picked_path_is_clean_utf8() {
+        assert_eq!(
+            picked_path(Path::new("/tmp/我的 项目")).unwrap(),
+            "/tmp/我的 项目"
+        );
+        assert_eq!(
+            picked_path(Path::new(r"\\?\C:\code\app")).unwrap(),
+            r"C:\code\app"
+        );
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let bad = std::ffi::OsStr::from_bytes(b"/tmp/\xff");
+            assert!(picked_path(Path::new(bad)).is_err());
+        }
+    }
 
     #[test]
     fn current_platform_and_arch_are_canonical() {
