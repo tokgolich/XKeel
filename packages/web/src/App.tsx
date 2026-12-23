@@ -5,6 +5,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { adapterLabel } from './lib/adapters.ts';
 import { apiGet, apiPost } from './lib/api.ts';
 import { harborInvalidationsFor } from './lib/invalidate.ts';
+import { host } from './lib/host.ts';
 import { defaultBotId } from './lib/bots.ts';
 import { botOf, parseHarborHash, type HarborRoute } from './lib/route.ts';
 import { connectEvents } from './lib/sse.ts';
@@ -89,15 +90,47 @@ function Unauthed(props: { error: string; retry: () => void }) {
             </span>
             <div>
               <h1 style={{ fontSize: 20 }}>XKeel</h1>
-              <div className="hb-fine">本机一人公司控制台</div>
+              <div className="hb-fine">{unauth ? '需要登录' : '本机 AI 工作台'}</div>
             </div>
           </div>
           {unauth ? (
-            <p data-testid="login-hint">请用 Daemon 终端里打印的登录链接打开控制台。</p>
+            <LoginHint retry={props.retry} />
           ) : (
             <ErrorBox message={props.error} onRetry={props.retry} />
           )}
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** 登录凭据只来自一次性链接；这里说明原因与办法，不能替用户登录 */
+function LoginHint(props: { retry: () => void }) {
+  const { hostname, port } = window.location;
+  const steps = host()
+    ? ['点系统托盘（菜单栏）里的 XKeel 图标，选「重新登录」。']
+    : [
+        '以前登录过：回到当时用的浏览器（不是无痕窗口）再打开。',
+        '第一次打开：用启动 XKeel 时终端里显示的登录链接。链接只能用一次，10 分钟内有效。',
+        '链接用过或过期了：在终端重启 XKeel，会显示新的链接。',
+      ];
+  return (
+    <div className="hb-stack" style={{ gap: 12 }} data-testid="login-hint">
+      <p>这个浏览器还没有登录，或者登录已过期。为了防止别人操作你的电脑，XKeel 只认登录过的浏览器。</p>
+      {hostname === 'localhost' ? (
+        <p>
+          你打开的是 localhost，它和 127.0.0.1 的登录不通用。先试试 <a href={`http://127.0.0.1:${port}/`}>127.0.0.1:{port}</a>。
+        </p>
+      ) : null}
+      <ul style={{ margin: 0, paddingLeft: 20, lineHeight: 1.7 }}>
+        {steps.map((s) => (
+          <li key={s}>{s}</li>
+        ))}
+      </ul>
+      <div>
+        <button type="button" className="hb-btn hb-btn-outline" onClick={props.retry}>
+          已登录，重新检查
+        </button>
       </div>
     </div>
   );

@@ -190,7 +190,13 @@ async function run(): Promise<void> {
     // 未登录：只显示登录提示；响应带严格 CSP
     const first = await page.goto(base);
     assert.match(first?.headers()['content-security-policy'] ?? '', /script-src 'self'/);
-    await page.getByTestId('login-hint').waitFor();
+    const hint = page.getByTestId('login-hint');
+    await hint.getByText('还没有登录').waitFor();
+    assert.equal(await hint.getByRole('link').count(), 0);
+    if (process.env.XKEEL_E2E_SHOTS) await page.screenshot({ path: path.join(process.env.XKEEL_E2E_SHOTS, 'login-hint.png') });
+    // localhost 与 127.0.0.1 的登录不通用：给出可点的正确地址
+    await page.goto(base.replace('127.0.0.1', 'localhost'));
+    assert.equal(await hint.getByRole('link').getAttribute('href'), `${base}/`);
 
     // 登录 → 直接进首个 Bot 的对话；本流程要拆解计划，先在团队页启用协调 Agent
     await page.goto(d.loginUrl);
