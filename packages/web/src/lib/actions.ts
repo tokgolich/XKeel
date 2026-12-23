@@ -15,7 +15,7 @@ export interface Action {
 export function planActions(state: string): Action[] {
   switch (state) {
     case 'CREATED':
-      return [{ event: 'BOSS_REQUEST', label: '交给主管拆解', primary: true }];
+      return [{ event: 'BOSS_REQUEST', label: '交给协调 Agent 拆解', primary: true }];
     case 'PLAN_PENDING':
       return [
         { event: 'PLAN_APPROVED', label: '批准计划', primary: true },
@@ -24,7 +24,7 @@ export function planActions(state: string): Action[] {
       ];
     case 'AWAITING_BOSS':
       return [
-        { event: 'BOSS_ANSWERED', label: '答复主管', note: 'required', kb: true, primary: true },
+        { event: 'BOSS_ANSWERED', label: '答复协调 Agent', note: 'required', kb: true, primary: true },
         { event: 'BOSS_CANCEL', label: '取消计划', danger: true },
       ];
     case 'EXECUTING':
@@ -56,7 +56,7 @@ export function taskActions(state: string, reviewer: string): Action[] {
       return [{ event: 'BOSS_INTERRUPT', label: '打断并纠正', note: 'required' }, cancel];
     case 'MERGE_CONFLICT':
       return [
-        { event: 'CONFLICT_REWORK', label: '让员工解决冲突', primary: true },
+        { event: 'CONFLICT_REWORK', label: '让 Bot 解决冲突', primary: true },
         { event: 'CONFLICT_RESOLVED_BY_BOSS', label: '我已手动解决' },
         cancel,
       ];
@@ -84,7 +84,7 @@ export const STATE_LABEL: Readonly<Record<string, string>> = {
   CREATED: '新建',
   PLANNING: '拆解中',
   PLAN_PENDING: '待批准',
-  AWAITING_BOSS: '等老板答复',
+  AWAITING_BOSS: '等你答复',
   EXECUTING: '执行中',
   READY_FOR_BOSS: '待验收合并',
   MERGED: '已合并',

@@ -44,8 +44,8 @@ type Grant = ({ kind: 'chief' } & ChiefGrant) | ({ kind: 'employee_chat' } & Emp
 /** 插进总控对话的计划节点 */
 const PLAN_CARD_STATES: Record<string, string> = {
   PLAN_PENDING: '计划已拆解，等待批准',
-  AWAITING_BOSS: '主管有问题等老板回答',
-  READY_FOR_BOSS: '计划已完成，等待老板验收合并',
+  AWAITING_BOSS: '协调 Agent 有问题等你回答',
+  READY_FOR_BOSS: '计划已完成，等待你验收合并',
   MERGED: '计划已合并',
   FAILED: '计划失败',
   CANCELLED: '计划已取消',
@@ -53,8 +53,8 @@ const PLAN_CARD_STATES: Record<string, string> = {
 
 /** 插进员工主聊天的任务节点（设计 §5.3-6） */
 const TASK_CARD_STATES: Partial<Record<TaskState, string>> = {
-  APPROVAL_PENDING: '等待老板审批高危操作',
-  NEEDS_INPUT: '有问题等老板回答',
+  APPROVAL_PENDING: '等待你审批高危操作',
+  NEEDS_INPUT: '有问题等你回答',
   REVIEWING: '已交付，等待验收',
   COMPLETED: '已完成',
   FAILED: '失败',
@@ -66,7 +66,7 @@ const TASK_CARD_STATES: Partial<Record<TaskState, string>> = {
  */
 const DISPATCH_CARD_STATES: Readonly<Record<string, string>> = {
   CREATED: '已派出',
-  NEEDS_INPUT: '有问题升级给老板',
+  NEEDS_INPUT: '有问题升级给你',
   REVIEWING: '已交付，等待验收',
   COMPLETED: '已验收完成',
   FAILED: '失败',
@@ -208,7 +208,7 @@ export class BotChatDesk {
 
   /** 老板发消息给总控主聊天（兼容 POST /api/chat） */
   send(text: string, images?: readonly ChatImageAttachment[]): ChatMessage {
-    if (!this.chief()) throw new CommandRejectedError('公司还没有总控（company.yaml 的 chief），无法对话');
+    if (!this.chief()) throw new CommandRejectedError('工作区还没有协调 Agent（company.yaml 的 chief），无法对话');
     return this.sendToThread((this.chiefThread() as BotThreadRow).id, text, images);
   }
 
@@ -218,8 +218,8 @@ export class BotChatDesk {
     const thread = this.store.getThread(threadId);
     if (!thread) throw new CommandRejectedError(`会话不存在：${threadId}`);
     const emp = this.employee(thread.employeeId);
-    if (!emp) throw new CommandRejectedError(`员工「${thread.employeeId}」不存在或已归档，不能对话`);
-    if (emp.id === this.config.snapshot.company.chief && !this.chief()) throw new CommandRejectedError('总控没有 boss_chat 权限，无法对话');
+    if (!emp) throw new CommandRejectedError(`Bot「${thread.employeeId}」不存在或已归档，不能对话`);
+    if (emp.id === this.config.snapshot.company.chief && !this.chief()) throw new CommandRejectedError('协调 Agent 没有 boss_chat 权限，无法对话');
     const cleanText = text.trim();
     const content = cleanText || (images?.length ? '[图片]' : '');
     const meta: ChatMessageMeta | null = images?.length ? { images } : null;
@@ -230,7 +230,7 @@ export class BotChatDesk {
   }
 
   createThread(employeeId: string, o: { title?: string | undefined; projectId?: string | null | undefined }): BotThreadRow {
-    if (!this.employee(employeeId)) throw new CommandRejectedError(`员工「${employeeId}」不存在或已归档`);
+    if (!this.employee(employeeId)) throw new CommandRejectedError(`Bot「${employeeId}」不存在或已归档`);
     this.assertProject(o.projectId);
     this.primaryThread(employeeId);
     const thread = this.store.createThread({ id: randomUUID(), employeeId, title: o.title ?? '新会话', projectId: o.projectId ?? null });
@@ -328,10 +328,10 @@ export class BotChatDesk {
     const isChief = emp !== null && emp.id === this.config.snapshot.company.chief;
     if (!emp || (isChief && !this.chief())) {
       w.pending = [];
-      this.post(thread0, { role: 'system', content: '这位员工已不可用（不存在、已归档或没有对话权限），消息未送达。' });
+      this.post(thread0, { role: 'system', content: '这个 Bot 已不可用（不存在、已归档或没有对话权限），消息未送达。' });
       return;
     }
-    const who = isChief ? '总控' : `员工「${emp.name}」`;
+    const who = isChief ? '协调 Agent' : `Bot「${emp.name}」`;
     const adapter = this.orchestrator.usableAdapter(emp.adapter);
     if (!adapter) {
       w.pending = [];
@@ -712,9 +712,9 @@ ${newMsgs}`;
       const plan = this.store.getPlan(e.entityId);
       if (!plan) return;
       if (to === 'PLAN_PENDING' && this.config.snapshot.company.autonomy.approvePlans) {
-        this.post(thread, { role: 'system', content: `计划「${plan.title}」：按公司授权（autonomy.approvePlans）由总控批准。`, card: { kind: 'plan', planId: plan.id, state: to, autoApproved: true } });
+        this.post(thread, { role: 'system', content: `计划「${plan.title}」：按工作区授权（autonomy.approvePlans）由协调 Agent 批准。`, card: { kind: 'plan', planId: plan.id, state: to, autoApproved: true } });
         this.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'plan.auto_approved', payload: { by: 'autonomy.approvePlans' } });
-        void this.orchestrator.bossPlanEvent(plan.id, 'PLAN_APPROVED', '按公司授权（autonomy.approvePlans）自动批准').catch((err: unknown) => {
+        void this.orchestrator.bossPlanEvent(plan.id, 'PLAN_APPROVED', '按工作区授权（autonomy.approvePlans）自动批准').catch((err: unknown) => {
           this.postTo(thread.id, { role: 'system', content: `计划「${plan.title}」自动批准失败：${String(err)}，请在收件箱手动处理。` });
         });
         return;
@@ -725,11 +725,11 @@ ${newMsgs}`;
       if (!thread) return;
       const p = this.store.getProposal(e.entityId);
       if (!p) return;
-      const kind = p.kind === 'project' ? '立项' : '招聘';
+      const kind = p.kind === 'project' ? '立项' : '添加 Bot 的';
       const content =
         e.type === 'proposal.created'
-          ? `总控提交了${kind}提议，等待老板批准：${p.reason}`
-          : `老板${p.status === 'approved' ? '批准' : '拒绝'}了${kind}提议${p.decisionNote ? `（${p.decisionNote}）` : ''}`;
+          ? `协调 Agent 提交了${kind}提议，等待你批准：${p.reason}`
+          : `你${p.status === 'approved' ? '批准' : '拒绝'}了${kind}提议${p.decisionNote ? `（${p.decisionNote}）` : ''}`;
       this.post(thread, { role: 'system', content, card: { kind: 'proposal', proposalId: p.id, status: p.status } });
     } else if (e.type === 'task.created' || e.type === 'task.transition') {
       this.taskCard(e);

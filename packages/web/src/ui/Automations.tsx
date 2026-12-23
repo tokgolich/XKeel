@@ -59,9 +59,9 @@ const SKIP_LABEL: Record<string, string> = {
   previous_running: '上一次还没结束',
   pending_reviews: '待你处理的运行已达上限',
   budget: '已达每日 Token 预算',
-  adapter_offline: '员工的工具离线',
+  adapter_offline: 'Bot 的工具离线',
   missed: 'Daemon 没在运行，错过了',
-  disabled_globally: '公司已关闭全部自动化',
+  disabled_globally: '工作区已关闭全部自动化',
 };
 const WEEKDAY_LABEL: Record<Weekday, string> = { mon: '周一', tue: '周二', wed: '周三', thu: '周四', fri: '周五', sat: '周六', sun: '周日' };
 const fmtTokens = (n: number) => (n >= 10_000 ? `${n / 10_000} 万` : String(n));
@@ -78,7 +78,7 @@ export function AutomationsView(props: { overview: Overview }) {
       <div className="page-header">
         <div>
           <h2><IconZap size={20} />自动化</h2>
-          <div className="page-sub">到点自动派活给员工，产出照常进收件箱等你验收；默认停用，先试跑满意再启用</div>
+          <div className="page-sub">到点自动派活给 Bot，产出照常进收件箱等你验收；默认停用，先试跑满意再启用</div>
         </div>
         {canWrite && editing === null ? (
           <button type="button" className="primary small" data-testid="automation-new" onClick={() => setEditing('')}>
@@ -110,11 +110,11 @@ export function AutomationsView(props: { overview: Overview }) {
                   <span className="kpi-note">由 company.yaml 统一控制</span>
                 </div>
               </div>
-              {!d.globalEnabled ? <div className="warn-box">公司配置里关闭了全部自动化（company.yaml 的 automations.enabled），定时和试跑都不会执行。</div> : null}
+              {!d.globalEnabled ? <div className="warn-box">工作区配置里关闭了全部自动化（company.yaml 的 automations.enabled），定时和试跑都不会执行。</div> : null}
               {editing !== null ? (
                 <AutomationForm key={editing} overview={props.overview} initial={current} existingIds={d.automations.map((a) => a.id)} onDone={() => setEditing(null)} />
               ) : null}
-              {d.automations.length === 0 && editing === null ? <div className="muted empty">还没有自动化。比如：每个工作日 9 点让某位员工写日报。</div> : null}
+              {d.automations.length === 0 && editing === null ? <div className="muted empty">还没有自动化。比如：每个工作日 9 点让某个 Bot 写日报。</div> : null}
               <ul className="automation-list">
                 {d.automations.map((a) => (
                   <li key={a.id} className="automation-item" data-testid={`automation-${a.id}`}>
@@ -411,8 +411,8 @@ function AutomationForm(props: { overview: Overview; initial: AutomationConfig |
           <input value={f.timezone} onChange={(e) => set('timezone', e.target.value.trim())} />
         </label>
         <label>
-          员工
-          <select aria-label="员工" value={f.employee} onChange={(e) => set('employee', e.target.value)}>
+          Bot
+          <select aria-label="Bot" value={f.employee} onChange={(e) => set('employee', e.target.value)}>
             {o.employees.map((e) => (
               <option key={e.id} value={e.id}>{e.name}（{e.adapter}）</option>
             ))}
@@ -432,8 +432,8 @@ function AutomationForm(props: { overview: Overview; initial: AutomationConfig |
         <input aria-label="任务标题" value={f.title} maxLength={200} onChange={(e) => set('title', e.target.value)} />
       </label>
       <label>
-        要员工做什么
-        <textarea aria-label="要员工做什么" rows={4} maxLength={10_000} value={f.brief} placeholder="汇总 {{since}} 以来的进展，写到 reports/{{date}}.md。做不了的写进问题，不要编造。" onChange={(e) => set('brief', e.target.value)} />
+        要 Bot 做什么
+        <textarea aria-label="要 Bot 做什么" rows={4} maxLength={10_000} value={f.brief} placeholder="汇总 {{since}} 以来的进展，写到 reports/{{date}}.md。做不了的写进问题，不要编造。" onChange={(e) => set('brief', e.target.value)} />
       </label>
       <div className="muted small">可用变量：<code>{'{{date}}'}</code> 触发日 · <code>{'{{weekday}}'}</code> 周几 · <code>{'{{since}}'}</code> 上次成功运行的日期</div>
       <details>
@@ -493,7 +493,7 @@ export function TrippedAutomationCard(props: { id: string; name: string; tripped
   const { run, pending, error } = useAction();
   return (
     <div className="body">
-      <div className="small">连续 {props.consecutiveFailures} 次失败，已停止自动触发。查明原因（员工的工具、提示词、项目）后再恢复。</div>
+      <div className="small">连续 {props.consecutiveFailures} 次失败，已停止自动触发。查明原因（Bot 的工具、提示词、项目）后再恢复。</div>
       <div className="row">
         <button type="button" className="link" onClick={() => go({ view: 'automations' })}>去自动化页 ↗</button>
         {canWrite ? (

@@ -100,7 +100,7 @@ export function InboxView(props: { overview: Overview }) {
             <IconInbox size={20} />
             收件箱
           </h1>
-          <p>按风险优先级排列：高危风控审批、安全冻结核查、员工结构化提问、立项/招聘提议、计划审批与本地合并确认。</p>
+          <p>按风险优先级排列：高危风控审批、安全冻结核查、Bot 结构化提问、新项目与新 Bot 提议、计划审批与本地合并确认。</p>
         </div>
         <div className="hb-wrap" style={{ gap: 8 }}>
           <button type="button" className="hb-btn hb-btn-outline" onClick={() => go({ view: 'trust' })}>
@@ -120,7 +120,7 @@ export function InboxView(props: { overview: Overview }) {
             <IconInbox size={13} /> 待处理总计
           </span>
           <strong className="hb-stat-val">{totalCount}</strong>
-          <span className="hb-stat-note">需老板决策的事项</span>
+          <span className="hb-stat-note">需你决策的事项</span>
         </div>
         <div className={`hb-stat-card ${securityHot > 0 ? 'is-hot' : ''}`}>
           <span className="hb-stat-label">
@@ -135,7 +135,7 @@ export function InboxView(props: { overview: Overview }) {
         <div className="hb-stat-card">
           <span className="hb-stat-label">提问与提议</span>
           <strong className="hb-stat-val">{countFilter('question')}</strong>
-          <span className="hb-stat-note">结构化提问 / 招聘 / 立项</span>
+          <span className="hb-stat-note">提问 / 新 Bot / 新项目</span>
         </div>
         <div className="hb-stat-card">
           <span className="hb-stat-label">待验收与合并</span>
@@ -495,7 +495,7 @@ function HarborProposalCard(props: { proposal: ProposalRow; overview: Overview }
       <div className="small hb-dim">由 {p.proposedBy} 提议</div>
       {p.kind === 'hire' ? (
         <dl className="hb-kv">
-          <dt>员工</dt>
+          <dt>Bot</dt>
           <dd>
             {String(payload.name ?? '')}（<code>{String(payload.employee_id ?? '')}</code>）
           </dd>

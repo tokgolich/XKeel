@@ -252,7 +252,7 @@ describe('宿主模式（真实子进程）', () => {
   it('非宿主模式：照旧打印登录链接，没有任何 XKEEL_ 协议行；stdin 关闭不会让 Daemon 退出', { timeout: 60_000 }, async () => {
     const p = launch({});
     await p.line('  http://127.0.0.1:');
-    assert.match(p.stdout(), /老板登录链接（一次性，10 分钟内有效，请勿分享）：\n {2}http:\/\/127\.0\.0\.1:\d+\/auth\/login\?nonce=/);
+    assert.match(p.stdout(), /登录链接（一次性，10 分钟内有效，请勿分享）：\n {2}http:\/\/127\.0\.0\.1:\d+\/auth\/login\?nonce=/);
     assert.ok(!/^XKEEL_/m.test(p.stdout()));
     p.child.stdin.end();
     await new Promise((r) => setTimeout(r, 500));

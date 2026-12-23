@@ -213,7 +213,7 @@ export function UpdateGuideModal(props: {
           </div>
 
           <div className="hb-update-steps-box">
-            <div className="hb-fine">覆盖升级步骤（不会静默中断正在工作的员工）：</div>
+            <div className="hb-fine">覆盖升级步骤（不会静默中断正在工作的 Bot）：</div>
             {platform === 'macos' ? (
               <ol className="hb-update-steps">
                 <li>

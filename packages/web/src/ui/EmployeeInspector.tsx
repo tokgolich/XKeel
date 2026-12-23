@@ -32,13 +32,13 @@ export function Inspector(props: { route: Route; employeeId: string | null; thre
   if (r.task) {
     return (
       <aside className="inspector" aria-label="任务详情">
-        <TaskDetail id={r.task} onClose={back} {...(props.employeeId ? { backLabel: '返回员工' } : {})} />
+        <TaskDetail id={r.task} onClose={back} {...(props.employeeId ? { backLabel: '返回 Bot' } : {})} />
       </aside>
     );
   }
   if (!props.employeeId) return null;
   return (
-    <aside className="inspector" aria-label="员工检查器">
+    <aside className="inspector" aria-label="Bot 检查器">
       <EmployeeTabs employeeId={props.employeeId} threadId={props.threadId} />
     </aside>
   );
@@ -73,7 +73,7 @@ export function EmployeeTabs(props: {
   return (
     <>
       {!props.hideTabs ? (
-        <div className="inspector-tabs" role="tablist" aria-label="员工检查器">
+        <div className="inspector-tabs" role="tablist" aria-label="Bot 检查器">
           {TABS.map(([k, label]) => (
             <button key={k} type="button" role="tab" aria-selected={tab === k} className={`tab ${tab === k ? 'active' : ''}`} data-testid={`inspector-tab-${k}`} onClick={() => setTab(k)}>
               {label}
@@ -97,7 +97,7 @@ export function EmployeeTabs(props: {
             {(d) => <ThreadsTab employeeId={props.employeeId} threads={d.threads} current={current?.id ?? null} />}
           </Loadable>
         ) : (
-          <Loadable entry={ws} label="员工信息" retry={() => cache.invalidate(key)}>
+          <Loadable entry={ws} label="Bot 信息" retry={() => cache.invalidate(key)}>
             {(w) =>
               tab === 'overview' ? (
                 <OverviewTab w={w} {...(props.onArchived ? { onArchived: props.onArchived } : {})} />
@@ -169,7 +169,7 @@ export function OverviewTab(props: { w: EmployeeWorkspace; onArchived?: () => vo
           <div className="emp-name" style={{ justifyContent: 'space-between' }}>
             <span className="row" style={{ margin: 0, gap: 6 }}>
               <span>{e.name}</span>
-              {e.isChief ? <span className="tag-mini accent">总控</span> : null}
+              {e.isChief ? <span className="tag-mini accent">协调 Agent</span> : null}
               {mcp ? <span className="tag-mini accent">IDE / MCP</span> : null}
             </span>
             {canWrite && !editing ? (
@@ -218,7 +218,7 @@ export function OverviewTab(props: { w: EmployeeWorkspace; onArchived?: () => vo
         >
           <label className="small">
             姓名
-            <input aria-label="编辑员工姓名" value={name} onChange={(ev) => setName(ev.target.value)} required maxLength={100} />
+            <input aria-label="编辑 Bot 名字" value={name} onChange={(ev) => setName(ev.target.value)} required maxLength={100} />
           </label>
           <label className="small">
             运行载体（支持在线切换 CLI ↔ IDE/MCP）
@@ -276,7 +276,7 @@ export function OverviewTab(props: { w: EmployeeWorkspace; onArchived?: () => vo
                 </button>
               ) : (
                 <button type="button" className="ghost small danger" data-testid="emp-archive-btn" disabled={pending} onClick={() => setConfirmArchive(true)}>
-                  归档员工
+                  归档 Bot
                 </button>
               )
             ) : <span />}
@@ -353,8 +353,8 @@ export function CapabilityTab(props: { w: EmployeeWorkspace }) {
       </section>
       <section>
         <h4>挂载的工具</h4>
-        <div className="kv-row"><span className="muted">{mcp ? '外部 MCP 工具' : employee.isChief ? '总控对话' : '自由咨询'}</span><span className="tags">{toolList(mcpTools.chat)}</span></div>
-        <div className="kv-row"><span className="muted">担任主管</span><span className="tags">{toolList(mcpTools.manager)}</span></div>
+        <div className="kv-row"><span className="muted">{mcp ? '外部 MCP 工具' : employee.isChief ? '协调 Agent 对话' : '自由咨询'}</span><span className="tags">{toolList(mcpTools.chat)}</span></div>
+        <div className="kv-row"><span className="muted">担任协调 Agent</span><span className="tags">{toolList(mcpTools.manager)}</span></div>
         <div className="kv-row"><span className="muted">执行任务</span><span className="tags">{toolList(mcpTools.task)}</span></div>
       </section>
       <section>
@@ -478,7 +478,7 @@ export function FilesTab(props: { w: EmployeeWorkspace; projectId: string | null
         </ul>
       </section>
       <section>
-        <h4>知识库（全公司{props.projectId ? ` + ${props.projectId}` : ''}）</h4>
+        <h4>知识库（整个工作区{props.projectId ? ` + ${props.projectId}` : ''}）</h4>
         {knowledge.length === 0 ? <div className="muted small">没有适用的知识条目</div> : null}
         <ul className="plain">
           {knowledge.map((k) => (

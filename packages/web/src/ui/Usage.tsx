@@ -35,12 +35,12 @@ const RANGES: ReadonlyArray<[UsageRange, string]> = [
 ];
 const GROUPS: ReadonlyArray<[UsageGroupBy, string]> = [
   ['adapter', '按工具'],
-  ['employee', '按员工'],
+  ['employee', '按 Bot'],
   ['project', '按项目'],
   ['kind', '按角色'],
   ['day', '按日期'],
 ];
-const KIND: Record<string, string> = { chief: '总控对话', manager: '主管统筹', employee: '员工执行', employee_chat: '员工咨询' };
+const KIND: Record<string, string> = { chief: '协调 Agent 对话', manager: '协调 Agent 统筹', employee: 'Bot 执行', employee_chat: 'Bot 咨询' };
 
 /** 用量页（第 7 批）：数据全部来自 /api/usage，不做本地估算 */
 export function UsageView(props: { overview: Overview }) {
@@ -53,7 +53,7 @@ export function UsageView(props: { overview: Overview }) {
   const o = props.overview;
   const label = (k: string | null): string => {
     if (groupBy === 'employee') return k ? (o.employees.find((e) => e.id === k)?.name ?? `${k}（已不在花名册）`) : '—';
-    if (groupBy === 'project') return k ? (o.projects.find((p) => p.id === k)?.name ?? k) : '总控对话（不属于项目）';
+    if (groupBy === 'project') return k ? (o.projects.find((p) => p.id === k)?.name ?? k) : '协调 Agent 对话（不属于项目）';
     if (groupBy === 'kind') return k ? (KIND[k] ?? k) : '—';
     if (groupBy === 'adapter') return k ?? '未知（历史回填）';
     return k ?? '—';

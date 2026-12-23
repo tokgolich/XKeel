@@ -20,7 +20,7 @@ export interface AnswerBody {
  */
 export function QuestionForm(props: {
   questions: readonly UiQuestion[];
-  asker: '员工' | '主管';
+  asker: 'Bot' | '协调 Agent';
   submit: (body: AnswerBody) => Promise<unknown>;
   invalidate: readonly string[];
   onDone?: () => void;
@@ -83,7 +83,7 @@ export function QuestionForm(props: {
                     onClick={() => choose(i, d, d.choice === k ? null : k)}
                   >
                     <span className="option-label">{o.label}</span>
-                    {q.recommended === k ? <span className="tag-mini accent">{q.recommender}推荐</span> : null}
+                    {q.recommended === k ? <span className="tag-mini accent">{q.recommender} 推荐</span> : null}
                     {o.detail ? <span className="option-detail muted small">{o.detail}</span> : null}
                   </button>
                 ))}
@@ -118,7 +118,7 @@ export function QuestionForm(props: {
         {saveToKb ? (
           <select aria-label="知识范围" value={kbScope} onChange={(e) => setKbScope(e.target.value as 'project' | 'company')}>
             <option value="project">仅本项目</option>
-            <option value="company">全公司</option>
+            <option value="company">整个工作区</option>
           </select>
         ) : null}
       </div>

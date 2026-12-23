@@ -62,7 +62,7 @@ export function ensureSeparateCompanyAndDataDir(dataDir: string, companyDir: str
   if (isInside(d, c) || isInside(c, d)) {
     throw new CompanyDiscoveryError(
       'overlapping_dirs',
-      `运行态目录 ${dataDir} 与公司目录 ${companyDir} 不能互相包含（请将公司目录放在 ~/.xkeel 之外，如 ~/XKeel/company）`,
+      `运行态目录 ${dataDir} 与工作区目录 ${companyDir} 不能互相包含（请将工作区目录放在 ~/.xkeel 之外，如 ~/XKeel/company）`,
     );
   }
 }
@@ -172,13 +172,13 @@ export function assertNoCompanyConflict(runningCompanyDir: string, targetCompany
     throw new CompanyDiscoveryError(
       'company_conflict',
       [
-        '检测到本机已有正在运行的 XKeel Daemon，且其加载的公司目录与本次目标不一致，已中止以避免跨公司混写：',
-        `  当前运行公司：${runningNorm}`,
-        `  本次目标公司：${targetNorm}`,
+        '检测到本机已有正在运行的 XKeel Daemon，且其加载的工作区目录与本次目标不一致，已中止以避免跨工作区混写：',
+        `  当前运行工作区：${runningNorm}`,
+        `  本次目标工作区：${targetNorm}`,
         '切换指引：',
-        `  1) 继续使用当前运行公司：设置 XKEEL_COMPANY_DIR="${runningNorm}" 后重试；`,
-        `  2) 切换到目标公司：先停止当前 Daemon，再以 XKEEL_COMPANY_DIR="${targetNorm}" 启动；`,
-        '  3) 并行运行多公司：使用独立的 XKEEL_DATA_DIR 隔离运行态目录。',
+        `  1) 继续使用当前运行工作区：设置 XKEEL_COMPANY_DIR="${runningNorm}" 后重试；`,
+        `  2) 切换到目标工作区：先停止当前 Daemon，再以 XKEEL_COMPANY_DIR="${targetNorm}" 启动；`,
+        '  3) 并行运行多个工作区：使用独立的 XKEEL_DATA_DIR 隔离运行态目录。',
       ].join('\n'),
     );
   }

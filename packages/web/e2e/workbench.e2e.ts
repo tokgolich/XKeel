@@ -92,19 +92,19 @@ async function shot(name: string): Promise<void> {
 }
 
 describe('多 Bot 聊天工作台（Chromium + 真实 Daemon）', () => {
-  it('主题三档 · 员工自由咨询与存入知识库 · 专题会话管理 · 转为正式任务与 4 Tab · ⌘K', { timeout: 120_000 }, () => run().catch(dumpOnFailure));
+  it('主题三档 · Bot 自由咨询与存入知识库 · 专题会话管理 · 转为正式任务与 4 Tab · ⌘K', { timeout: 120_000 }, () => run().catch(dumpOnFailure));
 });
 
 async function run(): Promise<void> {
   const repo = makeRepo(path.join(root, 'repo'));
-  await createCompany({ dir: companyDir, name: '工作台公司', mission: '验证多 Bot 工作台', chief: { name: '小总', adapter: 'stub-chief' } });
+  await createCompany({ dir: companyDir, name: '工作台工作区', mission: '验证多 Bot 工作台', chief: { name: '小总', adapter: 'stub-chief' } });
   await writeCompanyFiles(
     companyDir,
     {
       '.xkeel/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\ncapability_tags: [typescript]\n',
       '.xkeel/projects/demo.yaml': `id: demo\nname: 演示项目\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
     },
-    '准备员工与项目',
+    '准备 Bot 与项目',
   );
   d = await startDaemon({
     dataDir: path.join(root, 'data'),
@@ -180,7 +180,7 @@ async function run(): Promise<void> {
   await steps.getByText('输入 1200 / 输出 80 Token · 工具未提供金额').waitFor();
   const kbBefore = readdirSync(path.join(companyDir, 'knowledge')).filter((f) => f.endsWith('.md') && f !== 'README.md').length;
   await answer.getByRole('button', { name: '存入知识库' }).click();
-  assert.equal(await answer.getByLabel('知识问题').inputValue(), '看看 README 还缺什么？', '问题预填为老板的提问');
+  assert.equal(await answer.getByLabel('知识问题').inputValue(), '看看 README 还缺什么？', '问题预填为用户的提问');
   await answer.getByRole('button', { name: '确认存入' }).click();
   await answer.getByTestId('kb-saved').waitFor();
   const kbFiles = readdirSync(path.join(companyDir, 'knowledge')).filter((f) => f.endsWith('.md') && f !== 'README.md');
@@ -231,7 +231,7 @@ async function run(): Promise<void> {
   const modal = page.getByTestId('task-modal');
   const detail = page.getByTestId('task-drawer');
   await modal.getByRole('heading', { name: /补充 README 安装步骤/ }).waitFor();
-  await detail.getByText('员工自述（未经核实）').waitFor({ timeout: 15_000 });
+  await detail.getByText('Bot 自述（未经核实）').waitFor({ timeout: 15_000 });
   await detail.getByText('补好了安装说明', { exact: true }).waitFor();
   // Daemon 用 git --numstat 实测的逐文件改动行数（INSTALL.md 新增 4 行）
   const diffFiles = detail.getByTestId('diff-files');
@@ -264,7 +264,7 @@ async function run(): Promise<void> {
 
   // ── 左栏「最近项目 / 常用对话」双态切换：切换偏好刷新保留，点项目可查看任务并打开 ?task= 模态框 ──
   await page.getByTestId('sidebar-rail-toggle').click();
-  assert.equal(await page.getByTestId('bot-dev').count(), 0, '最近项目视图不显示员工对话列表');
+  assert.equal(await page.getByTestId('bot-dev').count(), 0, '最近项目视图不显示 Bot 对话列表');
   await page.getByTestId('sidebar-project-demo').waitFor();
   await shot('sidebar-projects');
   await page.getByTestId('sidebar-project-demo').click();
@@ -291,7 +291,7 @@ async function run(): Promise<void> {
   await review.getByTestId('review-file').filter({ hasText: 'INSTALL.md' }).waitFor();
   const table = review.getByTestId('diff-table');
   await table.getByText('<img src=x onerror="window.__xss=2">').waitFor();
-  assert.equal(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss ?? null), null, '员工代码按纯文本显示');
+  assert.equal(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss ?? null), null, 'Bot 代码按纯文本显示');
   // 单行批注
   await table.getByRole('button', { name: '批注第 1 行' }).click();
   await review.getByLabel('批注内容').fill('标题保留');

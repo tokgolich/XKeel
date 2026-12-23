@@ -48,7 +48,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       { id: 'schedule', label: '运行调度', hint: '跳转 · 并发槽位与队列', run: () => go({ view: 'schedule' }) },
       { id: 'night', label: '过夜派发', hint: '跳转 · 就绪预检', run: () => go({ view: 'night' }) },
       { id: 'files', label: '交付中心', hint: '跳转 · 代码审阅', run: () => go({ view: 'files' }) },
-      { id: 'team', label: '团队', hint: '跳转 · 员工与档案', run: () => go({ view: 'team' }) },
+      { id: 'team', label: '团队', hint: '跳转 · Bot 与档案', run: () => go({ view: 'team' }) },
       { id: 'kb', label: '知识库', hint: '跳转', run: () => go({ view: 'kb' }) },
       { id: 'automations', label: '自动化', hint: '跳转 · 定时任务', run: () => go({ view: 'automations' }) },
       { id: 'usage', label: '用量', hint: '跳转 · Token 与费用', run: () => go({ view: 'usage' }) },
@@ -58,14 +58,14 @@ export function CommandPalette(props: CommandPaletteProps) {
       ...(openSettings
         ? [
             { id: 'settings:0', label: '设置', hint: '弹窗 · ⌘,', run: () => openSettings(0) },
-            { id: 'settings:company', label: '设置：公司与工作区', hint: '弹窗', run: () => openSettings(COMPANY_SETTINGS_TAB) },
+            { id: 'settings:company', label: '设置：工作区', hint: '弹窗', run: () => openSettings(COMPANY_SETTINGS_TAB) },
             { id: 'settings:diagnostics', label: '设置：连接与诊断', hint: '弹窗', run: () => openSettings(DIAGNOSTICS_SETTINGS_TAB) },
           ]
         : []),
       ...o.employees.map((e) => ({
         id: `bot:${e.id}`,
         label: e.name,
-        hint: e.id === o.chief?.id ? '总控' : `员工 · ${e.roleName}`,
+        hint: e.id === o.chief?.id ? '协调 Agent' : `Bot · ${e.roleName}`,
         run: () => go({ view: 'bot', id: e.id }),
       })),
       ...o.projects.map((p) => ({
@@ -140,7 +140,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       <input
         ref={input}
         aria-label="搜索命令"
-        placeholder="搜索页面、员工、项目、计划，或输入“收件箱”“设置”“主题”…"
+        placeholder="搜索页面、Bot、项目、计划，或输入“收件箱”“设置”“主题”…"
         value={q}
         onChange={(e) => {
           setQ(e.target.value);

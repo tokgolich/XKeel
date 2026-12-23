@@ -516,7 +516,7 @@ export function TrustView(props: { overview: Overview; projectId?: string | null
         <div className="hb-rule">
           <div className="hb-fill">
             <strong>运行后主仓关键变更核对</strong>
-            <small>检测 .git/config、.git/hooks 与受保护分支异常变更，触发即刻安全冻结，须老板在控制台核查解冻。</small>
+            <small>检测 .git/config、.git/hooks 与受保护分支异常变更，触发即刻安全冻结，须你在控制台核查解冻。</small>
           </div>
           <span className="hb-badge tone-green">自动触发</span>
         </div>

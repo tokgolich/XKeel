@@ -1012,7 +1012,7 @@ export class Orchestrator {
 
   private project(plan: PlanRow): ProjectConfig {
     const p = this.config.snapshot.projects.get(plan.projectId);
-    if (!p) throw new CommandRejectedError(`项目「${plan.projectId}」不在当前公司配置中`);
+    if (!p) throw new CommandRejectedError(`项目「${plan.projectId}」不在当前工作区配置中`);
     return p;
   }
 
@@ -1573,7 +1573,7 @@ export class Orchestrator {
           warnings.push({
             code: 'adapter_partial_offline',
             message: `部分引擎当前离线或未登录：${offlineList.join('、')}`,
-            hint: '派发任务时请选择在线引擎对应的员工。',
+            hint: '派发任务时请选择在线引擎对应的 Bot。',
           });
         }
         for (const a of readyAdapters) {
@@ -2454,7 +2454,7 @@ export class Orchestrator {
         throw new CommandRejectedError(`计划已因安全事后核对异常冻结，禁止执行 ${type}：${plan.frozenReason}`);
       }
       if (answers) {
-        if (type !== 'BOSS_ANSWERED' || plan.state !== 'AWAITING_BOSS') throw new CommandRejectedError('只有待老板答复的问题才能结构化作答');
+        if (type !== 'BOSS_ANSWERED' || plan.state !== 'AWAITING_BOSS') throw new CommandRejectedError('只有待你答复的问题才能结构化作答');
         note = this.formatOrReject(questionOfBossAsk(plan.bossQuestion), answers, '老板', note);
       }
       if (type === 'BOSS_MERGE_CONFIRMED' && plan.state === 'READY_FOR_BOSS') {
@@ -2546,12 +2546,12 @@ export class Orchestrator {
         if (task.planId !== by.planId) throw new CommandRejectedError('只能审核本计划内的任务');
         if (task.ctx.reviewer !== 'manager') throw new CommandRejectedError('该任务由老板亲自验收，主管无权审核');
       } else if (task.ctx.reviewer !== 'boss') {
-        throw new CommandRejectedError('该任务由主管验收；如需介入，请对计划下达指示');
+        throw new CommandRejectedError('该任务由协调 Agent 验收；如需介入，请对计划下达指示');
       }
       if (task.state !== 'REVIEWING') throw new CommandRejectedError(`任务当前状态为 ${task.state}，不在待验收状态`);
 
       if (lines?.comments.length && decision !== 'request_changes') throw new CommandInvalidError('只有「要求修改」可以带逐行批注');
-      if (lines?.comments.length && by.kind !== 'boss') throw new CommandInvalidError('逐行批注目前只开放给老板');
+      if (lines?.comments.length && by.kind !== 'boss') throw new CommandInvalidError('逐行批注目前只开放给你');
 
       if (decision === 'approve') {
         const plan = this.plan(task.planId);
@@ -2635,7 +2635,7 @@ export class Orchestrator {
     const repo = this.repoOf(task);
     const diff = await taskDiff(repo, task.planId, task.id);
     if (!diff) throw new CommandRejectedError('任务还没有提交任何改动，不能逐行批注');
-    if (!head || head !== diff.head) throw new CommandRejectedError('员工已有新提交（或批注缺少版本号），请刷新后再批注');
+    if (!head || head !== diff.head) throw new CommandRejectedError('Bot 已有新提交（或批注缺少版本号），请刷新后再批注');
     const byPath = new Map<string, DiffHunk[] | null>();
     for (const p of new Set(comments.map((c) => c.path))) {
       const file = diff.files.find((f) => f.path === p);
@@ -2708,8 +2708,8 @@ export class Orchestrator {
 
   private requireEmployee(id: string): EmployeeConfig {
     const e = this.config.snapshot.employees.get(id);
-    if (!e) throw new CommandInvalidError(`员工「${id}」不在花名册中`);
-    if (e.archived) throw new CommandInvalidError(`员工「${id}」已归档`);
+    if (!e) throw new CommandInvalidError(`Bot「${id}」不在花名册中`);
+    if (e.archived) throw new CommandInvalidError(`Bot「${id}」已归档`);
     return e;
   }
 
@@ -2821,7 +2821,7 @@ export class Orchestrator {
         throw new CommandRejectedError(`计划已因安全核对异常冻结，禁止外部 MCP 认领：${plan.frozenReason}`);
       }
       if (plan.inputTrust !== 'trusted_local') {
-        throw new CommandRejectedError('计划来源非 trusted_local（untrusted_external），禁止外部 MCP 员工认领');
+        throw new CommandRejectedError('计划来源非 trusted_local（untrusted_external），禁止外部 MCP Bot 认领');
       }
       if (this.isOvernightDeadlineReached(plan)) {
         throw new CommandRejectedError('计划已达到过夜截止时间，禁止认领新任务');
@@ -2829,10 +2829,10 @@ export class Orchestrator {
       if (plan.state !== 'EXECUTING') throw new CommandRejectedError(`计划当前状态为 ${plan.state}，只有 EXECUTING 中的任务可被认领`);
       if (task.state !== 'QUEUED') throw new CommandRejectedError(`任务当前状态为 ${task.state}，只有 QUEUED 状态才可认领`);
       if (!task.employeeId) throw new CommandRejectedError('任务尚未指派负责人');
-      if (employeeId && task.employeeId !== employeeId) throw new CommandRejectedError(`该任务分配给员工「${task.employeeId}」，与传入的「${employeeId}」不符`);
+      if (employeeId && task.employeeId !== employeeId) throw new CommandRejectedError(`该任务分配给 Bot「${task.employeeId}」，与传入的「${employeeId}」不符`);
       const emp = this.requireEmployee(task.employeeId);
       if (!isExternalMcpAdapter(emp.adapter)) {
-        throw new CommandRejectedError(`员工「${emp.name}」绑定的是本机 CLI 适配器（${emp.adapter}），由 Daemon 自动调度，无需外部 MCP 认领`);
+        throw new CommandRejectedError(`Bot「${emp.name}」绑定的是本机 CLI 适配器（${emp.adapter}），由 Daemon 自动调度，无需外部 MCP 认领`);
       }
       if (!task.worktreePath || this.preparing.has(task.id)) {
         throw new CommandRejectedError('任务的隔离 Worktree 仍在准备中，请稍后重试');
@@ -2890,7 +2890,7 @@ export class Orchestrator {
       if (task.state !== 'RUNNING') throw new CommandRejectedError(`任务当前状态为 ${task.state}，只有 RUNNING 中的任务可交卷`);
       if (!task.employeeId) throw new CommandRejectedError('任务尚未指派负责人');
       if (input.employeeId && task.employeeId !== input.employeeId) {
-        throw new CommandRejectedError(`该任务分配给员工「${task.employeeId}」，与传入的「${input.employeeId}」不符`);
+        throw new CommandRejectedError(`该任务分配给 Bot「${task.employeeId}」，与传入的「${input.employeeId}」不符`);
       }
       const emp = (task.employeeSnapshot as EmployeeConfig | null) ?? this.requireEmployee(task.employeeId);
       if (!isExternalMcpAdapter(emp.adapter)) {
@@ -3110,7 +3110,7 @@ export class Orchestrator {
         // 外部 IDE / 桌面端 MCP 员工保持 QUEUED，等待其在 IDE 里通过 xkeel_claim_task 主动认领
         if (emp && !emp.archived && isExternalMcpAdapter(emp.adapter)) continue;
         const adapterType = emp?.adapter;
-        const why = !emp ? '未指派员工或员工不在花名册中' : emp.archived ? '员工已归档' : !this.adapters.has(emp.adapter) ? `适配器 ${emp.adapter} 未接入` : this.offlineAdapters.has(emp.adapter) ? `适配器 ${emp.adapter} 已熔断` : null;
+        const why = !emp ? '未指派 Bot 或 Bot 不在花名册中' : emp.archived ? 'Bot 已归档' : !this.adapters.has(emp.adapter) ? `适配器 ${emp.adapter} 未接入` : this.offlineAdapters.has(emp.adapter) ? `适配器 ${emp.adapter} 已熔断` : null;
         if (why || !adapterType) {
           if (!this.undispatchableNotified.has(t.id)) {
             this.undispatchableNotified.add(t.id);
@@ -3653,7 +3653,7 @@ export class Orchestrator {
           : null);
       coldStartContext = {
         reason: adapterMismatchColdStart
-          ? `员工适配器已由 ${init.task.sessionAdapter} 切换为 ${emp.adapter}，原会话不可跨引擎续接`
+          ? `Bot 适配器已由 ${init.task.sessionAdapter} 切换为 ${emp.adapter}，原会话不可跨引擎续接`
           : (storedColdStart?.reason ?? '原会话续接失败'),
         gitStatus: summary.gitStatus,
         gitDiffStat: summary.gitDiffStat,
@@ -3936,7 +3936,7 @@ export class Orchestrator {
           entityType: 'task',
           entityId: taskId,
           type: 'task.risk',
-          payload: { toolName: ev.request.toolName, mode: turn.effectiveMode, ...verdict },
+          payload: { toolName: ev.request.toolName, mode: turn.effectiveMode, ...verdict, reason: shownReason(verdict.reason) },
         });
         if (verdict.decision === 'ALLOW') {
           await turn.adapter.respondApproval(ev.request.approvalId, { behavior: 'allow' });
@@ -3982,7 +3982,7 @@ export class Orchestrator {
           this.store.patchTask(taskId, {
             result: {
               status: 'blocked',
-              summary: '无沙箱事后核对检测到主仓异常变更，计划已冻结，等待老板核查。',
+              summary: '无沙箱事后核对检测到主仓异常变更，计划已冻结，等待你核查。',
               changed_files: [],
               verification_notes: '',
               open_questions: [],
@@ -4044,7 +4044,7 @@ export class Orchestrator {
     const plan = this.plan(task.planId);
     if (await hasUncommittedChanges(wt)) {
       await runSafeGit(['add', '-A'], { cwd: wt });
-      await runSafeGit(['commit', '-q', '-m', 'xkeel: 提交员工未提交的改动'], {
+      await runSafeGit(['commit', '-q', '-m', 'xkeel: 提交 Bot 未提交的改动'], {
         cwd: wt,
         extraEnv: DAEMON_IDENTITY,
       });
@@ -4158,7 +4158,7 @@ export class Orchestrator {
         m.summary = false;
         drop();
         // 计划暂停中（如等老板答复）主管不会被唤醒：等答复的任务问题直接转给老板
-        if (plan) this.escalateQuestions(planId, null, `计划处于 ${plan.state}，主管暂不处理`);
+        if (plan) this.escalateQuestions(planId, null, `计划处于 ${plan.state}，协调 Agent 暂不处理`);
         continue;
       }
       const project = this.config.snapshot.projects.get(plan.projectId);
@@ -4166,7 +4166,7 @@ export class Orchestrator {
       const adapter = manager ? this.adapters.get(manager.adapter) : undefined;
       if (!project || !manager || !adapter || this.offlineAdapters.has(manager.adapter)) {
         drop();
-        const reason = !project ? '项目不在配置中' : !project.manager ? '项目没有协调 Agent' : !manager ? '主管不在花名册中' : `主管适配器 ${manager.adapter} 未接入或已熔断`;
+        const reason = !project ? '项目不在配置中' : !project.manager ? '项目没有协调 Agent' : !manager ? '协调 Agent 不在花名册中' : `协调 Agent 适配器 ${manager.adapter} 未接入或已熔断`;
         this.store.appendEvent({ entityType: 'plan', entityId: planId, type: 'plan.manager_unavailable', payload: { reason } });
         // pump 是同步的；需要 await 的转移放到下一个锁周期执行
         void this.lock(() => this.handleManagerUnavailable(planId, reason));
@@ -4183,8 +4183,8 @@ export class Orchestrator {
         m.summary = false;
         void this.lock(async () => {
           if (this.plan(planId).state !== 'EXECUTING') return;
-          this.escalateQuestions(planId, null, '主管唤醒次数已达上限');
-          this.store.patchPlan(planId, { bossQuestion: { question: `主管唤醒次数已达上限（${this.limits.maxManagerWakes} 次），自动唤醒已暂停。请检查进展后答复以继续。`, options: [] } });
+          this.escalateQuestions(planId, null, '协调 Agent 唤醒次数已达上限');
+          this.store.patchPlan(planId, { bossQuestion: { question: `协调 Agent 唤醒次数已达上限（${this.limits.maxManagerWakes} 次），自动唤醒已暂停。请检查进展后答复以继续。`, options: [] } });
           await this.planEventLocked(planId, { type: 'WAKE_LIMIT_REACHED' });
         });
         continue;
@@ -4210,12 +4210,12 @@ export class Orchestrator {
   }
 
   private async handleManagerUnavailable(planId: string, reason: string): Promise<void> {
-    this.escalateQuestions(planId, null, `主管无法启动：${reason}`);
+    this.escalateQuestions(planId, null, `协调 Agent 无法启动：${reason}`);
     const plan = this.plan(planId);
     if (plan.state === 'PLANNING') {
       await this.planEventLocked(planId, { type: 'MANAGER_FAILED' });
     } else if (plan.state === 'EXECUTING') {
-      this.store.patchPlan(planId, { bossQuestion: { question: `主管无法启动：${reason}`, options: [] } });
+      this.store.patchPlan(planId, { bossQuestion: { question: `协调 Agent 无法启动：${reason}`, options: [] } });
       await this.planEventLocked(planId, { type: 'ASK_BOSS' });
     }
   }
@@ -4295,7 +4295,7 @@ export class Orchestrator {
           turn.meter.mark('timeout');
           this.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'plan.manager_timeout', payload: { turnId } });
           await this.detachManagerTurn(turn);
-          await this.afterManagerTurn(turn, { ok: false, error: '主管轮次超时' });
+          await this.afterManagerTurn(turn, { ok: false, error: '协调 Agent 轮次超时' });
         });
       }),
     };
@@ -4334,7 +4334,7 @@ export class Orchestrator {
           if (ev.type === 'rate_limited') {
             turn.meter.mark('failed');
             await this.lock(() => void this.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'agent.rate_limited', payload: ev }));
-            outcome = { ok: false, error: '主管触发限流', rateLimited: { retryAfterMs: ev.retryAfterMs } };
+            outcome = { ok: false, error: '协调 Agent 触发限流', rateLimited: { retryAfterMs: ev.retryAfterMs } };
             await adapter.cancel(turnId).catch(() => undefined);
             break;
           }
@@ -4402,7 +4402,7 @@ export class Orchestrator {
     if (turn.detached) return;
     turn.meter.mark('cancelled');
     this.finishManagerTurn(turn);
-    await turn.adapter.cancel(turn.turnId).catch((e: unknown) => console.error('[xkeel] 取消主管轮次失败：', e));
+    await turn.adapter.cancel(turn.turnId).catch((e: unknown) => console.error('[xkeel] 取消协调 Agent 轮次失败：', e));
   }
 
   private async afterManagerTurn(
@@ -4501,11 +4501,11 @@ export class Orchestrator {
     }
 
     // 升级链：主管本轮看到了却没有代答的问题，转给老板
-    this.escalateQuestions(plan.id, turn.questions, outcome.ok ? '主管无法依据知识库代答' : `主管轮次失败：${outcome.error}`);
+    this.escalateQuestions(plan.id, turn.questions, outcome.ok ? '协调 Agent 无法依据知识库代答' : `协调 Agent 轮次失败：${outcome.error}`);
     if (!outcome.ok) {
       if (plan.state === 'PLANNING') await this.planEventLocked(plan.id, { type: 'MANAGER_FAILED' });
       else if (plan.state === 'EXECUTING') {
-        this.store.patchPlan(plan.id, { bossQuestion: { question: `主管轮次失败：${outcome.error}。请检查后答复以继续。`, options: [] } });
+        this.store.patchPlan(plan.id, { bossQuestion: { question: `协调 Agent 轮次失败：${outcome.error}。请检查后答复以继续。`, options: [] } });
         await this.planEventLocked(plan.id, { type: 'ASK_BOSS' });
       }
     } else if (plan.state === 'PLANNING') {
@@ -4863,4 +4863,9 @@ function redactAgentEvent(ev: AgentEvent): unknown {
     default:
       return ev;
   }
+}
+
+/** 风控原因写进动态时的说法；风控内核和发给 Agent 的原文不变 */
+function shownReason(reason: string): string {
+  return reason.replace('公司配置目录', '工作区配置目录').replace('员工不可篡改', 'Bot 不可修改').replace('只能由老板确认后', '只能由你确认后');
 }

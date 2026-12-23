@@ -37,7 +37,7 @@ before(async () => {
   assert.ok(existsSync(path.join(WEB_DIST, 'index.html')), '先运行 npm run build');
   const repo = makeRepo(path.join(root, 'repo'));
   const companyDir = path.join(root, 'company');
-  await createCompany({ dir: companyDir, name: '宿主公司', mission: '验证 HostBridge', chief: { name: '小总', adapter: 'stub-chief' } });
+  await createCompany({ dir: companyDir, name: '宿主工作区', mission: '验证 HostBridge', chief: { name: '小总', adapter: 'stub-chief' } });
   await writeCompanyFiles(
     companyDir,
     {
@@ -135,7 +135,7 @@ describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
     await page.getByLabel('派活项目').selectOption('demo');
     await page.locator('.composer').getByRole('button', { name: '派活', exact: true }).click();
     const detail = page.getByTestId('task-drawer');
-    await detail.getByText('员工自述（未经核实）').waitFor({ timeout: 15_000 });
+    await detail.getByText('Bot 自述（未经核实）').waitFor({ timeout: 15_000 });
     const taskId = new URLSearchParams(page.url().split('?')[1]).get('task');
     assert.match(taskId ?? '', /^[0-9a-f-]{36}$/);
     await detail.getByRole('button', { name: '复制路径' }).waitFor();

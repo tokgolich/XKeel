@@ -279,7 +279,7 @@ async function runMain(): Promise<void> {
     if (hostMode && e instanceof ConfigError) console.log(hostLine('FATAL', { code: 'config_invalid' }));
     if (!(e instanceof ConfigError)) throw e;
     console.error(`[xkeel] ${e.message}`);
-    console.error('[xkeel] 公司配置无效，请按上面的提示修改 .xkeel/ 下的文件后重启（格式见 packages/daemon/README.md）。');
+    console.error('[xkeel] 工作区配置无效，请按上面的提示修改 .xkeel/ 下的文件后重启（格式见 packages/daemon/README.md）。');
     process.exit(1);
   }
   if (daemon.mode === 'setup') {
@@ -295,7 +295,7 @@ async function runMain(): Promise<void> {
       effectiveAudit.rawLogRetentionDays !== initialAudit.rawLogRetentionDays
     ) {
       console.log(
-        `[xkeel] 本地审计（含公司配置）：level=${effectiveAudit.level}，原始事件日志=${effectiveAudit.rawLogEnabled ? `开启（保留 ${effectiveAudit.rawLogRetentionDays} 天）` : '关闭'}${effectiveAudit.eventsRetentionDays ? `，events 保留 ${effectiveAudit.eventsRetentionDays} 天` : '，events 不自动清理'}`,
+        `[xkeel] 本地审计（含工作区配置）：level=${effectiveAudit.level}，原始事件日志=${effectiveAudit.rawLogEnabled ? `开启（保留 ${effectiveAudit.rawLogRetentionDays} 天）` : '关闭'}${effectiveAudit.eventsRetentionDays ? `，events 保留 ${effectiveAudit.eventsRetentionDays} 天` : '，events 不自动清理'}`,
       );
     }
   }
@@ -317,7 +317,7 @@ async function runMain(): Promise<void> {
     );
   }
   console.log(`[xkeel] 只读密钥文件：${daemon.readKeyFile}`);
-  if (!hostMode) console.log(`[xkeel] 老板登录链接（一次性，10 分钟内有效，请勿分享）：\n  ${daemon.loginUrl}`);
+  if (!hostMode) console.log(`[xkeel] 登录链接（一次性，10 分钟内有效，请勿分享）：\n  ${daemon.loginUrl}`);
 
   let closing = false;
   let detachStdinShutdown: (() => void) | null = null;

@@ -64,12 +64,12 @@ export function PlanView(props: { id: string; overview: Overview }) {
               />
               {plan.inputTrust && plan.inputTrust !== 'trusted_local' ? (
                 <div className="warn small" data-testid="plan-untrusted-input-banner">
-                  来源信任为外部不可信（<code>{plan.inputTrust}</code>）：本计划全部任务已强制锁定受控沙箱（<code>guarded</code>），且禁止外部 MCP 员工认领。
+                  来源信任为外部不可信（<code>{plan.inputTrust}</code>）：本计划全部任务已强制锁定受控沙箱（<code>guarded</code>），且禁止外部 MCP Bot 认领。
                 </div>
               ) : null}
               <div className="pre goal">{plan.goal}</div>
               <div className="muted small">
-                {plan.ctx.reviewer === 'boss' ? '老板直派' : `主管 ${project?.manager ?? ''} 统筹`} · 主管唤醒 {plan.managerWakes} 次 · 创建于 {fmtTime(plan.createdAt)}
+                {plan.ctx.reviewer === 'boss' ? '直接派活' : `协调 Agent ${project?.manager ?? ''} 统筹 · 唤醒 ${plan.managerWakes} 次`} · 创建于 {fmtTime(plan.createdAt)}
               </div>
               <div className="muted small" data-testid="plan-usage">
                 本计划用量：{usage.turns} 个轮次 · 输入 {fmtTokens(usage.inputTokens)} / 输出 {fmtTokens(usage.outputTokens)} Token · {fmtCost(usage)} · 耗时 {fmtDuration(usage.durationMs)}
@@ -133,7 +133,7 @@ export function PlanTasks(props: { planId: string; compact?: boolean; employees?
   const data = usePlan(props.planId);
   const empById = new Map((props.employees ?? []).map((e) => [e.id, e]));
   return (
-    <Loadable entry={data} label="任务" retry={() => cache.invalidate(`plan:${props.planId}`)} empty={(d) => d.tasks.length === 0} emptyText={data.status === 'ok' && data.data.plan.state === 'PLANNING' ? '主管正在拆解…' : '还没有任务'}>
+    <Loadable entry={data} label="任务" retry={() => cache.invalidate(`plan:${props.planId}`)} empty={(d) => d.tasks.length === 0} emptyText={data.status === 'ok' && data.data.plan.state === 'PLANNING' ? '协调 Agent 正在拆解…' : '还没有任务'}>
       {({ tasks, pathConflicts = [] }) => {
         const titles = new Map(tasks.map((t) => [t.id, t.title]));
         return (
@@ -214,7 +214,7 @@ export function PlansOverview(props: { overview: Overview }) {
       <div className="page-header">
         <div>
           <h2><IconLayers size={20} />计划与任务</h2>
-          <div className="page-sub">由总控拆解 DAG 依赖并在独立 Git Worktree 集成分支并行交付</div>
+          <div className="page-sub">由协调 Agent 拆解 DAG 依赖并在独立 Git Worktree 集成分支并行交付</div>
         </div>
       </div>
       <div className="kpi-grid">
@@ -229,12 +229,12 @@ export function PlansOverview(props: { overview: Overview }) {
           <span className="kpi-note">独立 Worktree 物理隔离</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label"><IconSparkles size={13} />在岗 AI 员工</span>
+          <span className="kpi-label"><IconSparkles size={13} />可用的 Bot</span>
           <span className="kpi-value">{o.employees.length}</span>
           <span className="kpi-note">并发槽 {o.concurrency.used}/{o.concurrency.limit}</span>
         </div>
       </div>
-      {o.plans.length === 0 ? <div className="muted empty">还没有计划：和总控聊聊要做什么，或在项目里新建计划。</div> : null}
+      {o.plans.length === 0 ? <div className="muted empty">还没有计划：和协调 Agent 聊聊要做什么，或在项目里新建计划。</div> : null}
       {o.projects.map((p) => {
         const plans = o.plans.filter((x) => x.projectId === p.id).sort((a, b) => Number(active(b.state)) - Number(active(a.state)) || (a.updatedAt < b.updatedAt ? 1 : -1));
         if (!plans.length) return null;
@@ -320,7 +320,7 @@ function NewPlanForm(props: { projectId: string }) {
       <textarea aria-label="计划目标" placeholder="目标：要做成什么样" value={goal} onChange={(e) => setGoal(e.target.value)} rows={3} />
       {error ? <ErrorBox message={error} /> : null}
       <div className="row">
-        <button type="submit" className="primary" disabled={!canWrite || pending || !title.trim() || !goal.trim()}>{pending ? '提交中…' : '创建并交给主管'}</button>
+        <button type="submit" className="primary" disabled={!canWrite || pending || !title.trim() || !goal.trim()}>{pending ? '提交中…' : '创建并交给协调 Agent'}</button>
         <button type="button" onClick={() => setOpen(false)}>取消</button>
       </div>
     </form>

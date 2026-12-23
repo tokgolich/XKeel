@@ -34,7 +34,7 @@ export class ProfileError extends Error {
 
 /** 相对公司目录的路径（id 已受正则约束，不存在路径穿越） */
 export function profileRel(kind: ProfileKind, employeeId: string): string {
-  if (!EMPLOYEE_ID.test(employeeId)) throw new ProfileError('invalid', `员工 id「${employeeId}」无效`);
+  if (!EMPLOYEE_ID.test(employeeId)) throw new ProfileError('invalid', `Bot id「${employeeId}」无效`);
   return kind === 'persona' ? `.xkeel/employees/${employeeId}.md` : `memory/${employeeId}.md`;
 }
 
@@ -113,7 +113,7 @@ export async function profileView(companyDir: string, kind: ProfileKind, employe
 export async function profileAt(companyDir: string, kind: ProfileKind, employeeId: string, sha: string): Promise<string> {
   const rel = profileRel(kind, employeeId);
   if (!SHA.test(sha)) throw new ProfileError('invalid', '版本号必须是 40 位十六进制');
-  if (!isRepo(companyDir)) throw new ProfileError('not_found', '公司目录不是 Git 仓库，没有历史');
+  if (!isRepo(companyDir)) throw new ProfileError('not_found', '工作区目录不是 Git 仓库，没有历史');
   const shas = (await runGit(['log', '--format=%H', '--', rel], { cwd: companyDir })).stdout.split('\n');
   if (!shas.includes(sha)) throw new ProfileError('not_found', `版本 ${sha.slice(0, 7)} 不在该文件的历史里`);
   // 这一版里文件被删除了：内容视为空

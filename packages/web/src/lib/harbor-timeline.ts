@@ -239,7 +239,7 @@ export function summarizeTimelineEvent(
       };
     }
     case 'plan.auto_approved':
-      return { label: '自动批准计划', detail: '按公司自主权规则放行进入执行' };
+      return { label: '自动批准计划', detail: '按工作区自主权规则放行进入执行' };
     case 'plan.overnight_updated':
       return {
         label: p.enabled ? '启用过夜续航' : '关闭过夜续航',
@@ -250,15 +250,15 @@ export function summarizeTimelineEvent(
     case 'plan.security_frozen':
       return { label: '计划安全冻结', detail: asStr(p.reason) ?? '检测到主仓异常改动，已阻断派发与合并' };
     case 'plan.security_unfrozen':
-      return { label: '解除安全冻结', detail: asStr(p.verdict) ? `裁决：${asStr(p.verdict)}` : '老板已核查并恢复计划' };
+      return { label: '解除安全冻结', detail: asStr(p.verdict) ? `裁决：${asStr(p.verdict)}` : '你已核查并恢复计划' };
     case 'plan.final_merge':
       return { label: '计划完成合并', detail: '集成分支已并入目标分支' };
     case 'plan.manager_turn_started':
-      return { label: '主管开始统筹', detail: asStr(p.summary) ?? '主管检查计划与任务进度' };
+      return { label: '协调 Agent 开始统筹', detail: asStr(p.summary) ?? '协调 Agent 检查计划与任务进度' };
     case 'plan.manager_turn_ended':
-      return { label: '主管完成本轮统筹', detail: asStr(p.status) ?? '本轮统筹结束' };
+      return { label: '协调 Agent 完成本轮统筹', detail: asStr(p.status) ?? '本轮统筹结束' };
     case 'plan.manager_rate_limited':
-      return { label: '主管触发限流', detail: '等待引擎限流冷却后自动恢复' };
+      return { label: '协调 Agent 触发限流', detail: '等待引擎限流冷却后自动恢复' };
     case 'task.created':
       return { label: `新建任务「${taskName ?? '未命名'}」`, detail: '已纳入计划 DAG 编排' };
     case 'task.transition': {
@@ -274,9 +274,9 @@ export function summarizeTimelineEvent(
     case 'task.turn_started':
       return { label: `${taskName ?? '任务'} 开始执行轮次`, detail: '引擎已拉起运行' };
     case 'task.risk':
-      return { label: `${taskName ?? '任务'} 触发高危拦截`, detail: asStr(p.reason) ?? '等待老板审批放行' };
+      return { label: `${taskName ?? '任务'} 触发高危拦截`, detail: asStr(p.reason) ?? '等待你审批放行' };
     case 'task.question_escalated':
-      return { label: `${taskName ?? '任务'} 升级提问给老板`, detail: asStr(p.reason) ?? '需要你明确方案后继续' };
+      return { label: `${taskName ?? '任务'} 升级提问给你`, detail: asStr(p.reason) ?? '需要你明确方案后继续' };
     case 'task.sandbox_denials':
       return { label: `${taskName ?? '任务'} 记录沙箱拒绝`, detail: '越界路径访问已被 OS 沙箱拦截' };
     case 'task.timeout':

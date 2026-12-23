@@ -32,7 +32,7 @@ function assertSafeRepoPath(candidate: string, dirs: RegistryDirs): void {
     throw new CommandInvalidError(`项目仓库不能指向根目录或用户主目录：${candidate}`);
   }
   if (overlap(norm, canonicalizeSecurityPath(dirs.companyDir))) {
-    throw new CommandInvalidError(`项目仓库 ${candidate} 与公司目录 ${dirs.companyDir} 不能互相包含`);
+    throw new CommandInvalidError(`项目仓库 ${candidate} 与工作区目录 ${dirs.companyDir} 不能互相包含`);
   }
   const dataDir = dirs.dataDir ?? process.env.XKEEL_DATA_DIR?.trim() ?? path.join(homedir(), '.xkeel');
   if (overlap(norm, canonicalizeSecurityPath(dataDir))) {

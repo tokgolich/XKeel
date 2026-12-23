@@ -41,14 +41,14 @@ export function Inbox(props: { overview: Overview }) {
       <div className="page-header">
         <div>
           <h2><IconInbox size={20} />收件箱</h2>
-          <div className="page-sub">集中审批高危风控拦截、安全冻结核查解冻、员工结构化提问、立项/招聘提议与交付验收</div>
+          <div className="page-sub">集中审批高危风控拦截、安全冻结核查解冻、Bot 结构化提问、新项目与新 Bot 提议与交付验收</div>
         </div>
       </div>
       <div className="kpi-grid">
         <div className="kpi-card accent">
           <span className="kpi-label"><IconInbox size={13} />待拍板总计</span>
           <span className="kpi-value">{total}</span>
-          <span className="kpi-note">需要老板决策的事项</span>
+          <span className="kpi-note">需要你决策的事项</span>
         </div>
         <div className={`kpi-card ${securityHot ? 'danger' : ''}`}>
           <span className="kpi-label">
@@ -65,7 +65,7 @@ export function Inbox(props: { overview: Overview }) {
           </span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">员工提问 / 提议</span>
+          <span className="kpi-label">Bot 提问 / 提议</span>
           <span className="kpi-value">{questions + proposals}</span>
           <span className="kpi-note">提问 {questions} · 提议 {proposals}</span>
         </div>
@@ -181,7 +181,7 @@ function ProposalCard(props: { p: ProposalRow; overview: Overview }) {
       <div className="small muted">由 {p.proposedBy} 提议</div>
       {p.kind === 'hire' ? (
         <dl className="kv">
-          <dt>员工</dt>
+          <dt>Bot</dt>
           <dd>{String(payload.name ?? '')}（{String(payload.employee_id ?? '')}）</dd>
           <dt>岗位</dt>
           <dd>{String(payload.role ?? '')}</dd>
@@ -254,7 +254,7 @@ export function PlanActionBar(props: { plan: PlanRow; onRequestMerge?: () => voi
   return (
     <>
       {questions.length ? (
-        <QuestionForm key={plan.updatedAt} questions={questions} asker="主管" submit={(body) => apiPost(`/api/plans/${plan.id}/events`, body)} invalidate={invalidate} />
+        <QuestionForm key={plan.updatedAt} questions={questions} asker="协调 Agent" submit={(body) => apiPost(`/api/plans/${plan.id}/events`, body)} invalidate={invalidate} />
       ) : null}
       {hasMergeIntercept ? (
         <div className="row" style={{ marginBottom: barActions.length ? 8 : 0 }}>
@@ -358,7 +358,7 @@ export function TaskActionBar(props: { task: TaskRow; onDone?: () => void }) {
         <QuestionForm
           key={t.updatedAt}
           questions={questions}
-          asker="员工"
+          asker="Bot"
           submit={(body) => apiPost(`/api/tasks/${t.id}/events`, body)}
           invalidate={invalidate}
           {...(props.onDone ? { onDone: props.onDone } : {})}

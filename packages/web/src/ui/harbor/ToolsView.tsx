@@ -198,7 +198,7 @@ export function ToolsView(props: ToolsViewProps) {
                         </div>
                         <small>
                           {meta ? `${meta.hint} · ` : ''}
-                          {boundEmps.length > 0 ? `绑定员工：${boundEmps.map((e) => e.name).join('、')}` : '当前暂无员工绑定此引擎'}
+                          {boundEmps.length > 0 ? `绑定 Bot：${boundEmps.map((e) => e.name).join('、')}` : '当前暂无 Bot 绑定此引擎'}
                         </small>
                       </div>
                     </div>
@@ -272,7 +272,7 @@ export function ToolsView(props: ToolsViewProps) {
                         <div className="hb-fine">
                           {entry?.online === false
                             ? '该工具当前未在本机在线，无法读取模型目录。'
-                            : '该适配器未上报模型目录，默认由本机 CLI 自身配置决定（可在对话或员工档案中手动填写模型 ID）。'}
+                            : '该适配器未上报模型目录，默认由本机 CLI 自身配置决定（可在对话或 Bot 档案中手动填写模型 ID）。'}
                         </div>
                       )}
                     </div>
@@ -291,7 +291,7 @@ export function ToolsView(props: ToolsViewProps) {
           <div className="hb-row" style={{ gap: 8, alignItems: 'flex-start' }}>
             <IconShieldCheck size={16} style={{ color: 'var(--hb-green)', flex: 'none', marginTop: 2 }} />
             <div>
-              以下 5 款国产 ACP 工具在 XKeel 中运行于 <code>guarded</code> 受控沙箱边界：所有代码任务均隔离在独立 Git Worktree 内执行并套用本机 OS 进程沙箱，禁止越界写盘；涉及删除、发布或跨目录的高危操作仍由老板逐次审批；工具登录凭据完全由各自本机 CLI 保管，XKeel 绝不读取或上传。
+              以下 5 款国产 ACP 工具在 XKeel 中运行于 <code>guarded</code> 受控沙箱边界：所有代码任务均隔离在独立 Git Worktree 内执行并套用本机 OS 进程沙箱，禁止越界写盘；涉及删除、发布或跨目录的高危操作仍由你逐次审批；工具登录凭据完全由各自本机 CLI 保管，XKeel 绝不读取或上传。
             </div>
           </div>
         </div>
@@ -313,7 +313,7 @@ export function ToolsView(props: ToolsViewProps) {
                     {live.online ? '本机已探测在线' : `离线 / 失败 ${live.consecutiveFailures} 次`}
                   </span>
                 ) : (
-                  <span className="hb-badge tone-dim">当前公司未探测启用</span>
+                  <span className="hb-badge tone-dim">当前工作区未探测启用</span>
                 )}
               </div>
             );
@@ -329,8 +329,8 @@ export function ToolsView(props: ToolsViewProps) {
             <div className="hb-fill">
               <strong>本机 Streamable HTTP MCP 网关（/mcp/client）</strong>
               <small>
-                支持 {IDE_MCP_OPTIONS.map((x) => x.shortLabel).join('、')} 等客户端直接接入；当前已有 {mcpEmployees.length} 位员工使用 MCP 载体。
-                凭据仅存内存且随时可轮换，高危审批与合入主分支仅限老板在控制台确认。
+                支持 {IDE_MCP_OPTIONS.map((x) => x.shortLabel).join('、')} 等客户端直接接入；当前已有 {mcpEmployees.length} 个 Bot 使用 MCP 载体。
+                凭据仅存内存且随时可轮换，高危审批与合入主分支仅限你在控制台确认。
               </small>
             </div>
             <button type="button" className="hb-btn hb-btn-outline" onClick={() => setMcpOpen(true)}>

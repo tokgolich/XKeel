@@ -177,7 +177,7 @@ function Main() {
   }, [cache]);
 
   return (
-    <Loadable entry={overview} label="公司概览" retry={() => cache.invalidate('overview')}>
+    <Loadable entry={overview} label="工作区概览" retry={() => cache.invalidate('overview')}>
       {(o) => {
         const canWrite = o.access === 'boss' && sse !== 'reconnecting';
         const fullBleed = route.view === 'chat' || route.view === 'bot';
@@ -487,14 +487,14 @@ function GlobalCreateProjectModal(props: { overview: Overview; open: boolean; on
                   />
                 </label>
                 <label className="hb-field">
-                  <span>项目主管</span>
+                  <span>协调 Agent</span>
                   <select
-                    aria-label="项目主管"
+                    aria-label="协调 Agent"
                     value={manager}
                     onChange={(e) => setManager(e.target.value)}
                     disabled={pending}
                   >
-                    <option value="">{o.chief ? `${o.chief.name}（协调 Agent）` : '不设主管（直接派活）'}</option>
+                    <option value="">{o.chief ? `${o.chief.name}（协调 Agent）` : '不用协调 Agent（直接派活）'}</option>
                     {o.employees
                       .filter((e) => e.id !== o.chief?.id)
                       .map((e) => (
@@ -662,7 +662,7 @@ function GlobalCreateWorkModal(props: {
           >
             <div className="hb-modal-body hb-stack">
               {noProjects ? (
-                <div className="hb-info small">当前公司还没有项目，请先新建或关联一个项目仓库。</div>
+                <div className="hb-info small">当前工作区还没有项目，请先新建或关联一个项目仓库。</div>
               ) : (
                 <>
                   <label className="hb-field">
@@ -683,9 +683,9 @@ function GlobalCreateWorkModal(props: {
                   {blocked ? <CoordinatorNotice onNavigate={handleClose} /> : null}
                   {mode === 'dispatch' ? (
                     <label className="hb-field">
-                      <span>指派员工</span>
+                      <span>指派 Bot</span>
                       <select
-                        aria-label="指派员工"
+                        aria-label="指派 Bot"
                         value={employeeId}
                         onChange={(e) => setEmployeeId(e.target.value)}
                         disabled={pending}
@@ -722,8 +722,8 @@ function GlobalCreateWorkModal(props: {
                   </label>
                   <div className="hb-info small">
                     {mode === 'dispatch'
-                      ? '直派任务将在所选项目的独立 Git Worktree 中由指定员工执行，完成后由老板验收。'
-                      : '创建后将立即交由项目主管拆解任务 DAG 并在执行前提交 Plan Gate 供你审阅。'}
+                      ? '直派任务将在所选项目的独立 Git Worktree 中由指定 Bot 执行，完成后由你验收。'
+                      : '创建后将立即交由协调 Agent 拆解任务 DAG 并在执行前提交 Plan Gate 供你审阅。'}
                   </div>
                 </>
               )}
@@ -738,7 +738,7 @@ function GlobalCreateWorkModal(props: {
                 className="hb-btn hb-btn-primary"
                 disabled={!canWrite || pending || blocked || noProjects || !projectId || !title.trim() || !bodyText.trim()}
               >
-                {pending ? '提交中…' : mode === 'dispatch' ? '确认直派' : '创建并交给主管'}
+                {pending ? '提交中…' : mode === 'dispatch' ? '确认直派' : '创建并交给协调 Agent'}
               </button>
             </div>
           </form>

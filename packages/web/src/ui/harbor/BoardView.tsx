@@ -143,7 +143,7 @@ export function BoardView(props: { overview: Overview }) {
             <IconSearch size={14} className="hb-dim" />
             <input
               aria-label="筛选任务"
-              placeholder="搜索任务、计划或员工…"
+              placeholder="搜索任务、计划或 Bot…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />

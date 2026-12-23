@@ -183,7 +183,7 @@ export function ActivityView({ overview: o }: { overview: Overview }) {
         tone = 'hot';
       } else if (t === 'plan.security_unfrozen') {
         title = `解除安全冻结：${planName ?? '计划'}`;
-        detail = asStr(p.verdict) ? `裁决：${asStr(p.verdict)}` : '老板已核查解冻';
+        detail = asStr(p.verdict) ? `裁决：${asStr(p.verdict)}` : '你已核查解冻';
         tone = 'green';
       } else if (t === 'plan.overnight_updated') {
         title = `${planName ?? '计划'} ${p.enabled ? '开启过夜续航' : '关闭过夜续航'}`;
@@ -214,10 +214,10 @@ export function ActivityView({ overview: o }: { overview: Overview }) {
                 : 'cold';
       } else if (t === 'task.risk') {
         title = `高危操作拦截：${taskName ?? '任务'}`;
-        detail = asStr(p.reason) ?? '等待老板审批放行';
+        detail = asStr(p.reason) ?? '等待你审批放行';
         tone = 'hot';
       } else if (t === 'task.question_escalated') {
-        title = `问题升级给老板：${taskName ?? '任务'}`;
+        title = `问题升级给你：${taskName ?? '任务'}`;
         detail = asStr(p.reason) ?? '等待你的答复';
         tone = 'gold';
       } else if (t === 'task.sandbox_denials') {
@@ -250,7 +250,7 @@ export function ActivityView({ overview: o }: { overview: Overview }) {
         detail = asStr(p.kind) ? `类型：${asStr(p.kind)}` : '';
         tone = 'gold';
       } else if (t === 'config.reloaded') {
-        title = '公司配置已热重载';
+        title = '工作区配置已热重载';
         detail = asStr(p.action) ?? '';
         tone = 'green';
       } else {

@@ -123,7 +123,7 @@ export function useReviewDraft(taskId: string, head: string | null): [ReviewDraf
 export function isReviewHeadConflict(err: unknown): boolean {
   if (err instanceof ApiError && err.status === 409) return true;
   const msg = err instanceof Error ? err.message : String(err);
-  return /员工已有新提交|版本号|HEAD|状态已变化/.test(msg);
+  return /Bot 已有新提交|版本号|HEAD|状态已变化/.test(msg);
 }
 
 /** 一行在批注里属于哪一侧：被删除的行是 old 侧，其余（新增、上下文）是 new 侧 */
@@ -155,7 +155,7 @@ export function ReviewView(props: { taskId: string }) {
           const reason = !canWrite
             ? '只读访问'
             : t.ctx.reviewer !== 'boss'
-              ? '这个任务由主管验收，这里只能查看改动'
+              ? '这个任务由协调 Agent 验收，这里只能查看改动'
               : t.state !== 'REVIEWING'
                 ? '任务不在待验收状态，这里只能查看改动'
                 : null;
@@ -688,7 +688,7 @@ export function ReviewActionBar(props: ReviewActionBarProps) {
           ) : null}
 
           {canRemember ? (
-            <label className="hb-review-remember" title="以后这位员工每一轮工作都会带上这条">
+            <label className="hb-review-remember" title="以后这个 Bot 每一轮工作都会带上这条">
               <input
                 type="checkbox"
                 checked={remember}
@@ -724,7 +724,7 @@ export function ReviewActionBar(props: ReviewActionBarProps) {
           <div className="hb-review-conflict" role="alert" data-testid="review-head-conflict">
             <span className="hb-row" style={{ gap: 6 }}>
               <IconAlertTriangle size={15} />
-              <span>提交版本已变化（409）：员工可能有新提交或任务状态已变更，请刷新最新 Diff 后重新核对。</span>
+              <span>提交版本已变化（409）：Bot 可能有新提交或任务状态已变更，请刷新最新 Diff 后重新核对。</span>
             </span>
             {props.onRefreshDiff ? (
               <button
@@ -760,7 +760,7 @@ export function ReviewActionBar(props: ReviewActionBarProps) {
         onChange={(e) => props.onFeedback(e.target.value)}
       />
       {canRemember ? (
-        <label className="small nowrap" title="以后这位员工每一轮工作都会带上这条">
+        <label className="small nowrap" title="以后这个 Bot 每一轮工作都会带上这条">
           <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> 这条意见也记进记忆
         </label>
       ) : null}
@@ -835,7 +835,7 @@ export function ReviewHistoryPanel(props: ReviewHistoryPanelProps) {
                   <div className="hb-spread">
                     <div className="hb-wrap" style={{ gap: 6 }}>
                       <strong>第 {r.round} 轮</strong>
-                      <span className="hb-fine">{r.by === 'boss' ? '老板审阅' : r.by}</span>
+                      <span className="hb-fine">{r.by === 'boss' ? '你的审阅' : r.by}</span>
                       <span className="hb-fine hb-tabular">{fmtTime(r.at)}</span>
                     </div>
                     {r.head ? (
@@ -869,7 +869,7 @@ export function ReviewHistoryPanel(props: ReviewHistoryPanelProps) {
                               <span
                                 className="hb-badge tone-dim"
                                 data-testid="review-comment-outdated"
-                                title="员工返工时改动过这几行"
+                                title="Bot 返工时改动过这几行"
                               >
                                 已过时
                               </span>
@@ -912,7 +912,7 @@ export function ReviewHistoryPanel(props: ReviewHistoryPanelProps) {
                       {c.endLine > c.line ? `第 ${c.line}~${c.endLine} 行` : `第 ${c.line} 行`}
                       {c.side === 'old' ? '（已删除的代码）' : ''}
                       {c.outdated ? (
-                        <span className="tag-mini" title="员工返工时改动过这几行">
+                        <span className="tag-mini" title="Bot 返工时改动过这几行">
                           已过时
                         </span>
                       ) : null}

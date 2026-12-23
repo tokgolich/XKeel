@@ -9,7 +9,7 @@ import '../../styles/harbor-work.css';
 import { useEffect, useRef } from 'react';
 
 import { apiGet } from '../../lib/api.ts';
-import { questionsOfResult } from '../../lib/questions.ts';
+import { noteText, questionsOfResult } from '../../lib/questions.ts';
 import { DiffFileList } from '../DiffFiles.tsx';
 import { WorktreeActions } from '../HostActions.tsx';
 import { TaskActionBar } from '../Inbox.tsx';
@@ -101,7 +101,7 @@ function TaskModalBody(props: { taskId: string; onClose: () => void }) {
           </div>
           {task ? (
             <small>
-              负责人 {task.employeeId ?? '未指派'} · 验收 {task.ctx.reviewer === 'boss' ? '老板' : '主管'} · 重做{' '}
+              负责人 {task.employeeId ?? '未指派'} · 验收 {task.ctx.reviewer === 'boss' ? '你' : '协调 Agent'} · 重做{' '}
               {task.ctx.reworkCount} 次 · 更新于 {fmtTime(task.updatedAt)}
             </small>
           ) : null}
@@ -203,7 +203,7 @@ function TaskModalBody(props: { taskId: string; onClose: () => void }) {
                 {/* 隔离区 1：员工自述（未经核实） */}
                 {r ? (
                   <section className="hb-untrusted-box" data-testid="task-modal-untrusted">
-                    <span className="hb-untrusted-tag">员工自述（未经核实）</span>
+                    <span className="hb-untrusted-tag">Bot 自述（未经核实）</span>
                     {r.summary ? <div className="hb-pre">{r.summary}</div> : null}
                     {r.changed_files?.length ? (
                       <div>
@@ -228,7 +228,7 @@ function TaskModalBody(props: { taskId: string; onClose: () => void }) {
                     {r.open_questions?.length ? (
                       <div>
                         <div className="small hb-dim" style={{ marginBottom: 4 }}>
-                          员工提出的问题
+                          Bot 提出的问题
                         </div>
                         <ul style={{ paddingLeft: 18, margin: 0 }} className="small">
                           {questionsOfResult({ open_questions: r.open_questions }).map((q, i) => (
@@ -240,7 +240,7 @@ function TaskModalBody(props: { taskId: string; onClose: () => void }) {
                                     <li key={k}>
                                       {o.label}
                                       {o.detail ? <span className="hb-dim">：{o.detail}</span> : null}
-                                      {q.recommended === k ? <span className="tag-mini accent">员工推荐</span> : null}
+                                      {q.recommended === k ? <span className="tag-mini accent">Bot 推荐</span> : null}
                                     </li>
                                   ))}
                                 </ol>
@@ -323,12 +323,12 @@ function TaskModalBody(props: { taskId: string; onClose: () => void }) {
                 {/* 老板指示 */}
                 {d.bossOverrides.length > 0 ? (
                   <section className="hb-card hb-pad hb-stack" style={{ gap: 6 }}>
-                    <h3>老板指示</h3>
+                    <h3>你的指示</h3>
                     <ul style={{ paddingLeft: 18, margin: 0 }} className="small">
                       {d.bossOverrides.map((o) => (
                         <li key={o.id} className="hb-pre">
                           <span className="hb-dim">{fmtTime(o.createdAt)}：</span>
-                          {o.note}
+                          {noteText(o.note)}
                         </li>
                       ))}
                     </ul>

@@ -52,10 +52,10 @@ function resolvePageTitle(route: Route, overview: Overview, override?: string): 
   }
   if ((route.view === 'bot' || route.view === 'profile') && route.id) {
     const emp = overview.employees.find((x) => x.id === route.id);
-    if (emp) return route.view === 'profile' ? `${emp.name} · 员工档案` : emp.name;
+    if (emp) return route.view === 'profile' ? `${emp.name} · Bot 档案` : emp.name;
   }
   if (route.view === 'chat' && overview.chief) {
-    return `${overview.chief.name} · 总控对话`;
+    return `${overview.chief.name} · 协调 Agent 对话`;
   }
   if (route.view === 'chat') {
     const bot = overview.employees.find((e) => e.id === defaultBotId(overview));
@@ -233,7 +233,7 @@ export function HarborTopbar(props: HarborTopbarProps) {
           aria-haspopup="menu"
           aria-expanded={menuOpen}
           disabled={!canWrite || offline}
-          title={!canWrite ? '只读访问或离线状态已锁定写操作' : '新建计划、直派任务、过夜派发、项目或招募员工'}
+          title={!canWrite ? '只读访问或离线状态已锁定写操作' : '新建计划、直派任务、过夜派发、项目或添加 Bot'}
           onClick={() => setMenuOpen((v) => !v)}
         >
           <IconPlus size={15} />
@@ -252,7 +252,7 @@ export function HarborTopbar(props: HarborTopbarProps) {
               <IconWorkflow size={15} />
               <span>
                 <strong>新建计划</strong>
-                <small>交由主管拆解并编排多任务</small>
+                <small>交由协调 Agent 拆解并编排多任务</small>
               </span>
             </button>
             <button
@@ -265,7 +265,7 @@ export function HarborTopbar(props: HarborTopbarProps) {
               <IconSend size={15} />
               <span>
                 <strong>直派任务</strong>
-                <small>直接指派一位员工在独立工作区执行</small>
+                <small>直接指派一个 Bot 在独立工作区执行</small>
               </span>
             </button>
             <button
@@ -304,8 +304,8 @@ export function HarborTopbar(props: HarborTopbarProps) {
             >
               <IconUsers size={15} />
               <span>
-                <strong>招募员工</strong>
-                <small>从岗位模板或自定义配置添加 AI 员工</small>
+                <strong>添加 Bot</strong>
+                <small>从岗位模板或自定义配置添加 Bot</small>
               </span>
             </button>
           </div>

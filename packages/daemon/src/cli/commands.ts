@@ -377,7 +377,7 @@ async function cmdRun(args: readonly string[], ctx: Required<CliRuntimeContext>)
   if (bootstrapped.createdProject) ctx.stdout(`[xkeel] 已登记项目：${bootstrapped.project.id}（${bootstrapped.project.repo}）`);
   ctx.stdout(`[xkeel] 已派发任务：${dispatched.task.id}`);
   ctx.stdout(`  计划 ID：${plan.id}（状态：${plan.state}）`);
-  ctx.stdout(`  项目 / 员工：${bootstrapped.project.id} / ${bootstrapped.employee.id}（${bootstrapped.employee.adapter}）`);
+  ctx.stdout(`  项目 / Bot：${bootstrapped.project.id} / ${bootstrapped.employee.id}（${bootstrapped.employee.adapter}）`);
   ctx.stdout(
     `  执行模式：${requestedMode ?? trust.effectiveMode}${inheritedUnsandboxed ? '（继承项目控制台无沙箱授权，CLI 派活不刷新租期）' : ''}`,
   );
@@ -468,7 +468,7 @@ async function cmdStatus(args: readonly string[], ctx: Required<CliRuntimeContex
     return 0;
   }
 
-  ctx.stdout(`公司：${overview.company.name}（${overview.company.dir}）`);
+  ctx.stdout(`工作区：${overview.company.name}（${overview.company.dir}）`);
   ctx.stdout(`Daemon：http://127.0.0.1:${setup.port} | 待办总数：${overview.inboxCount.total}（高危审批 ${overview.inboxCount.approvals}，安全冻结 ${inbox.frozenPlans?.length ?? 0}）`);
   if (!overview.plans.length) {
     ctx.stdout('暂无计划。');
@@ -732,7 +732,7 @@ async function cmdApprove(args: readonly string[], ctx: Required<CliRuntimeConte
   }
 
   if (!entries.length) {
-    ctx.stdout('当前没有待老板审批或处理的项目。');
+    ctx.stdout('当前没有待你审批或处理的项目。');
     ctx.stdout(`控制台收件箱：${base}/#/inbox`);
     return 0;
   }

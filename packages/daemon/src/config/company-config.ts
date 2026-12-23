@@ -232,8 +232,8 @@ export function validateAutomation(a: AutomationConfig, snap: Pick<CompanySnapsh
   }
   if (!snap.projects.has(a.action.project)) issues.push(`项目「${a.action.project}」不存在`);
   const emp = snap.employees.get(a.action.employee);
-  if (!emp) issues.push(`员工「${a.action.employee}」不在花名册中`);
-  else if (emp.archived) issues.push(`员工「${a.action.employee}」已归档`);
+  if (!emp) issues.push(`Bot「${a.action.employee}」不在花名册中`);
+  else if (emp.archived) issues.push(`Bot「${a.action.employee}」已归档`);
   const unknown = [...new Set([...unknownTemplateVars(a.action.title), ...unknownTemplateVars(a.action.brief)])];
   if (unknown.length) issues.push(`未知的模板变量：${unknown.map((v) => `{{${v}}}`).join('、')}（可用：${TEMPLATE_VARS.map((v) => `{{${v}}}`).join('、')}）`);
   return issues;
@@ -283,7 +283,7 @@ export function permissionsOf(snap: CompanySnapshot, employeeId: string): Readon
 export class ConfigError extends Error {
   readonly issues: readonly string[];
   constructor(issues: readonly string[]) {
-    super(`公司配置无效：\n- ${issues.join('\n- ')}`);
+    super(`工作区配置无效：\n- ${issues.join('\n- ')}`);
     this.name = 'ConfigError';
     this.issues = issues;
   }
@@ -398,7 +398,7 @@ function validateProjectSandboxPaths(
   const forbidden: Array<{ readonly path: string; readonly label: string }> = [
     ...PROTECTED_HOME_DIRS.map((dir) => ({ path: canonicalizeSecurityPath(path.join(normHome, dir)), label: `受保护目录 ~/${dir}` })),
     ...AGENT_CREDENTIAL_PATHS.map((cred) => ({ path: canonicalizeSecurityPath(path.join(normHome, cred)), label: `Agent 凭据路径 ~/${cred}` })),
-    { path: normCompanyCfg, label: `公司配置目录 ${normCompanyCfg}` },
+    { path: normCompanyCfg, label: `工作区配置目录 ${normCompanyCfg}` },
     { path: normDataDir, label: `Daemon 运行态目录 ${normDataDir}` },
   ];
 
@@ -471,14 +471,14 @@ export function loadCompanyConfig(companyDir: string, opts?: LoadCompanyConfigOp
       if (!roles.has(e.role)) issues.push(`employees/${e.id}.yaml：岗位「${e.role}」不在 roles/ 中`);
     }
     const chatters = [...employees.values()].filter((e) => !e.archived && rolePerms(e.id).includes('boss_chat'));
-    if (chatters.length > 1) issues.push(`拥有 boss_chat 权限的员工只能有一位，当前有：${chatters.map((e) => e.id).join('、')}`);
+    if (chatters.length > 1) issues.push(`拥有 boss_chat 权限的 Bot 只能有一个，当前有：${chatters.map((e) => e.id).join('、')}`);
   }
 
   if (company?.chief) {
     const c = employees.get(company.chief);
-    if (!c) issues.push(`company.yaml：总控「${company.chief}」不在花名册中`);
-    else if (c.archived) issues.push(`company.yaml：总控「${company.chief}」已归档`);
-    else if (roles.size && !rolePerms(c.id).includes('boss_chat')) issues.push(`company.yaml：总控「${c.id}」的岗位没有 boss_chat 权限`);
+    if (!c) issues.push(`company.yaml：协调 Agent「${company.chief}」不在花名册中`);
+    else if (c.archived) issues.push(`company.yaml：协调 Agent「${company.chief}」已归档`);
+    else if (roles.size && !rolePerms(c.id).includes('boss_chat')) issues.push(`company.yaml：协调 Agent「${c.id}」的岗位没有 boss_chat 权限`);
   }
 
   const projects = new Map<string, ProjectConfig>();
@@ -487,9 +487,9 @@ export function loadCompanyConfig(companyDir: string, opts?: LoadCompanyConfigOp
     const m = manager ? employees.get(manager) : undefined;
     if (!manager) {
       // 没有协调 Agent：项目只支持直派，合法
-    } else if (!m) issues.push(`projects/${p.id}.yaml：主管「${manager}」不在花名册中`);
-    else if (m.archived) issues.push(`projects/${p.id}.yaml：主管「${manager}」已归档`);
-    else if (roles.size && !rolePerms(manager).includes('manage_plan')) issues.push(`projects/${p.id}.yaml：主管「${manager}」的岗位没有 manage_plan 权限`);
+    } else if (!m) issues.push(`projects/${p.id}.yaml：协调 Agent「${manager}」不在花名册中`);
+    else if (m.archived) issues.push(`projects/${p.id}.yaml：协调 Agent「${manager}」已归档`);
+    else if (roles.size && !rolePerms(manager).includes('manage_plan')) issues.push(`projects/${p.id}.yaml：协调 Agent「${manager}」的岗位没有 manage_plan 权限`);
     validateProjectSandboxPaths(
       p.id,
       p.sandbox,

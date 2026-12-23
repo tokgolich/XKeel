@@ -267,8 +267,8 @@ export function HarborSidebar(props: HarborSidebarProps) {
               <button
                 type="button"
                 className="hb-btn hb-btn-sq"
-                aria-label={prefs.railMode === 'projects' ? '新建项目' : '招募员工'}
-                title={prefs.railMode === 'projects' ? '新建项目' : '招募员工'}
+                aria-label={prefs.railMode === 'projects' ? '新建项目' : '添加 Bot'}
+                title={prefs.railMode === 'projects' ? '新建项目' : '添加 Bot'}
                 onClick={() => openCreate(prefs.railMode === 'projects' ? 'project' : 'hire')}
               >
                 <IconPlus size={13} />
@@ -332,7 +332,7 @@ export function HarborSidebar(props: HarborSidebarProps) {
                   type="button"
                   className={`hb-btn hb-navitem hb-person ${isChosen ? 'is-chosen' : ''}`}
                   data-testid={inDrawer ? `drawer-bot-${e.id}` : `bot-${e.id}`}
-                  aria-label={`${e.name} · ${isChief ? '总控' : e.roleName}`}
+                  aria-label={`${e.name} · ${isChief ? '协调 Agent' : e.roleName}`}
                   aria-current={isChosen ? 'page' : undefined}
                   onClick={() => navigate(isChief ? { view: 'chat' } : { view: 'bot', id: e.id })}
                 >
@@ -342,7 +342,7 @@ export function HarborSidebar(props: HarborSidebarProps) {
                   </span>
                   <span className="hb-person-meta">
                     <span className="hb-clip">{e.name}</span>
-                    <span className="hb-person-role">{isChief ? '总控' : e.roleName}</span>
+                    <span className="hb-person-role">{isChief ? '协调 Agent' : e.roleName}</span>
                   </span>
                   {e.attentionCount > 0 ? (
                     <span className="hb-dotcount" title={`${e.attentionCount} 项待处理`}>
@@ -402,7 +402,7 @@ export function HarborSidebar(props: HarborSidebarProps) {
           type="button"
           className="hb-btn hb-account"
           data-testid={inDrawer ? 'drawer-company-card' : 'company-card'}
-          aria-label={`公司设置 · ${o.company.name}`}
+          aria-label={`工作区设置 · ${o.company.name}`}
           title={o.company.mission ?? o.company.name}
           onClick={() => openSettings(COMPANY_SETTINGS_TAB)}
         >
@@ -411,7 +411,7 @@ export function HarborSidebar(props: HarborSidebarProps) {
           </span>
           <span className="hb-account-text">
             <strong className="hb-clip">{o.company.name}</strong>
-            <small className="hb-clip">{o.access === 'boss' ? '创始人工作区' : '只读访客'}</small>
+            <small className="hb-clip">{o.access === 'boss' ? '本机工作区' : '只读访客'}</small>
           </span>
           <IconChevronRight size={13} className="hb-account-caret" />
         </button>

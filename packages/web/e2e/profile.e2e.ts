@@ -80,20 +80,20 @@ async function shot(name: string): Promise<void> {
   await page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
 }
 
-describe('员工人设与工作记忆（Chromium + 真实 Daemon）', () => {
+describe('Bot 人设与工作记忆（Chromium + 真实 Daemon）', () => {
   it('编辑 · 预览 · 历史 · 恢复 · 注入 Prompt · 聊天与审阅「记进记忆」', { timeout: 120_000 }, () => run().catch(dumpOnFailure));
 });
 
 async function run(): Promise<void> {
   const repo = makeRepo(path.join(root, 'repo'));
-  await createCompany({ dir: companyDir, name: '记忆公司', mission: '验证人设与记忆', chief: { name: '小总', adapter: 'stub-chief' } });
+  await createCompany({ dir: companyDir, name: '记忆工作区', mission: '验证人设与记忆', chief: { name: '小总', adapter: 'stub-chief' } });
   await writeCompanyFiles(
     companyDir,
     {
       '.xkeel/employees/writer.yaml': 'id: writer\nname: 写手\nrole: developer\nadapter: stub-dev\n',
       '.xkeel/projects/notes.yaml': `id: notes\nname: 笔记库\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
     },
-    '准备员工与项目',
+    '准备 Bot 与项目',
   );
   const dev = new StubAdapter(devScripts);
   d = await startDaemon({
@@ -173,8 +173,8 @@ async function run(): Promise<void> {
 
   const mem = readFileSync(path.join(companyDir, 'memory/writer.md'), 'utf8').trim().split('\n');
   assert.equal(mem.length, 2, mem.join('\n'));
-  assert.match(mem[0]!, /^- 日报写三行：做了什么、卡在哪、要谁帮忙（\d{4}-\d{2}-\d{2}，老板在和「写手」的聊天里记下）$/);
-  assert.match(mem[1]!, /^- 标题下面先写一句摘要（\d{4}-\d{2}-\d{2}，老板审阅任务「写笔记」时记下）$/);
+  assert.match(mem[0]!, /^- 日报写三行：做了什么、卡在哪、要谁帮忙（\d{4}-\d{2}-\d{2}，和「写手」的聊天里记下）$/);
+  assert.match(mem[1]!, /^- 标题下面先写一句摘要（\d{4}-\d{2}-\d{2}，审阅任务「写笔记」时记下）$/);
   // 返回后右栏是任务详情；回到员工页看记忆
   await page.goto(`${new URL(page.url()).origin}/#/bot/writer`);
   await page.getByTestId('inspector-tab-profile').click();

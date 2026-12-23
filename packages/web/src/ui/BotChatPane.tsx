@@ -66,7 +66,7 @@ export function BotChatPane(props: {
         <span className="tabbar-bot-pill">
           <span className={`avatar sm ${avatarTone(emp.id, isChief)}`} aria-hidden="true">{emp.name.slice(0, 1)}</span>
           <span className="truncate">{emp.name}</span>
-          {isChief ? <span className="tag-mini accent">总控</span> : <span className="tag-mini">{emp.roleName}</span>}
+          {isChief ? <span className="tag-mini accent">协调 Agent</span> : <span className="tag-mini">{emp.roleName}</span>}
           {isMcpAdapter(emp.adapter) ? <span className="tag-mini accent">MCP</span> : null}
         </span>
         <Loadable entry={threads} label="会话" retry={() => cache.invalidate(`threads:${emp.id}`)}>
@@ -77,10 +77,10 @@ export function BotChatPane(props: {
             type="button"
             className="hb-btn hb-btn-quiet hb-chat-profile-btn"
             data-testid="chat-open-profile"
-            title="打开完整员工档案"
+            title="打开完整 Bot 档案"
             onClick={props.onOpenProfile}
           >
-            员工档案
+            Bot 档案
           </button>
         ) : null}
         <button
@@ -211,17 +211,17 @@ function Conversation(props: { overview: Overview; threadId: string; employeeId:
                   <div className="empty-hero-badge">
                     {props.isChief ? <IconSparkles size={24} /> : <IconMessage size={22} />}
                   </div>
-                  <h3>{props.isChief ? `${props.overview.company.name} · 总控指挥台` : `与 ${props.name} 对话`}</h3>
+                  <h3>{props.isChief ? `${props.overview.company.name} · 协调 Agent` : `与 ${props.name} 对话`}</h3>
                   <p>
                     {props.isChief
-                      ? '还没有对话：告诉总控你想做什么。'
+                      ? '还没有对话：告诉协调 Agent 你想做什么。'
                       : `还没有对话：可以直接问${props.name}方案、代码或进展。需要改文件时会先给你一张任务卡，点「开始」才执行。`}
                   </p>
                   <div className="quick-chips">
                     {(props.isChief
                       ? [
                           '帮我拆解一个新功能的开发计划并分派给团队',
-                          '我们需要招聘一位负责自动化测试的 AI 员工',
+                          '我们需要一个负责自动化测试的 Bot',
                           '盘点当前进行中的项目进度与待处理风险',
                         ]
                       : [
@@ -266,7 +266,7 @@ function Conversation(props: { overview: Overview; threadId: string; employeeId:
           {data.status === 'ok' && data.data.busy ? (
             <div className="muted thinking" data-testid={props.isChief ? 'chief-busy' : 'bot-busy'}>
               <span className="dot busy" aria-hidden="true" />
-              {props.isChief ? '总控正在思考…' : `${props.name}正在思考…`}
+              {props.isChief ? '协调 Agent 正在思考…' : `${props.name}正在思考…`}
             </div>
           ) : null}
           <div ref={end} />
@@ -496,7 +496,7 @@ function SaveToKb(props: { m: ChatMessage; prev: ChatMessage | undefined; projec
       </label>
       <div className="row small">
         <select aria-label="知识范围" value={scope} onChange={(e) => setScope(e.target.value as 'company' | 'project')}>
-          <option value="company">全公司</option>
+          <option value="company">整个工作区</option>
           {props.projectId ? <option value="project">仅关联项目</option> : null}
         </select>
         <button type="submit" className="primary" disabled={!canWrite || pending || !question.trim()}>{pending ? '保存中…' : '确认存入'}</button>
@@ -797,7 +797,7 @@ function Composer(props: {
               aria-label="任务说明"
               placeholder={
                 props.isMcp
-                  ? '描述任务目标：派发后将创建专属隔离 Worktree，等待该员工在 WorkBuddy / IDE 中通过 xkeel_claim_task 认领并交卷'
+                  ? '描述任务目标：派发后将创建专属隔离 Worktree，等待该 Bot 在 WorkBuddy / IDE 中通过 xkeel_claim_task 认领并交卷'
                   : '要做什么、做到什么程度（会在独立 Worktree 里改代码，交付后由你验收）'
               }
               value={props.task.brief}
@@ -850,7 +850,7 @@ function Composer(props: {
             ) : null}
             <textarea
               ref={textareaRef}
-              aria-label={props.isChief ? '发给总控' : `发给${props.name}`}
+              aria-label={props.isChief ? '发给协调 Agent' : `发给${props.name}`}
               value={text}
               onChange={(e) => setText(e.target.value)}
               onPaste={onPaste}

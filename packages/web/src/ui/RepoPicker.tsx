@@ -32,6 +32,8 @@ export function ProjectOptions(props: { projects: readonly PickedProject[]; pick
 
 export function useRepoPicker(onPicked: (p: PickedProject) => void): {
   readonly picked: PickedProject | null;
+  /** 直接打开选择 */
+  open(): void;
   /** 选中的是「选择本机仓库」时打开选择并返回 true */
   intercept(value: string): boolean;
   /** 填路径的一行和错误提示，由调用方决定放哪 */
@@ -70,6 +72,7 @@ export function useRepoPicker(onPicked: (p: PickedProject) => void): {
   const message = hostFailed ?? error;
   return {
     picked,
+    open: () => void open(),
     intercept: (value) => {
       if (value !== PICK) return false;
       void open();

@@ -19,7 +19,7 @@ export interface SettingsTabMeta {
 /** 真实生效的设置分类清单（零无后端假开关、零 M2 规划项） */
 export const SETTINGS_TABS: readonly SettingsTabMeta[] = [
   { index: 0, key: 'appearance', label: '外观与交互', group: '通用' },
-  { index: 1, key: 'company', label: '公司与工作区', group: '通用' },
+  { index: 1, key: 'company', label: '工作区', group: '通用' },
   { index: 2, key: 'trust', label: '权限与审批', group: '团队与安全' },
   { index: 3, key: 'concurrency', label: '并发与自动化', group: '团队与安全' },
   { index: 4, key: 'audit', label: '审计与留存', group: '运行与诊断' },

@@ -388,7 +388,7 @@ fn quit_flow(app: AppHandle) {
         }
         let busy = busy_count(&s);
         let msg = format!(
-            "还有 {busy} 位员工正在工作。退出 XKeel 会停止 Daemon，正在进行的轮次会中断。确定退出吗？"
+            "还有 {busy} 个 Bot 正在工作。退出 XKeel 会停止 Daemon，正在进行的工作会中断。确定退出吗？"
         );
         if busy > 0 && !platform::confirm_quit(&app, &msg) {
             return;
@@ -619,7 +619,7 @@ fn notify(
         .as_ref()
         .and_then(|id| names.get(id))
         .map(|n| clean(n, 30))
-        .unwrap_or_else(|| "员工".into());
+        .unwrap_or_else(|| "Bot".into());
     let (title, body) = match item.kind {
         watcher::Kind::Approval => {
             let tool = http::get(
