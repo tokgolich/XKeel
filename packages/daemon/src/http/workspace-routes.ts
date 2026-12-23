@@ -53,7 +53,10 @@ export function mountWorkspaceRoutes(app: Hono<AppEnv>, deps: AppDeps, need: (le
       }),
     );
     if ('blocked' in result) {
-      return c.json({ error: 'coordinator_busy', message: '协调 Agent 还有没结束的工作，请先完成或取消', ...result.blocked }, 409);
+      const { plans, tasks } = result.blocked;
+      const names = [...plans.map((p) => `计划「${p.title}」`), ...tasks.map((t) => `任务「${t.title}」`)];
+      const list = `${names.slice(0, 5).join('、')}${names.length > 5 ? ` 等 ${names.length} 项` : ''}`;
+      return c.json({ error: 'coordinator_busy', message: `协调 Agent 还有没结束的工作，请先处理：${list}`, plans, tasks }, 409);
     }
     changed('disable_coordinator', result.id);
     return c.json({ ok: true });

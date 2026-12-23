@@ -137,6 +137,7 @@ describe('AC-7 启用与停用协调 Agent', () => {
     assert.equal((await t.call('POST', `/api/plans/${plan.json.plan.id}/events`, { type: 'BOSS_REQUEST' })).status, 200);
     const busy = await t.call('DELETE', '/api/coordinator');
     assert.deepEqual([busy.status, busy.json.error, busy.json.plans.map((p: any) => p.title)], [409, 'coordinator_busy', ['大活']]);
+    assert.match(busy.json.message, /计划「大活」/);
     const planning = t.d.store.getPlan(plan.json.plan.id)!;
     t.d.store.updatePlanState(planning.id, planning.version, 'FAILED', planning.ctx); // 模拟主管拆解失败后计划结束
 
