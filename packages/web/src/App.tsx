@@ -110,9 +110,9 @@ function LoginHint(props: { retry: () => void }) {
   const steps = host()
     ? ['点系统托盘（菜单栏）里的 XKeel 图标，选「重新登录」。']
     : [
-        '以前登录过：回到当时用的浏览器（不是无痕窗口）再打开。',
+        '在别的浏览器登录过：到那里打开「设置」，点「在其他浏览器登录」复制链接，再粘贴到这里的地址栏。',
         '第一次打开：用启动 XKeel 时终端里显示的登录链接。链接只能用一次，10 分钟内有效。',
-        '链接用过或过期了：在终端重启 XKeel，会显示新的链接。',
+        '都没有：在终端重启 XKeel，会显示新的链接。',
       ];
   return (
     <div className="hb-stack" style={{ gap: 12 }} data-testid="login-hint">
@@ -129,7 +129,7 @@ function LoginHint(props: { retry: () => void }) {
       </ul>
       <div>
         <button type="button" className="hb-btn hb-btn-outline" onClick={props.retry}>
-          已登录，重新检查
+          我已登录，刷新
         </button>
       </div>
     </div>

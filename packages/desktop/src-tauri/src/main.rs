@@ -116,7 +116,8 @@ openTaskInIde:(taskId)=>inv('open_task_in_ide',{{taskId:String(taskId)}}),
 openExternal:(url)=>inv('open_external',{{url:String(url)}}),
 getUpdateState:()=>inv('get_update_state'),
 checkForUpdates:()=>inv('check_for_updates'),
-openUpdatePage:()=>inv('open_update_page')
+openUpdatePage:()=>inv('open_update_page'),
+pickDirectory:()=>inv('pick_directory')
 }}),writable:false,configurable:false}});
 }}catch(e){{}}}})();"#
     )
@@ -398,7 +399,7 @@ fn quit_flow(app: AppHandle) {
     });
 }
 
-// ───── HostBridge 命令（设计 §7）：参数只有 taskId 或 http(s) URL ─────
+// ───── HostBridge 命令（设计 §7）：参数只有 taskId 或 http(s) URL，或没有参数 ─────
 
 fn current_ready(app: &AppHandle) -> Result<Ready, String> {
     shared(app)
@@ -447,6 +448,12 @@ fn check_for_updates(app: AppHandle) -> updater::UpdateState {
 #[tauri::command(async)]
 fn open_update_page(app: AppHandle) -> Result<(), String> {
     open_verified_update_page(&app)
+}
+
+/// 系统目录选择框：网页不能指定起始路径或选项；取消返回 null。选中的路径仍由 Daemon 校验
+#[tauri::command(async)]
+fn pick_directory(app: AppHandle) -> Result<Option<String>, String> {
+    platform::pick_directory(&app, main_window(&app).as_ref())
 }
 
 // ───── 轻量更新：托盘联动、单次去重通知与同源事件派发 ─────
@@ -834,7 +841,8 @@ fn main() {
             open_external,
             get_update_state,
             check_for_updates,
-            open_update_page
+            open_update_page,
+            pick_directory
         ])
         .setup(|app| {
             let h = app.handle().clone();
@@ -868,7 +876,8 @@ fn main() {
                     .permission("allow-open-external")
                     .permission("allow-get-update-state")
                     .permission("allow-check-for-updates")
-                    .permission("allow-open-update-page"),
+                    .permission("allow-open-update-page")
+                    .permission("allow-pick-directory"),
             )?;
             // 点通知：分派到对应任务或已校验的更新下载页，互不干扰
             let tap = h.clone();
@@ -984,8 +993,13 @@ mod tests {
                 "open_external",
                 "get_update_state",
                 "check_for_updates",
-                "open_update_page"
+                "open_update_page",
+                "pick_directory"
             ]
+        );
+        assert!(
+            s.contains("pickDirectory:()=>inv('pick_directory')\n"),
+            "pickDirectory 不接收路径或选项"
         );
         assert!(
             s.contains("openUpdatePage:()=>inv('open_update_page')"),

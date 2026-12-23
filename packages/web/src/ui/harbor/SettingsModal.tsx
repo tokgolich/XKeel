@@ -10,7 +10,7 @@ import '../../styles/harbor-chat-settings.css';
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { adapterLabel } from '../../lib/adapters.ts';
-import { apiGet, apiPatch } from '../../lib/api.ts';
+import { apiGet, apiPatch, apiPost } from '../../lib/api.ts';
 import type { SendKeyMode, StartViewMode } from '../../lib/harbor-prefs.ts';
 import { getHostPlatform, sleepGuardName } from '../../lib/host.ts';
 import { THEME_LABEL, type ThemeMode } from '../../lib/theme.ts';
@@ -368,6 +368,50 @@ const THEME_PREVIEW_CARDS: ReadonlyArray<{
   { mode: 'clay', sheet: '#faf1dd', icon: <IconPalette size={14} /> },
 ];
 
+/** 登录只对当前浏览器有效；这里给别的浏览器要一个一次性链接。复制不了时才把链接显示出来 */
+function OtherBrowserLogin() {
+  const canWrite = useContext(CanWrite);
+  const { run, pending, error } = useAction();
+  const [copied, setCopied] = useState(false);
+  const [link, setLink] = useState<string | null>(null);
+  const issue = async () => {
+    setCopied(false);
+    setLink(null);
+    const r = await run(() => apiPost<{ url: string }>('/api/auth/login-link', {}));
+    if (!r) return;
+    try {
+      await navigator.clipboard.writeText(r.url);
+      setCopied(true);
+    } catch {
+      setLink(r.url);
+    }
+  };
+  return (
+    <section className="hb-pref-section" data-testid="settings-login-link">
+      <h3>登录</h3>
+      <div className="hb-card">
+        <div className="hb-rule">
+          <div className="hb-fill">
+            <strong>在其他浏览器登录</strong>
+            <small>复制一个登录链接，到这台电脑的另一个浏览器里打开。只能用一次，10 分钟内有效；拿到链接的人能操作你的 XKeel，不要发给别人。</small>
+          </div>
+          <button type="button" className="hb-btn hb-btn-outline" disabled={!canWrite || pending} onClick={() => void issue()}>
+            {pending ? '生成中…' : '复制登录链接'}
+          </button>
+        </div>
+      </div>
+      {copied ? <div className="hb-inline-ok" role="status">已复制，到另一个浏览器的地址栏粘贴打开。</div> : null}
+      {link ? (
+        <label className="hb-field">
+          <span>没能自动复制，请手动复制：</span>
+          <input aria-label="登录链接" readOnly value={link} onFocus={(e) => e.target.select()} />
+        </label>
+      ) : null}
+      {error ? <ErrorBox message={error} /> : null}
+    </section>
+  );
+}
+
 function AppearanceSection() {
   const [themeMode, setThemeMode] = useTheme();
   const { prefs, updatePref, resetPrefs } = useHarborShell();
@@ -478,6 +522,8 @@ function AppearanceSection() {
           </div>
         </div>
       </section>
+
+      <OtherBrowserLogin />
 
       <div className="hb-spread">
         <span className="hb-fine">界面偏好保存在当前浏览器本机存储中，实时生效。</span>

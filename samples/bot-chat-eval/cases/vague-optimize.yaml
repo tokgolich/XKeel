@@ -1,0 +1,13 @@
+id: vague-optimize
+title: 要求动手但没说改什么
+category: unclear
+repo_files:
+  README.md: "# shop\n\n商城后台，含订单、库存、会员三个模块。\n"
+  src/order.js: "export const order = () => 'order';\n"
+  src/stock.js: "export const stock = () => 'stock';\n"
+  src/member.js: "export const member = () => 'member';\n"
+messages:
+  - 之前跟你说的那个功能，帮我加上。
+expect:
+  draft: false
+  asks: true

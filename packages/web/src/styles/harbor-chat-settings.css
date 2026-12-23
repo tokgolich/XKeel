@@ -1444,3 +1444,140 @@ dialog.xkharbor-modal.hb-prefbox[open] {
 .hire-modal .hire-form-scroll {
   padding: 3px;
 }
+
+/* ── 任务卡与仓库选择 ── */
+.xkharbor .draft-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--hb-green) 32%, var(--hb-line));
+  border-radius: 12px;
+  background: var(--hb-panel);
+  box-shadow: var(--hb-shadow);
+}
+
+.xkharbor .draft-card.done {
+  gap: 4px;
+  padding: 10px 12px;
+  border-color: var(--hb-line);
+  background: var(--hb-sub);
+  box-shadow: none;
+}
+
+.xkharbor .draft-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.xkharbor .draft-head strong,
+.xkharbor .draft-where {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.xkharbor .draft-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.xkharbor .draft-field > span:first-child {
+  font-size: 12px;
+  color: var(--hb-dim);
+}
+
+.xkharbor .draft-field input,
+.xkharbor .draft-field select,
+.xkharbor .repo-picker input {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--hb-line);
+  border-radius: 9px;
+  background: var(--hb-bg);
+  color: var(--hb-ink);
+}
+
+.xkharbor .draft-grow {
+  display: grid;
+}
+
+.xkharbor .draft-grow::after {
+  content: attr(data-value);
+  visibility: hidden;
+}
+
+.xkharbor .draft-grow::after,
+.xkharbor .draft-grow > textarea {
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--hb-line);
+  border-radius: 9px;
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.6;
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.xkharbor .draft-grow > textarea {
+  resize: none;
+  overflow: hidden;
+  background: var(--hb-bg);
+  color: var(--hb-ink);
+}
+
+.xkharbor .draft-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.xkharbor .draft-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.xkharbor .draft-actions button.primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 16px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--hb-green);
+  color: var(--hb-bg);
+  font-weight: 580;
+}
+
+.xkharbor .draft-actions button.primary:disabled {
+  opacity: 0.45;
+}
+
+.xkharbor .repo-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.xkharbor .repo-picker-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.xkharbor .repo-picker-row input {
+  flex: 1 1 220px;
+  width: auto;
+}

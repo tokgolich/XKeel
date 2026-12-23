@@ -3,7 +3,7 @@
  * 真实 Daemon + 真实 Git + 真实 MCP 客户端，员工 / 总控用 StubAdapter（零 Token）。
  *
  * 1. 迁移：v4 老库（历史总控消息 + kv 会话）升级到 v5 后归并进总控主聊天，/api/chat 一致；
- * 2. 员工自由咨询全链路：线程 CRUD、关联项目决定 cwd、mode=manager、MCP 只有 kb_search；
+ * 2. 员工自由咨询全链路：线程 CRUD、关联项目决定 cwd、mode=manager、MCP 只有检索与起草；
  * 3. 安全变异：自由咨询轮次尝试 Write / Edit / Bash(rm -rf) / 读凭据 → 全部拒绝并留痕；propose_* 根本不存在；
  *    公司配置、项目仓库、知识库零改动；
  * 4. 排队合并、超时重置会话、用量 kind=employee_chat、步骤摘要脱敏；
@@ -246,8 +246,8 @@ describe('员工自由咨询（设计 §5.3、§5.4、§5.6-2）', () => {
     const spec = specs[0] as TurnSpec;
     assert.equal(spec.mode, 'manager');
     assert.equal(spec.cwd, b.repo);
-    assert.match(spec.prompt, /自由咨询（只读）模式/);
-    assert.deepEqual(tools, ['kb_search'], '员工自由咨询 MCP 只注册 kb_search');
+    assert.match(spec.prompt, /XKeel 里的 Bot「开发」[\s\S]*这里是只读对话/);
+    assert.deepEqual(tools, ['kb_search', 'task_draft'], '员工自由咨询 MCP 只有检索与起草，没有直接生效的工具');
 
     // 安全变异：5 个越权调用全部拒绝并留痕，仓库内只读放行
     const decisions = Object.fromEntries(b.dev.approvalResponses.map((r) => [r.approvalId, r.decision.behavior]));
@@ -305,7 +305,7 @@ describe('员工自由咨询（设计 §5.3、§5.4、§5.6-2）', () => {
 
     // 右栏检查器聚合：能力页只列真实挂载的工具
     const ws = await b.get('/api/employees/dev/workspace?projectId=demo');
-    assert.deepEqual(ws.mcpTools.chat, ['kb_search']);
+    assert.deepEqual(ws.mcpTools.chat, ['kb_search', 'task_draft']);
     assert.deepEqual(ws.mcpTools.task, []);
     assert.equal(ws.usage.today.turns, 1);
     assert.ok(ws.knowledge.some((k: any) => k.id === 'kb:20261201-port'));

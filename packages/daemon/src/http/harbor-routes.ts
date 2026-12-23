@@ -4,23 +4,20 @@
  * - 老板配置写入（`PATCH /api/company`、`PATCH /api/projects/:id`、`POST /api/projects`），严格 `need('boss')`，
  *   绝不向 `cli.sock` 或 `daemon.token` 开放，显式禁止经 YAML 开启 `unsandboxed`，写入前先整套校验再提交公司 Git 并热重载。
  */
-import { existsSync, lstatSync, readdirSync, realpathSync, rmSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, lstatSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
 import type { Hono, MiddlewareHandler } from 'hono';
 import { z } from 'zod';
 
-import { AGENT_CREDENTIAL_PATHS, isFilesystemRoot, PROTECTED_HOME_DIRS, stripWindowsVerbatimPrefix, TASK_TERMINAL_STATES } from '@xkeel/core';
+import { TASK_TERMINAL_STATES } from '@xkeel/core';
 
 import { evidenceSuspicions } from '../company/evidence.ts';
 import { loadKnowledge } from '../company/knowledge.ts';
+import { detectDefaultBranch, isSafeBranchName, resolveProjectRepo } from '../company/project-registry.ts';
 import {
-  canonicalizeSecurityPath,
   CompanySchema,
   ConfigError,
-  foldPathCase,
-  isSecurityPathInside,
   companyToYamlObject,
   permissionsOf,
   ProjectSchema,
@@ -265,37 +262,6 @@ export function sanitizeEventPayload(value: unknown, runtimeSecrets: readonly st
 
 function sanitizeEvent(e: StoredEvent, runtimeSecrets: readonly string[]): StoredEvent {
   return { ...e, payload: sanitizeEventPayload(e.payload, runtimeSecrets) };
-}
-
-function securityPathsOverlap(a: string, b: string): boolean {
-  return isSecurityPathInside(a, b) || isSecurityPathInside(b, a);
-}
-
-function isSafeBranchName(branch: string): boolean {
-  if (!branch || branch.length > 200) return false;
-  if (/[\x00-\x20\x7f~^:?*[\]\\]/.test(branch)) return false;
-  if (branch.startsWith('-') || branch.startsWith('/') || branch.endsWith('/') || branch.endsWith('.') || branch.endsWith('.lock')) return false;
-  if (branch.includes('..') || branch.includes('@{') || branch.includes('//')) return false;
-  return true;
-}
-
-async function detectDefaultBranch(repoRoot: string): Promise<string> {
-  try {
-    const r = await runSafeGit(['symbolic-ref', '--short', 'HEAD'], { cwd: repoRoot });
-    const branch = r.stdout.trim();
-    if (branch && isSafeBranchName(branch)) return branch;
-  } catch {
-    // detached HEAD
-  }
-  for (const candidate of ['main', 'master']) {
-    try {
-      await runSafeGit(['rev-parse', '--verify', `refs/heads/${candidate}`], { cwd: repoRoot });
-      return candidate;
-    } catch {
-      // 尝试下一个默认分支
-    }
-  }
-  return 'main';
 }
 
 function classifyDeliverableStatus(task: TaskRow): DeliverableStatus {
@@ -709,55 +675,7 @@ export function mountHarborRoutes(
         if (!body.repo) {
           throw new CommandInvalidError('external 外部项目必须填写 repo（已有 Git 仓库的绝对路径）');
         }
-        if (/[\x00-\x1f\x7f]/.test(body.repo)) {
-          throw new CommandInvalidError('repo 路径不能包含控制字符');
-        }
-        if (!path.isAbsolute(body.repo)) {
-          throw new CommandInvalidError('repo 必须是绝对路径');
-        }
-        if (body.repo.split(/[\\/]/).includes('..')) {
-          throw new CommandInvalidError('repo 路径不允许包含 .. 穿越段');
-        }
-        if (!existsSync(body.repo)) {
-          throw new CommandInvalidError(`项目仓库路径不存在：${body.repo}`);
-        }
-        const normHome = canonicalizeSecurityPath(homedir());
-        const normCompany = canonicalizeSecurityPath(deps.config.companyDir);
-        const effectiveDataDir = deps.dataDir ?? process.env.XKEEL_DATA_DIR?.trim() ?? path.join(homedir(), '.xkeel');
-        const normData = canonicalizeSecurityPath(effectiveDataDir);
-        const assertSafeRepoPath = (candidatePath: string, displayPath: string): void => {
-          const normCandidate = canonicalizeSecurityPath(candidatePath);
-          if (isFilesystemRoot(candidatePath) || isFilesystemRoot(normCandidate) || foldPathCase(normCandidate) === foldPathCase(normHome)) {
-            throw new CommandInvalidError(`项目仓库不能指向根目录或用户主目录：${displayPath}`);
-          }
-          if (securityPathsOverlap(normCandidate, normCompany)) {
-            throw new CommandInvalidError(`项目仓库 ${displayPath} 与公司目录 ${deps.config.companyDir} 不能互相包含`);
-          }
-          if (securityPathsOverlap(normCandidate, normData)) {
-            throw new CommandInvalidError(`项目仓库 ${displayPath} 与 Daemon 运行态目录不能互相包含`);
-          }
-          for (const dir of PROTECTED_HOME_DIRS) {
-            if (securityPathsOverlap(normCandidate, canonicalizeSecurityPath(path.join(normHome, dir)))) {
-              throw new CommandInvalidError(`项目仓库不得与受保护目录 ~/${dir} 重叠`);
-            }
-          }
-          for (const cred of AGENT_CREDENTIAL_PATHS) {
-            if (securityPathsOverlap(normCandidate, canonicalizeSecurityPath(path.join(normHome, cred)))) {
-              throw new CommandInvalidError(`项目仓库不得与 Agent 凭据路径 ~/${cred} 重叠`);
-            }
-          }
-        };
-        assertSafeRepoPath(body.repo, body.repo);
-
-        let repoReal: string;
-        try {
-          const top = await runSafeGit(['rev-parse', '--show-toplevel'], { cwd: body.repo });
-          repoReal = stripWindowsVerbatimPrefix(realpathSync.native(path.resolve(top.stdout.trim())));
-        } catch {
-          throw new CommandInvalidError(`路径不是有效的 Git 仓库：${body.repo}`);
-        }
-        assertSafeRepoPath(repoReal, repoReal);
-
+        const repoReal = await resolveProjectRepo(body.repo, { companyDir: deps.config.companyDir, dataDir: deps.dataDir });
         finalRepo = repoReal;
         finalTargetBranch = body.targetBranch ?? (await detectDefaultBranch(repoReal));
       }

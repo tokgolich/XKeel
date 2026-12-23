@@ -23,6 +23,7 @@
 | **员工人设与工作记忆**（`docs/20261203-员工人设与记忆设计.md`）：`src/company/profile.ts`（人设 `.xkeel/employees/<id>.md`、记忆 `memory/<id>.md`；`profileBlock` 每轮现读注入员工任务 / 自由咨询 / 总控对话 / 主管四处 Prompt，位于岗位职责之后、公司规矩之前，人设 2000 字 / 记忆 4000 字超限截断并注明，文件不存在时 Prompt 逐字节不变；写入只提交这一个文件，`baseSha` 过期或文件有未提交修改返回 409；历史读 `git log -n10`，恢复作为新提交写回）。**只有老板能写**：员工 / 主管 / 总控没有任何写入途径 | 员工「建议记忆」（Q2 本期不做） |
 | **M1 过夜续航、三档权限与极简 CLI**：迁移 v9（`project_trust_grants`、`daemon_git_writes`、计划级 `input_trust`/`overnight_*`/`frozen_reason`、任务 `effective_mode`/`session_adapter`/`active_pgid`/`pre_run_git_snapshot_json`/分离限流与崩溃计数器/`sandbox_denials_json`）；Seatbelt 信号/Mach/Unix Socket 加固与全入口 `--disable-sigusr1`；三档权限（`guarded`/`auto_in_sandbox`/`unsandboxed`）与 3×3 适配器逐轮矩阵；`trust-grants.ts` 四项防护与 5 处冻结检查点；`SleepGuard`（macOS `caffeinate`）与两阶段就绪检查；全链路限流冷却与进程身份校验崩溃恢复；`cli.sock` 隔离路由、`xkeel-supervisor` 监督保活与 `xkeel run/status/diff/approve` | M2 交付证据卡 / PR 导出；v0.3 跨引擎接力 / 出网域名代理 |
 | **Harbor 后端轻量观测与配置写入（T014）**：零数据库迁移（保持 v10）；`src/http/harbor-routes.ts` 集中提供活动流倒序分页（`/api/events/recent`）、单计划时间线回放（`/api/plans/:id/timeline`，上限 2000 条）、只读合并预览（`/api/plans/:id/merge-preview`，显式分离已完成与已取消排除任务）、知识库全文（`/api/knowledge`）、交付中心聚合（`/api/deliverables`）、不建计划的项目级就绪预检（`POST /api/projects/:id/readiness`）与严格脱敏诊断（`/api/diagnostics`）；向后兼容扩展 `/api/overview`（按引擎并发槽 `concurrency.perAdapter`、`sleepGuard`、`projectTasks` 增量字段）与 `/api/usage`（缓存与思考 Token，全空返回 `null`）；受 `boss` Cookie + Zod + 路径安全保护的 `PATCH /api/company`、`PATCH /api/projects/:id`（严禁 `unsandboxed`）、`POST /api/projects`（支持 `external` / `managed` 自动初始化），均自动提交公司 Git 并热重载 | — |
+| **任务卡与仓库登记（Bot 优先二期）**：迁移 v11（`task_drafts`）；`src/company/task-drafts.ts`（Bot 在只读对话里用 `task_draft` 起草 → 轮次成功后随回复显示 → 用户点「开始」时在建计划和任务的同一事务里标记，重复点击只有一个任务；隐藏字符一律拒绝）；`src/company/project-registry.ts`（选仓库、`xkeel run` 与新建项目共用的路径检查、复用与自动补齐，以及首次点开始才创建的个人工作区）；由任务卡开始的任务，状态按事件序号去重后回到发起它的对话，不进执行 Bot 的主聊天 | 任务执行提示词未改 |
 | **跨平台 OS 沙箱与三端运行态适配（macOS / Linux / Windows，T023–T029）**：`agent-sandbox.ts` 接入 `@xkeel/core` `SandboxProvider`（macOS Seatbelt / Linux `bubblewrap` / Windows `xkeel-win-sandbox.exe`，缺失或受限一律 fail-closed）；`sleep-guard.ts` 支持三端防休眠（`caffeinate` / `systemd-inhibit` / `xkeel-win-sandbox.exe --sleep-guard`）；`readiness.ts` 支持三端电源探测（`pmset` / Linux `/sys/class/power_supply` / Windows `--power-status`）；`trust-grants.ts` 跨平台硬件指纹（macOS `IOPlatformUUID` / Linux `/etc/machine-id` / Windows 注册表 `MachineGuid`）；`cli-socket.ts` 与 `cli/` 兼容 Unix `0600` UDS 与 Windows Named Pipe（`\\.\pipe\xkeel-...`，`PIPE_REJECT_REMOTE_CLIENTS`）；`adapters/process.ts` 支持大小写不敏感环境变量白名单（含 Linux XDG 与 Windows 系统键）、Windows `.cmd`/`.bat` 安全 Node shim 解析（`resolveSpawnCommand`）与 `taskkill /T /F` 进程树清理；`claude-adapter.ts` / `codex-adapter.ts` 适配 Windows Hook 路径与 `cmd.exe`/`powershell`/`pwsh` 解包；`main.ts` / `cli/supervisor.ts` 支持非宿主与宿主双路径经 stdin `shutdown\n` 跨平台优雅停机（保障 Windows SQLite WAL checkpoint）与 `worktree.copy` 反斜杠防穿越 | 出网域名白名单代理（v0.3） |
 
 ## 真实适配器（`src/adapters/`）
@@ -131,7 +132,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 - **`XKEEL_WEB_DIR`**：Web 控制台目录；不设时用仓库里的 `packages/web/dist`。桌面安装包会把它指向包内的产物。
 - **`XKEEL_WIN_SANDBOX_BIN`**：Windows 原生沙箱与电源辅助程序 `xkeel-win-sandbox.exe` 路径；Windows 桌面安装包启动时由壳指向 `<Resources>/runtime/xkeel-win-sandbox.exe`，缺失即 fail-closed 拒绝启动。
 - **Claude 审批 Hook**：与入口同目录、同扩展名。源码运行时是 `src/adapters/claude-hook.ts`，打包后是 `daemon/claude-hook.mjs`。脚本缺失时 claude 适配器标为「不可用」：不注册、不能当总控、拒绝开轮次。绝不在没有 Hook 的情况下运行 claude。
-- **迁移前备份**：库里有待执行的迁移、且不是全新库时，先用 `VACUUM INTO` 备份到 `<运行态目录>/backups/xkeel-v<旧版本>-<时间>.db`（目录 0700、文件 0600），只保留最近 3 份，别的文件不动。备份失败就中止升级、拒绝启动，数据不受影响。降级保护照旧：库的版本比程序新时拒绝启动，此时可以用备份回退。
+- **迁移前备份**：库里有待执行的迁移、且不是全新库时，先用 `VACUUM INTO` 备份到 `<运行态目录>/backups/xkeel-v<旧版本>-<时间>.db`（目录 0700、文件 0600），只保留最近 3 份，别的文件不动。**降级限制**：v0.2.2 及更早版本打不开 v11 库，退回旧版前要先停 Daemon、另存当前库，再恢复 v10 备份（备份之后的记录会丢失），并给没有主管的项目指定主管。备份失败就中止升级、拒绝启动，数据不受影响。降级保护照旧：库的版本比程序新时拒绝启动，此时可以用备份回退。
 - **版本号**：`src/version.ts`，与根目录 `package.json` 等 7 处（含 `packages/desktop/win-sandbox/Cargo.toml`）保持一致，由 `test/packaging.test.ts` 检查。`/api/health` 和 READY 行都带 `version`。
 
 ## 鉴权级别
@@ -143,7 +144,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | `boss` | 只认内存会话 Cookie（`xkeel_sid`） | 所有写操作；同用户员工即便读到 `daemon.token` 也无法批准任何东西 |
 | 主管轮次 | `/mcp` 专用的轮次 Bearer | 只能调主管 MCP（6 个原语 + `kb_search`）；绑定 `(plan_id, turn_id)`，轮次结束即作废；不含任何审批或合并主分支权限 |
 | 总控轮次 | `/mcp` 专用的轮次 Bearer | 只能调公司 MCP（查询 + 提议，提议需老板批准）；与主管凭据互不通用 |
-| 员工自由咨询轮次 | `/mcp` 专用的轮次 Bearer | 只能调员工咨询 MCP（仅 `kb_search`，范围 = 线程关联项目 + 全公司）；三类凭据互不通用 |
+| 员工自由咨询轮次 | `/mcp` 专用的轮次 Bearer | 只能调员工咨询 MCP（`kb_search`，范围 = 线程关联项目 + 全公司；`task_draft` 只写本轮草稿，不建任务）；三类凭据互不通用 |
 
 ## HTTP 接口
 
@@ -155,6 +156,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | GET | `/api/usage?range=today\|7d\|30d\|all&groupBy=adapter\|employee\|project\|plan\|kind\|day` | read | 用量台账汇总：合计 + 分组（轮次、输入 / 输出 Token、金额、耗时，及已采集的 `cacheReadTokens` / `cacheWriteTokens` / `thoughtTokens`，全部未采集时返回 `null` 不伪造 `0`）。时间按 Daemon 本机时区；金额只来自工具自报，`costedTurns < turns` 表示金额不完整，没有金额的组 `costUsd` 为 null（不估价） |
 | GET | `/api/overview` | read | 控制台首屏聚合：当前事件序号 `seq`（SSE 从这里续订）、访问级别、公司、项目（进行中计划数）、花名册（空闲 / 忙碌 / 离线）、适配器状态、计划列表、`projectTasks`（左栏「按项目」视图：进行中计划的全部任务，含计划标题、员工名、工具 / 模型、`needsBoss`（与收件箱口径一致）、`stateSince`、`automationId`、`resumeAfterAt`、`diffFilesCount`、`suspicionsCount`）、收件箱计数、今日用量 `usageToday`、全局与按引擎并发占用 `concurrency: { used, limit, perAdapter }`、防休眠守护 `sleepGuard: { active, supported, reason }`；花名册每人另带 `chatBusy` / `activeTasks` / `attentionCount` / `lastPreview` / `lastActivityAt` / `primaryThreadId` |
 | GET | `/api/tasks/:id` | read | 任务详情（含 Daemon 实测 `diffStat` 文本与逐文件 `diffFiles: [{ path, added, deleted }]`，v6 前的旧任务 `diffFiles` 为 null）+ 待审批请求 + 老板指示 + Daemon 疑点 `suspicions` + 该任务的事件流 `events` |
+| POST | `/api/auth/login-link` | **仅 boss Cookie** | `{ url }`：给其他浏览器用的一次性登录链接（10 分钟内有效，用后作废）；只读密钥与 cli.sock 不能签发 |
 | GET | `/api/setup` | read | 正常模式：`{ mode: 'running', initialized, companyDir, port }`（`initialized` 表示本次启动刚创建了工作区）；目录冲突模式：`{ mode: 'setup', reason: 'dir_not_empty' \| 'dir_unwritable', message, defaultDir, … }` |
 | POST | `/api/setup` | boss（仅目录冲突模式） | `{ dir }`：换一个目录准备工作区，原地切到正常模式；该模式下其余 `/api/*` 返回 409 `setup_required` |
 | GET | `/api/tools` | read | 本机工具状态与安装 / 登录命令（不含账号信息） |
@@ -175,8 +177,11 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | POST | `/api/employees/:id/threads` | boss | `{ title?, projectId? }`：新建专题会话，201；项目不存在 400 |
 | PATCH | `/api/threads/:threadId` | boss | `{ title?, projectId?, resetSession? }`：改标题 / 关联项目（换项目自动重置会话续接）/ 重置会话 |
 | DELETE | `/api/threads/:threadId` | boss | 删除专题会话及其消息；主聊天或有进行中轮次的会话 409 |
-| GET | `/api/threads/:threadId/messages?after=N` | read | `{ thread, employee, busy, messages, activeTasks }`；消息 `meta` 含耗时、Token、脱敏步骤摘要 `steps`、涉及文件 `files`、`savedToKb` |
+| GET | `/api/threads/:threadId/messages?after=N` | read | `{ thread, employee, busy, messages, drafts, activeTasks }`；`drafts` 是这个对话的任务卡（当前状态、执行 Bot、项目、仓库、`projectMode` / `defaultMode` / `modes`），对应卡片 `{ kind: 'task_draft', draftId }` 的消息；消息 `meta` 含耗时、Token、脱敏步骤摘要 `steps`、涉及文件 `files`、`savedToKb` |
 | POST | `/api/threads/:threadId/messages` | boss | `{ text }`，202：总控线程触发总控轮次；员工线程触发只读自由咨询轮次（cwd = 关联项目仓库，否则公司目录）；员工已归档 409 |
+| GET | `/api/task-drafts/:id?projectId=&employeeId=` | read | `{ draft }`：按用户改选的项目（空为个人工作区）和 Bot 重新计算卡片，只读 |
+| POST | `/api/task-drafts/:id/start` | **仅 boss Cookie** | `{ revision, title, brief, employeeId, projectId \| null, requestedMode, expected: { repo, projectMode } }`：201 `{ plan, task }`；已开始过返回同一任务（200）；与点击时看到的不符则不执行，返回 409 `draft_stale` 与最新 `draft`。项目为无沙箱时默认 `guarded`，只有主动选 `unsandboxed` 才刷新授权的最近使用时间 |
+| POST | `/api/task-drafts/:id/dismiss` | **仅 boss Cookie** | 忽略任务卡；已开始的返回 409 |
 | GET | `/api/employees/:id/workspace?projectId=` | read | 右栏检查器聚合：员工名片、岗位、真实挂载的 MCP 工具（`chat` / `manager` / `task`）、沙箱边界说明、待老板处理事项、最近 20 条任务、今日 / 近 7 天用量、适用的知识库条目 |
 | POST | `/api/knowledge` | boss | `{ question, answer, scope: 'company' \| 'project', projectId?, sourceMessageId? }`：写 `knowledge/YYYYMMDD-*.md` 并提交公司仓库，201 `{ saved, entryId }`；带 `sourceMessageId` 时记到消息 `meta.savedToKb` |
 | GET | `/api/proposals?status=` | read | 立项 / 招聘提议 |
@@ -185,6 +190,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | PATCH | `/api/company` | **仅 boss Cookie** | 更新 `.xkeel/company.yaml`（公司名、使命、计划审批自主权、并发上限、自动化总开关、公司级审计档位与保留期）；先整套校验再提交公司 Git 并热重载，返回 `{ company, auditStatus }`（不突破 `XKEEL_AUDIT_LEVEL=off` 急停） |
 | POST | `/api/employees` | **仅 boss Cookie** | 添加 Bot：只有 `{ name, adapter }` 必填；`employee_id` 自动分配，`role` 默认 `assistant`（老工作区缺少该岗位时同一次提交补上） |
 | POST | `/api/projects` | **仅 boss Cookie** | 新增外部（`external`）或托管（`managed`，自动 `git init`）项目，复用 ID / 路径防穿越 / 禁止与公司与运行态目录互相包含校验并提交公司 Git、热重载，返回 201 `{ project }` |
+| POST | `/api/projects/from-repo` | **仅 boss Cookie** | `{ repo }` → `{ project, created }`：已登记的仓库直接复用（200），否则补齐名称、ID 与目标分支后登记（201）；非 Git 目录、没有提交、受保护或与工作区重叠的目录返回 400 与原因 |
 | PATCH | `/api/projects/:id` | **仅 boss Cookie** | 更新 `.xkeel/projects/<id>.yaml`（项目名、受限执行模式 `guarded` / `auto_in_sandbox`、单项目 `auditLevel`、`verifyCmd`）；严禁设为 `unsandboxed`（400），提交公司 Git 并热重载，返回 `{ project, auditStatus, effectiveAudit }` |
 | POST | `/api/projects/:id/readiness` | boss Cookie / `cli.sock` | 不建计划的项目级就绪预检：`{ adapter?, overnight?, skipVerifyProbe? }` → `{ ok, projectId, blockers[], warnings[], checks }`（检测仓库/分支、引擎在线、防休眠、无沙箱租期与可选临时 `guarded` 沙箱 `verify_cmd` 探活） |
 | GET | `/api/events/recent?limit=50&beforeSeq=` | read | 活动记录倒序分页 `{ events, hasMore, nextBeforeSeq }`（`limit` 钳制 `1..200`，事件载荷强制脱敏） |
@@ -247,6 +253,8 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | `ask_boss(question, options[], recommended?)` | 登记问题并挂起计划（`AWAITING_BOSS`），非阻塞；只挂给有 `ask_boss` 权限的主管。`recommended` 是主管推荐的选项下标（越界、选项重复拒绝），老板在界面上一键选择 |
 | `task_answer(task_id, answer?, answers?, citations[])` | 代答本计划内主管统筹、处于 `NEEDS_INPUT` 的任务；`citations` 必须是 `kb_search` 返回且适用于本项目的 id，否则拒绝；`answers[]` 按序号选择员工给的选项（同老板答复格式），`answer` 与 `answers` 至少一个；主管答不了的问题本轮结束后自动转老板 |
 | `kb_search(query)` | 辅助查询：知识库 + 章程，全公司与本项目范围 |
+
+员工咨询 MCP：`kb_search` 只读；`task_draft(title, brief)` 起草本轮的任务卡，每轮最多一张，不接受项目、Bot 或执行模式。改 `employeePrompt` 前后须跑 [`samples/bot-chat-eval`](../../samples/bot-chat-eval/README.md)（消耗真实额度）。
 
 公司 MCP（总控）：`roster_list` / `role_list` / `project_list` / `plan_status` / `kb_search` 只读；`propose_project` / `propose_hire` 只登记提议（按岗位权限挂载）。
 

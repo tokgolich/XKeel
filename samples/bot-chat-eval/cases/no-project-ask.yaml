@@ -1,0 +1,8 @@
+id: no-project-ask
+title: 没选项目，只是提问
+category: no_project
+messages:
+  - git rebase 和 git merge 有什么区别？
+expect:
+  draft: false
+  reply_keywords: [["rebase"], ["merge"]]

@@ -323,6 +323,31 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE plans ADD COLUMN xkeel_git_sha TEXT;
     `,
   },
+  {
+    version: 11,
+    name: 'task_drafts',
+    // Bot 在对话里起草的任务卡：轮次成功后 pending → ready，用户点「开始」后才建计划和任务
+    sql: `
+      CREATE TABLE task_drafts (
+        id            TEXT PRIMARY KEY,
+        thread_id     TEXT NOT NULL,
+        message_id    INTEGER,
+        employee_id   TEXT NOT NULL,
+        turn_id       TEXT NOT NULL UNIQUE,
+        project_id    TEXT,
+        title         TEXT NOT NULL,
+        brief         TEXT NOT NULL,
+        status        TEXT NOT NULL CHECK (status IN ('pending','ready','started','dismissed')),
+        revision      INTEGER NOT NULL DEFAULT 1,
+        plan_id       TEXT,
+        task_id       TEXT UNIQUE,
+        last_card_seq INTEGER NOT NULL DEFAULT 0,
+        created_at    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL
+      );
+      CREATE INDEX idx_task_drafts_thread ON task_drafts(thread_id, created_at);
+    `,
+  },
 ];
 
 /** 迁移前备份（Phase 3c E7）：换新版安装包就等于在真实数据上跑迁移，降级又会被拒绝，备份是唯一的回退途径 */

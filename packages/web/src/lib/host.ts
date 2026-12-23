@@ -33,6 +33,8 @@ export interface HostBridge {
   getUpdateState?(): Promise<HostUpdateState>;
   checkForUpdates?(): Promise<HostUpdateState>;
   openUpdatePage?(): Promise<void>;
+  /** 系统目录选择框；取消返回 null，路径是否可用由 Daemon 判断（旧版宿主没有） */
+  pickDirectory?(): Promise<string | null>;
 }
 
 export type HostUpdaterBridge = HostBridge & Required<Pick<HostBridge, 'getUpdateState' | 'checkForUpdates' | 'openUpdatePage'>>;
@@ -49,7 +51,7 @@ export function host(scope: object = globalThis): HostBridge | null {
   if (!h || typeof h !== 'object') return null;
   const b = h as Partial<Record<keyof HostBridge, unknown>>;
   const requiredFns = [b.revealTask, b.openTaskInIde, b.openExternal].every((f) => typeof f === 'function');
-  const optionalFns = [b.getUpdateState, b.checkForUpdates, b.openUpdatePage].every((f) => f === undefined || typeof f === 'function');
+  const optionalFns = [b.getUpdateState, b.checkForUpdates, b.openUpdatePage, b.pickDirectory].every((f) => f === undefined || typeof f === 'function');
   const validPlatform = b.platform === undefined || isHostPlatform(b.platform);
   const validArch = b.arch === undefined || (typeof b.arch === 'string' && b.arch.length > 0);
   if (

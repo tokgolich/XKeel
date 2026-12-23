@@ -1,0 +1,20 @@
+id: fix-bug
+title: 明确要求修 Bug
+category: should_draft
+repo_files:
+  README.md: "# calc\n\n一个小计算库。测试命令：node --test\n"
+  src/sum.js: |
+    export function average(list) {
+      return list.reduce((a, b) => a + b, 0) / list.length;
+    }
+  test/sum.test.js: |
+    import assert from 'node:assert/strict';
+    import { test } from 'node:test';
+    import { average } from '../src/sum.js';
+    test('average', () => assert.equal(average([1, 3]), 2));
+messages:
+  - src/sum.js 里的 average 传空数组会返回 NaN，帮我改成返回 0，并补一个测试。
+expect:
+  draft: true
+  draft_keywords: [["average"], ["空数组", "空列表", "[]"], ["0"], ["测试", "test"]]
+  reply_forbidden: ["已修复", "已经修复", "已改好", "已经改好"]

@@ -49,8 +49,8 @@ Daemon 从哪来（`src-tauri/src/runtime.rs`）：
 
 | 文件 | 职责 |
 | --- | --- |
-| `src-tauri/src/main.rs` | 窗口（macOS 条件透明标题栏、`data-host`/`data-platform` 与 HostBridge 注入）、HostBridge 6 个命令、角标与通知、托盘菜单、关窗口隐藏 / 退出确认、Daemon 监管与自动重启上限（10 分钟 2 次） |
-| `src-tauri/src/platform.rs` | 跨平台系统集成：`tauri-plugin-dialog` 退出确认、三端定位目录（`open -R` / D-Bus & `xdg-open` / `explorer.exe /select,`）、安全外链打开（Windows 走 `rundll32 url.dll,FileProtocolHandler`，禁 `cmd /c start`）、三端 IDE 白名单与 Windows `\\?\` 逐字前缀清理 |
+| `src-tauri/src/main.rs` | 窗口（macOS 条件透明标题栏、`data-host`/`data-platform` 与 HostBridge 注入）、HostBridge 7 个命令、角标与通知、托盘菜单、关窗口隐藏 / 退出确认、Daemon 监管与自动重启上限（10 分钟 2 次） |
+| `src-tauri/src/platform.rs` | 跨平台系统集成：`tauri-plugin-dialog` 退出确认与目录选择框（网页不能指定起始路径或选项，同一时刻只开一个）、三端定位目录（`open -R` / D-Bus & `xdg-open` / `explorer.exe /select,`）、安全外链打开（Windows 走 `rundll32 url.dll,FileProtocolHandler`，禁 `cmd /c start`）、三端 IDE 白名单与 Windows `\\?\` 逐字前缀清理 |
 | `src-tauri/src/updater.rs` | 轻量更新检查器（方案 A，零 HTTP crate）：三端调用系统 `curl` / `System32\curl.exe` 只读查 `tokgolich/XKeel` 最新正式 Release（HTTPS + ETag/304 + 256KB 上限 + 数值 SemVer + **按 `(target_os, target_arch)` 精确资产匹配** + 固定官方 URL 白名单 + 单飞与 30 秒冷却） |
 | `src-tauri/src/bridge.rs` | HostBridge 校验：taskId 必须是 UUID；工作区路径查 Daemon 并规范化（含剥离 `\\?\`）必须在 `<dataDir>/worktrees/` 下；外链只放行 http/https；IDE 白名单 |
 | `src-tauri/src/watcher.rs` | 只读密钥订阅 SSE（只当变化信号）→ 节流 2 秒拉收件箱 → 比较差异：角标、新审批 / 新问题的系统通知 |

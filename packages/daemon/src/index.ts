@@ -106,6 +106,7 @@ export type {
 } from './http/harbor-routes.ts';
 export type { StoredEvent } from './events/bus.ts';
 export type { KnowledgeHit } from './company/knowledge.ts';
+export type { TaskDraftView } from './company/task-drafts.ts';
 
 export interface DaemonOptions {
   /** 运行态目录，默认 ~/.xkeel（可用 XKEEL_DATA_DIR 覆盖） */

@@ -88,6 +88,9 @@ describe('事件 → 失效', () => {
     assert.deepEqual(invalidationsFor(ev('thread.updated', 'system', 'th1', { threadId: 'th1', employeeId: 'dev' })).sort(), ['thread:th1', 'threads:dev']);
     assert.deepEqual(invalidationsFor(ev('employee_chat.turn_ended', 'system', 'dev', { threadId: 'th1', employeeId: 'dev' })).sort(), ['overview', 'thread:th1', 'threads:dev', 'usage', 'workspace:dev']);
     assert.deepEqual(invalidationsFor(ev('knowledge.created', 'system', 'knowledge', { threadId: 'th1' })).sort(), ['thread:th1', 'workspace']);
+    assert.deepEqual(invalidationsFor(ev('task_draft.updated', 'system', 'th1', { draftId: 'd1', threadId: 'th1', status: 'started' })), ['thread:th1']);
+    assert.ok(invalidationsFor(ev('config.reloaded', 'system')).includes('task-draft'), '项目设置变了，任务卡上的模式要重算');
+    assert.ok(invalidationsFor(ev('trust.revoked', 'system', 'demo', { projectId: 'demo' })).includes('task-draft'));
     assert.deepEqual(invalidationsFor(ev('proposal.decided', 'system')).sort(), ['inbox', 'overview', 'proposals']);
     assert.deepEqual(invalidationsFor(ev('proposal.created', 'system')).sort(), ['inbox', 'overview', 'proposals'], '新提议也要刷新顶部计数');
     assert.deepEqual(invalidationsFor(ev('plan.transition', 'plan', 'p1')).sort(), ['inbox', 'overview', 'plan:p1']);
