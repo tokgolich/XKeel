@@ -387,9 +387,9 @@ function OtherBrowserLogin() {
     }
   };
   return (
-    <section className="hb-pref-section">
+    <section className="hb-pref-section" data-testid="settings-login-link">
       <h3>登录</h3>
-      <div className="hb-card" data-testid="settings-login-link">
+      <div className="hb-card">
         <div className="hb-rule">
           <div className="hb-fill">
             <strong>在其他浏览器登录</strong>
@@ -399,15 +399,15 @@ function OtherBrowserLogin() {
             {pending ? '生成中…' : '复制登录链接'}
           </button>
         </div>
-        {copied ? <div className="hb-inline-ok" role="status">已复制，到另一个浏览器的地址栏粘贴打开。</div> : null}
-        {link ? (
-          <label className="hb-field">
-            <span>没能自动复制，请手动复制：</span>
-            <input aria-label="登录链接" readOnly value={link} onFocus={(e) => e.target.select()} />
-          </label>
-        ) : null}
-        {error ? <ErrorBox message={error} /> : null}
       </div>
+      {copied ? <div className="hb-inline-ok" role="status">已复制，到另一个浏览器的地址栏粘贴打开。</div> : null}
+      {link ? (
+        <label className="hb-field">
+          <span>没能自动复制，请手动复制：</span>
+          <input aria-label="登录链接" readOnly value={link} onFocus={(e) => e.target.select()} />
+        </label>
+      ) : null}
+      {error ? <ErrorBox message={error} /> : null}
     </section>
   );
 }
