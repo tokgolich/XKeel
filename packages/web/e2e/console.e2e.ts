@@ -198,9 +198,31 @@ async function run(): Promise<void> {
     await page.goto(base.replace('127.0.0.1', 'localhost'));
     assert.equal(await hint.getByRole('link').getAttribute('href'), `${base}/`);
 
+    assert.equal(await hint.getByRole('button', { name: '我已登录，刷新' }).count(), 1);
     // 登录 → 直接进首个 Bot 的对话；本流程要拆解计划，先在团队页启用协调 Agent
     await page.goto(d.loginUrl);
     await visible(/还没有对话：可以直接问/);
+
+    // 在其他浏览器登录：设置里复制链接，换一个全新的浏览器环境打开即已登录；剪贴板不可用时显示链接
+    await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
+    await page.keyboard.press('ControlOrMeta+,');
+    const loginLink = page.getByTestId('settings-login-link');
+    await loginLink.getByRole('button', { name: '复制登录链接' }).click();
+    await loginLink.getByText('已复制').waitFor();
+    assert.equal(await loginLink.getByLabel('登录链接').count(), 0, '复制成功时不把链接显示在页面上');
+    if (process.env.XKEEL_E2E_SHOTS) await page.screenshot({ path: path.join(process.env.XKEEL_E2E_SHOTS, 'login-link.png') });
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    const otherCtx = await browser.newContext();
+    const other = await otherCtx.newPage();
+    await other.goto(copied);
+    await other.getByText(/还没有对话：可以直接问/).waitFor();
+    await otherCtx.close();
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = () => Promise.reject(new Error('denied'));
+    });
+    await loginLink.getByRole('button', { name: '复制登录链接' }).click();
+    assert.match(await loginLink.getByLabel('登录链接', { exact: true }).inputValue(), /\/auth\/login\?nonce=/);
+    await page.getByTestId('settings-close-btn').click();
     await page.getByTestId('nav-team').click();
     await page.getByTestId('coordinator-toggle').click();
     await page.getByLabel('协调 Agent 使用的工具').selectOption('stub-chief');
