@@ -474,7 +474,7 @@ export function validateExtraWritePath(
     ...PROTECTED_HOME_DIRS.map((d) => ({ label: `受保护目录 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
     ...AGENT_CREDENTIAL_PATHS.map((d) => ({ label: `Agent 凭据 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
     ...SHELL_RC_FILES.map((d) => ({ label: `Shell 启动文件 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
-    ...BOSS_AGENT_CONFIG.map((d) => ({ label: `老板 Agent 配置 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
+    ...BOSS_AGENT_CONFIG.map((d) => ({ label: `本机 Agent 配置 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
     ...AUTOSTART_HOME_DIRS.map((d) => ({ label: `开机自启目录 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
     ...SYSTEM_SENSITIVE_WRITE_DIRS.map((d) => ({ label: `系统受保护目录 ${d}`, target: canonicalPath(d, home) })),
     ...opts.protectDirs.map((d) => ({ label: `运行态/受保护目录 ${d}`, target: canonicalPath(d, home) })),
@@ -518,7 +518,7 @@ export function validateTurnConfigDir(
     ...PROTECTED_HOME_DIRS.map((d) => ({ label: `受保护目录 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
     ...AGENT_CREDENTIAL_PATHS.map((d) => ({ label: `Agent 凭据 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
     ...SHELL_RC_FILES.map((d) => ({ label: `Shell 启动文件 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
-    ...BOSS_AGENT_CONFIG.map((d) => ({ label: `老板 Agent 配置 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
+    ...BOSS_AGENT_CONFIG.map((d) => ({ label: `本机 Agent 配置 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
     ...AUTOSTART_HOME_DIRS.map((d) => ({ label: `开机自启目录 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
     ...SYSTEM_SENSITIVE_WRITE_DIRS.map((d) => ({ label: `系统受保护目录 ${d}`, target: canonicalPath(d, home) })),
     ...opts.protectDirs.map((d) => ({ label: `运行态/受保护目录 ${d}`, target: canonicalPath(d, home) })),
@@ -597,9 +597,9 @@ export function validateProjectCacheDir(
       target: canonicalPath(joinHomePath(home, d), home),
     })),
     ...AGENT_CREDENTIAL_PATHS.map((d) => ({ label: `Agent 凭据 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
-    ...GLOBAL_CACHE_HOME_DIRS.map((d) => ({ label: `老板全局缓存 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
+    ...GLOBAL_CACHE_HOME_DIRS.map((d) => ({ label: `本机全局缓存 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
     ...SHELL_RC_FILES.map((d) => ({ label: `Shell 启动文件 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
-    ...BOSS_AGENT_CONFIG.map((d) => ({ label: `老板 Agent 配置 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
+    ...BOSS_AGENT_CONFIG.map((d) => ({ label: `本机 Agent 配置 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
     ...AUTOSTART_HOME_DIRS.map((d) => ({ label: `开机自启目录 ~/${d}`, target: canonicalPath(joinHomePath(home, d), home) })),
     ...SYSTEM_SENSITIVE_WRITE_DIRS.map((d) => ({ label: `系统受保护目录 ${d}`, target: canonicalPath(d, home) })),
   ];
@@ -614,7 +614,7 @@ export function validateProjectCacheDir(
   const pMod = winAbs ? path.win32 : path;
   const cacheParentRoot = pMod.dirname(pMod.dirname(pMod.dirname(resolved)));
   if (!(winAbs && process.platform !== 'win32') && existsSync(pMod.join(cacheParentRoot, 'company.yaml'))) {
-    throw new Error(`projectCacheDir 禁止位于公司配置目录 .xkeel 下：${rawCacheDir}`);
+    throw new Error(`projectCacheDir 禁止位于工作区配置目录 .xkeel 下：${rawCacheDir}`);
   }
 
   const checkUnderRuntimeRoot = (runtimeRoot: string): boolean => {

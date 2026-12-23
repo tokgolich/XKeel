@@ -165,9 +165,9 @@ describe('公司模型（公司模型修订 §2、§3、§5）', () => {
     assert.deepEqual([...snap.roles.keys()].sort(), ['chief', 'developer', 'researcher', 'reviewer', 'writer']);
     assert.match(snap.charter, /不许编造/);
     assert.deepEqual([...permissionsOf(snap, 'chief')].sort(), ['ask_boss', 'boss_chat', 'manage_plan', 'propose_hire', 'propose_project']);
-    assert.equal(git(dir, 'log', '--format=%an %s'), 'XKeel Daemon 创建公司「一人公司」');
+    assert.equal(git(dir, 'log', '--format=%an %s'), 'XKeel Daemon 创建工作区「一人公司」');
     assert.match(readFileSync(path.join(dir, '.gitignore'), 'utf8'), /workspaces\//);
-    await assert.rejects(createCompany({ dir, name: 'x', mission: 'y', chief: { name: 'z', adapter: 'claude' } }), /已经是一家公司/);
+    await assert.rejects(createCompany({ dir, name: 'x', mission: 'y', chief: { name: 'z', adapter: 'claude' } }), /已经是一个 XKeel 工作区/);
   });
 
   it('写配置：整体校验通过才落盘并自动提交；不通过则文件与提交都不变', async () => {
@@ -180,7 +180,7 @@ describe('公司模型（公司模型修订 §2、§3、§5）', () => {
 
     const head = git(dir, 'rev-parse', 'HEAD');
     await assert.rejects(writeCompanyFiles(dir, { '.xkeel/employees/bad.yaml': 'id: bad\nname: x\nrole: 不存在的岗位\nadapter: claude\n' }, 'x'), /岗位「不存在的岗位」不在 roles/);
-    await assert.rejects(writeCompanyFiles(dir, { '.xkeel/employees/chief2.yaml': 'id: chief2\nname: 二号\nrole: chief\nadapter: claude\n' }, 'x'), /boss_chat 权限的员工只能有一位/);
+    await assert.rejects(writeCompanyFiles(dir, { '.xkeel/employees/chief2.yaml': 'id: chief2\nname: 二号\nrole: chief\nadapter: claude\n' }, 'x'), /boss_chat 权限的 Bot 只能有一个/);
     await assert.rejects(writeCompanyFiles(dir, { '../escape.yaml': 'x' }, 'x'), /非法路径/);
     assert.equal(existsSync(path.join(dir, '.xkeel', 'employees', 'bad.yaml')), false);
     assert.equal(git(dir, 'rev-parse', 'HEAD'), head);
@@ -327,7 +327,7 @@ describe('M1 项目执行模式与沙箱白名单校验（AC-5）', () => {
         '尝试放行真实 .xkeel',
         { homeDir: fakeHome, dataDir: fakeDataDir },
       ),
-      /公司配置目录/,
+      /工作区配置目录/,
     );
 
     // 2. 指向包含真实 <companyDir>/.xkeel 的整个公司目录本身
@@ -340,7 +340,7 @@ describe('M1 项目执行模式与沙箱白名单校验（AC-5）', () => {
         '尝试放行整个公司目录',
         { homeDir: fakeHome, dataDir: fakeDataDir },
       ),
-      /公司配置目录/,
+      /工作区配置目录/,
     );
 
     // 3. 指向自定义 dataDir
@@ -425,7 +425,7 @@ describe('M1 项目执行模式与沙箱白名单校验（AC-5）', () => {
       const sshReal = path.join(fakeHome, '.ssh');
       checkRejected(`/System/Volumes/Data${sshReal}`, /受保护目录 ~\/\.ssh/);
       checkRejected(`/system/volumes/data${privateVarVariant}`, /Daemon 运行态目录/, varVariant);
-      checkRejected(`/System/Volumes/Data${path.join(companyDir, '.xkeel')}`, /公司配置目录/);
+      checkRejected(`/System/Volumes/Data${path.join(companyDir, '.xkeel')}`, /工作区配置目录/);
       checkRejected('/System/Volumes/Data', /根目录 \//);
     }
 

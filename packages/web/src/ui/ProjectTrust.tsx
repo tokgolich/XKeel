@@ -219,7 +219,7 @@ export function ProjectTrustPanel(props: { projectId: string; projectName: strin
                     </strong>
                   </div>
                   <div className="small">
-                    员工进程无外层 OS 沙箱隔离，仅保留 <code>HARD_DENY</code> 意图拦截、计划级外部输入降级与运行后主仓篡改冻结保护。仅限高信任本地实验项目使用。
+                    Bot 进程无外层 OS 沙箱隔离，仅保留 <code>HARD_DENY</code> 意图拦截、计划级外部输入降级与运行后主仓篡改冻结保护。仅限高信任本地实验项目使用。
                   </div>
                   <dl className="kv small trust-kv">
                     <dt>剩余有效租期</dt>
@@ -455,7 +455,7 @@ export function StatusBarTrustIndicator(props: { overview: Overview }) {
       ? `警示：${unsandboxed.map((u) => `${u.projectName}（剩 ${u.view.remainingLabel ?? '未知'}）`).join('、')} 处于无沙箱模式${unknown.length ? `；另有 ${unknown.length} 个项目权限查询失败` : ''}，点击快速撤销或续期`
       : indicator === 'unknown'
         ? `权限状态未知：${unknown.map((u) => `${u.projectName}（${u.error}）`).join('、')}，请点击查看并重试`
-        : '员工进程默认运行在 OS 级零信任沙箱与风控审批防线内；点击查看各项目权限状态';
+        : 'Bot 进程默认运行在 OS 级零信任沙箱与风控审批防线内；点击查看各项目权限状态';
 
   return (
     <>

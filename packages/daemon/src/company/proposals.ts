@@ -108,7 +108,7 @@ export class ProposalDesk {
     if (p.workspace === 'external' && !p.repo) throw new CommandInvalidError('external 工作区必须填写 repo（已有仓库的绝对路径）');
     if (p.workspace === 'managed' && p.repo) throw new CommandInvalidError('managed 工作区由 XKeel 创建，不要填写 repo');
     if (p.repo && (contains(p.repo, this.dataDir) || contains(p.repo, this.config.companyDir) || contains(this.config.companyDir, p.repo))) {
-      throw new CommandInvalidError(`${p.repo} 包含 XKeel 运行态目录或公司目录，不能作为项目仓库`);
+      throw new CommandInvalidError(`${p.repo} 包含 XKeel 运行态目录或工作区目录，不能作为项目仓库`);
     }
     if (p.workspace === 'managed' && existsSync(path.join(this.config.companyDir, 'workspaces', p.project_id))) {
       throw new CommandInvalidError(`托管工作区 workspaces/${p.project_id} 已存在`);
@@ -118,16 +118,16 @@ export class ProposalDesk {
 
   private checkHire(h: HireProposal): void {
     const snap = this.config.snapshot;
-    if (snap.employees.has(h.employee_id)) throw new CommandInvalidError(`员工 id「${h.employee_id}」已被占用`);
+    if (snap.employees.has(h.employee_id)) throw new CommandInvalidError(`Bot id「${h.employee_id}」已被占用`);
     if (snap.roles.size && !snap.roles.has(h.role)) throw new CommandInvalidError(`岗位「${h.role}」不存在，可用岗位：${[...snap.roles.keys()].join('、')}`);
-    if (snap.roles.get(h.role)?.permissions.includes('boss_chat')) throw new CommandInvalidError('总控岗位全公司只能有一位，不能再招聘');
+    if (snap.roles.get(h.role)?.permissions.includes('boss_chat')) throw new CommandInvalidError('一个工作区只能有一个协调 Agent，不能再添加');
   }
 
   /** 总控（经公司 MCP）提交提议：校验权限与内容，登记到收件箱 */
   propose(by: string, kind: 'project' | 'hire', payload: unknown, reason: string): Promise<ProposalRow> {
     return this.serial(async () => {
       const perms = permissionsOf(this.config.snapshot, by);
-      if (!perms.has(kind === 'project' ? 'propose_project' : 'propose_hire')) throw new CommandRejectedError(`员工「${by}」没有${kind === 'project' ? '立项' : '招聘'}提议权限`);
+      if (!perms.has(kind === 'project' ? 'propose_project' : 'propose_hire')) throw new CommandRejectedError(`Bot「${by}」没有${kind === 'project' ? '立项' : '添加 Bot'}提议权限`);
       let clean: unknown;
       if (kind === 'project') {
         const p = ProjectProposalSchema.parse(payload);
@@ -169,7 +169,7 @@ export class ProposalDesk {
     const adapter = d.overrides?.adapter ?? h.adapter;
     const model = d.overrides?.model ?? h.model;
     const yaml = toYaml({ id: h.employee_id, name: h.name, role: h.role, adapter, ...(model ? { model } : {}), capability_tags: h.capability_tags });
-    await this.write({ [`.xkeel/employees/${h.employee_id}.yaml`]: yaml }, `招聘「${h.name}」（${h.role}，老板批准提议 ${row.id.slice(0, 8)}）`);
+    await this.write({ [`.xkeel/employees/${h.employee_id}.yaml`]: yaml }, `添加 Bot「${h.name}」（${h.role}，批准提议 ${row.id.slice(0, 8)}）`);
     return { employeeId: h.employee_id, adapter, ...(model ? { model } : {}), adapterAvailable: this.orchestrator.usableAdapter(adapter) !== null };
   }
 
@@ -188,7 +188,7 @@ export class ProposalDesk {
       }
       const yaml = toYaml({ id: p.project_id, name: p.name, repo, kind: p.workspace, ...(p.verify_cmd ? { verify_cmd: p.verify_cmd } : {}) });
       try {
-        await this.write({ [`.xkeel/projects/${p.project_id}.yaml`]: yaml }, `立项「${p.name}」（老板批准提议 ${row.id.slice(0, 8)}）`);
+        await this.write({ [`.xkeel/projects/${p.project_id}.yaml`]: yaml }, `立项「${p.name}」（批准提议 ${row.id.slice(0, 8)}）`);
       } catch (e) {
         if (created) rmSync(created, { recursive: true, force: true });
         throw e;

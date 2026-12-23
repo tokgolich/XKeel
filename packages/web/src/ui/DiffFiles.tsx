@@ -84,7 +84,7 @@ const SENSITIVE_PATH_RULES: ReadonlyArray<{ readonly category: string; readonly 
       /(test|spec|e2e)/i.test(base),
   },
   {
-    category: '环境或公司配置',
+    category: '环境或工作区配置',
     test: (norm, base) =>
       norm.startsWith('.xkeel/') ||
       base.startsWith('.env') ||

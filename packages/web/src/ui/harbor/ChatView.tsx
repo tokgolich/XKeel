@@ -52,7 +52,7 @@ export function ChatView(props: ChatViewProps) {
         />
       </div>
       {inspectorOpen && employeeExists ? (
-        <aside className="hb-chat-aside inspector" aria-label="员工上下文信息栏" data-testid="harbor-chat-aside">
+        <aside className="hb-chat-aside inspector" aria-label="Bot 上下文信息栏" data-testid="harbor-chat-aside">
           <EmployeeTabs
             key={effectiveEmployeeId}
             employeeId={effectiveEmployeeId}

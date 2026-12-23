@@ -90,7 +90,7 @@ export function TeamView(props: TeamViewProps) {
         <div>
           <h1>团队</h1>
           <p>
-            共 {counts.total} 位 AI 员工 · {counts.busy} 位工作中 · {counts.idle} 位在线待命
+            共 {counts.total} 个 Bot · {counts.busy} 位工作中 · {counts.idle} 位在线待命
             {counts.offline > 0 ? ` · ${counts.offline} 位引擎离线` : ''}
             {counts.attention > 0 ? ` · ${counts.attention} 项待你处理` : ''}
           </p>
@@ -110,11 +110,11 @@ export function TeamView(props: TeamViewProps) {
             className="hb-btn hb-btn-primary"
             data-testid="team-hire-btn"
             disabled={!canWrite}
-            title={canWrite ? '从 14 套内置岗位身份模板或自定义配置招募新员工' : '只读访问或离线状态已锁定写操作'}
+            title={canWrite ? '从 14 套内置岗位身份模板或自定义配置添加 Bot' : '只读访问或离线状态已锁定写操作'}
             onClick={() => setHireOpen(true)}
           >
             <IconPlus size={15} />
-            招募新员工
+            添加 Bot
           </button>
         </div>
       </div>
@@ -122,7 +122,7 @@ export function TeamView(props: TeamViewProps) {
       <CoordinatorCard overview={o} />
 
       <div className="hb-toolbar hb-spread">
-        <div className="hb-tabs" role="tablist" aria-label="员工状态筛选">
+        <div className="hb-tabs" role="tablist" aria-label="Bot 状态筛选">
           {(
             [
               ['all', `全部 (${counts.total})`],
@@ -148,7 +148,7 @@ export function TeamView(props: TeamViewProps) {
           <IconSearch size={14} className="hb-dim" />
           <input
             type="search"
-            aria-label="搜索员工"
+            aria-label="搜索 Bot"
             placeholder="搜索姓名、岗位或引擎…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -159,8 +159,8 @@ export function TeamView(props: TeamViewProps) {
       {filtered.length === 0 ? (
         <div className="hb-card hb-empty">
           <IconUsers size={28} />
-          <h3>{sortedEmployees.length === 0 ? '还没有入职的员工' : '没有匹配的员工'}</h3>
-          <p>{sortedEmployees.length === 0 ? '点击右上角「招募新员工」，从内置 14 套岗位模板或自定义配置添加团队成员。' : '可以清空关键词或切换状态筛选查看全部成员。'}</p>
+          <h3>{sortedEmployees.length === 0 ? '还没有 Bot' : '没有匹配的 Bot'}</h3>
+          <p>{sortedEmployees.length === 0 ? '点击右上角「添加 Bot」，从内置 14 套岗位模板或自定义配置添加团队成员。' : '可以清空关键词或切换状态筛选查看全部成员。'}</p>
         </div>
       ) : (
         <div className="hb-team-grid">
@@ -178,7 +178,7 @@ export function TeamView(props: TeamViewProps) {
                   <div className="hb-fill">
                     <div className="hb-row" style={{ gap: 6, flexWrap: 'wrap' }}>
                       <strong className="hb-team-name">{emp.name}</strong>
-                      {isChief ? <span className="hb-badge tone-green">总控</span> : <span className="hb-badge tone-dim">{emp.roleName}</span>}
+                      {isChief ? <span className="hb-badge tone-green">协调 Agent</span> : <span className="hb-badge tone-dim">{emp.roleName}</span>}
                       {mcp ? (
                         <span className="hb-badge tone-cold">
                           <IconPlug size={11} />
@@ -232,7 +232,7 @@ export function TeamView(props: TeamViewProps) {
                     data-testid={`team-profile-${emp.id}`}
                     onClick={() => go({ view: 'profile', id: emp.id })}
                   >
-                    员工档案
+                    Bot 档案
                   </button>
                 </div>
               </article>

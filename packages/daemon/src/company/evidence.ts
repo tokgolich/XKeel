@@ -45,7 +45,7 @@ export function evidenceSuspicions(input: {
   const result = input.result as TaskResult | null;
   if (!result || typeof result !== 'object') return out;
   const evidence = Array.isArray(result.evidence) ? result.evidence : [];
-  if (result.status === 'completed' && !evidence.length) out.push('员工没有给出任何依据（evidence 为空）：没有依据的结论应打回');
+  if (result.status === 'completed' && !evidence.length) out.push('Bot 没有给出任何依据（evidence 为空）：没有依据的结论应打回');
   if (input.worktreePath) {
     const root = path.resolve(input.worktreePath);
     // 任务合并后 Worktree 会被清理：此时无法核对文件是否存在（不误报），只核对是否越界
@@ -61,7 +61,7 @@ export function evidenceSuspicions(input: {
   }
   const verify = input.verify as { passed?: boolean } | null;
   if (verify && verify.passed === false && PASS_CLAIM.test(result.verification_notes ?? '') && !NEGATED.test(result.verification_notes ?? '')) {
-    out.push('员工自述验证通过，但 Daemon 实测 verify_cmd 失败：自述与实测不符');
+    out.push('Bot 自述验证通过，但 Daemon 实测 verify_cmd 失败：自述与实测不符');
   }
   return out;
 }

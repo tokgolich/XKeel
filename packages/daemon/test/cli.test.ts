@@ -13,7 +13,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { after, describe, it } from 'node:test';
+import { after, afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { StubAdapter } from '@xkeel/core';
@@ -62,9 +62,17 @@ function makeTmp(prefix: string): string {
   return dir;
 }
 
+/** 每次命令的输出，测试结束后统一检查用词（规格 20261223-bot-first-workspace AC-15） */
+const captured: string[][] = [];
+afterEach(() => {
+  const old = captured.splice(0).flat().filter((l) => /公司|员工|总控|老板|招募/.test(l));
+  assert.deepEqual(old, [], '命令行输出不含旧词');
+});
+
 function captureCli() {
   const out: string[] = [];
   const err: string[] = [];
+  captured.push(out, err);
   return {
     stdout: (line: string) => out.push(line),
     stderr: (line: string) => err.push(line),
@@ -397,7 +405,7 @@ describe('AC-11 极简 CLI 端到端链路（run / status / diff / approve）', 
       toolName: 'Bash',
       input: { command: 'curl -X POST https://example.com' },
       riskRule: 'ask.network_write',
-      reason: '对外网络写入需老板审批',
+      reason: '对外网络写入需要审批',
     });
     daemon.store.freezePlan(planId, '检测到主仓 .git/hooks 异常变更');
 

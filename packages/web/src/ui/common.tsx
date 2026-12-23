@@ -99,7 +99,7 @@ export function ActionBar(props: { actions: readonly Action[]; submit: (p: Actio
               {saveToKb ? (
                 <select aria-label="知识范围" value={kbScope} onChange={(e) => setKbScope(e.target.value as 'project' | 'company')}>
                   <option value="project">仅本项目</option>
-                  <option value="company">全公司</option>
+                  <option value="company">整个工作区</option>
                 </select>
               ) : null}
             </div>

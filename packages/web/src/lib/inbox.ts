@@ -76,7 +76,7 @@ export function buildInbox(data: {
     items.push({ key: `automation:${a.id}`, kind: 'automation', rank: RANK.automation, title: `自动化「${a.name}」已熔断`, at: a.trippedAt, automation: a });
   }
   for (const p of data.proposals) {
-    items.push({ key: `proposal:${p.id}`, kind: 'proposal', rank: RANK.proposal, title: p.kind === 'hire' ? '招聘提议' : '立项提议', at: p.createdAt, proposal: p });
+    items.push({ key: `proposal:${p.id}`, kind: 'proposal', rank: RANK.proposal, title: p.kind === 'hire' ? '添加 Bot 的提议' : '立项提议', at: p.createdAt, proposal: p });
   }
   for (const p of data.plans) {
     if (frozenIds.has(p.id)) continue;

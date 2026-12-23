@@ -75,7 +75,7 @@ interface SettingsNavSpec {
 
 const SETTINGS_NAV: readonly SettingsNavSpec[] = [
   { key: 'appearance', label: '外观与交互', group: '通用', icon: <IconPalette size={15} /> },
-  { key: 'company', label: '公司与工作区', group: '通用', icon: <IconBuilding size={15} /> },
+  { key: 'company', label: '工作区', group: '通用', icon: <IconBuilding size={15} /> },
   { key: 'shortcuts', label: '快捷键', group: '通用', icon: <IconKeyboard size={15} /> },
   { key: 'tools', label: '工具与模型', group: '工作与治理', icon: <IconBlocks size={15} /> },
   { key: 'trust', label: '权限与审批', group: '工作与治理', icon: <IconShieldCheck size={15} /> },
@@ -515,7 +515,7 @@ function AppearanceSection() {
             >
               <option value="home">工作台</option>
               <option value="inbox">收件箱</option>
-              <option value="chat">总控对话</option>
+              <option value="chat">协调 Agent 对话</option>
               <option value="flow">协作编排</option>
               <option value="projects">项目与任务</option>
             </select>
@@ -565,19 +565,19 @@ function CompanySection(props: { readonly overview: Overview; readonly canWrite:
   return (
     <div className="hb-stack">
       <section className="hb-pref-section">
-        <h3>公司资料（写入 .xkeel/company.yaml 并自动提交公司 Git）</h3>
+        <h3>工作区资料（写入 .xkeel/company.yaml 并自动提交工作区 Git）</h3>
         <form
           className="hb-card hb-pad hb-stack"
           data-testid="settings-company-form"
           onSubmit={(e) => {
             e.preventDefault();
-            patchCompany({ name: name.trim(), mission: mission.trim() || null }, '公司资料已保存并热重载生效。');
+            patchCompany({ name: name.trim(), mission: mission.trim() || null }, '工作区资料已保存并热重载生效。');
           }}
         >
           <label className="hb-field">
-            <span>公司名称</span>
+            <span>工作区名称</span>
             <input
-              aria-label="公司名称"
+              aria-label="工作区名称"
               value={name}
               disabled={!canWrite || pending}
               maxLength={100}
@@ -586,13 +586,13 @@ function CompanySection(props: { readonly overview: Overview; readonly canWrite:
             />
           </label>
           <label className="hb-field">
-            <span>公司使命（可选）</span>
+            <span>工作区说明（可选）</span>
             <textarea
-              aria-label="公司使命"
+              aria-label="工作区说明"
               rows={3}
               maxLength={500}
               disabled={!canWrite || pending}
-              placeholder="简述公司目标与协作原则，会注入总控与员工上下文…"
+              placeholder="简述工作目标与协作原则，会注入协调 Agent 与 Bot 上下文…"
               value={mission}
               onChange={(e) => setMission(e.target.value)}
             />
@@ -605,14 +605,14 @@ function CompanySection(props: { readonly overview: Overview; readonly canWrite:
             </div>
           ) : null}
           <div className="hb-spread">
-            <span className="hb-fine">修改由服务端 Zod 校验后写入公司仓库，刷新页面持久化保留。</span>
+            <span className="hb-fine">修改由服务端 Zod 校验后写入工作区仓库，刷新页面持久化保留。</span>
             <button
               type="submit"
               className="hb-btn hb-btn-primary"
               data-testid="settings-company-save"
               disabled={!canWrite || pending || !name.trim()}
             >
-              {pending ? '保存中…' : '保存公司资料'}
+              {pending ? '保存中…' : '保存工作区资料'}
             </button>
           </div>
         </form>
@@ -625,7 +625,7 @@ function CompanySection(props: { readonly overview: Overview; readonly canWrite:
             <div className="hb-fill">
               <strong>计划自动审批（autonomy.approvePlans）</strong>
               <small>
-                关闭时（推荐），主管拆解完计划必须由老板在收件箱批准才会开始执行；开启后新计划拆解完成即自动进入执行。
+                关闭时（推荐），协调 Agent 拆解完计划必须由你在收件箱批准才会开始执行；开启后新计划拆解完成即自动进入执行。
               </small>
             </div>
             <SwitchControl
@@ -637,7 +637,7 @@ function CompanySection(props: { readonly overview: Overview; readonly canWrite:
                 const next = !approvePlans;
                 patchCompany(
                   { autonomy: { approvePlans: next } },
-                  next ? '已开启计划自动审批。' : '已切换为计划需老板人工批准。',
+                  next ? '已开启计划自动审批。' : '已切换为计划需你人工批准。',
                   () => setApprovePlans(next),
                 );
               }}
@@ -645,7 +645,7 @@ function CompanySection(props: { readonly overview: Overview; readonly canWrite:
           </div>
           <div className="hb-rule">
             <div className="hb-fill">
-              <strong>公司仓库目录（只读）</strong>
+              <strong>工作区仓库目录（只读）</strong>
               <small>
                 <code className="hb-mono-inline">{o.company.dir}</code>
               </small>
@@ -743,21 +743,21 @@ function TrustSection(props: { readonly overview: Overview; readonly onOpenTrust
           <div className="hb-rule">
             <div className="hb-fill">
               <strong>自由咨询物理只读</strong>
-              <small>员工对话咨询模式禁止写文件与修改工作区。</small>
+              <small>Bot 对话咨询模式禁止写文件与修改工作区。</small>
             </div>
             <span className="hb-badge tone-green">强制</span>
           </div>
           <div className="hb-rule">
             <div className="hb-fill">
               <strong>任务隔离执行</strong>
-              <small>所有代码任务都在独立 Git Worktree 中执行，合并主分支必须经老板确认。</small>
+              <small>所有代码任务都在独立 Git Worktree 中执行，合并主分支必须经你确认。</small>
             </div>
             <span className="hb-badge tone-green">强制</span>
           </div>
           <div className="hb-rule">
             <div className="hb-fill">
               <strong>高风险操作逐次审批</strong>
-              <small>删除、发布、越权目录访问等高危操作必须由老板在收件箱明确允许或拒绝。</small>
+              <small>删除、发布、越权目录访问等高危操作必须由你在收件箱明确允许或拒绝。</small>
             </div>
             <span className="hb-badge tone-hot">必须审批</span>
           </div>
@@ -848,7 +848,7 @@ function ConcurrencySection(props: {
 
       <section className="hb-pref-section">
         <h3>并发上限与调度开关</h3>
-        <Loadable entry={companyEntry} label="公司并发配置" retry={onRetry}>
+        <Loadable entry={companyEntry} label="工作区并发配置" retry={onRetry}>
           {(cfg) => <ConcurrencyForm overview={o} canWrite={canWrite} company={cfg.company} />}
         </Loadable>
       </section>
@@ -917,7 +917,7 @@ function ConcurrencyForm(props: {
         <div className="hb-fill">
           <strong>全局并发上限（1–32）</strong>
           <small>
-            当前占用 {o.concurrency.used} / {o.concurrency.limit} 个槽位；包含主管、员工任务与对话轮次。
+            当前占用 {o.concurrency.used} / {o.concurrency.limit} 个槽位；包含协调 Agent、Bot 任务与对话轮次。
           </small>
         </div>
         <input
@@ -1051,7 +1051,7 @@ function AuditSection(props: {
         )}
       </Loadable>
 
-      <Loadable entry={companyEntry} label="公司与项目审计配置" retry={onRetry}>
+      <Loadable entry={companyEntry} label="工作区与项目审计配置" retry={onRetry}>
         {(cfg) => <AuditConfigPanels canWrite={canWrite} companyAudit={cfg.company.audit} projects={cfg.projects} />}
       </Loadable>
     </div>
@@ -1114,7 +1114,7 @@ function AuditConfigPanels(props: {
         ['overview', 'company-config', 'audit-status', 'diagnostics'],
       )
       .then((res) => {
-        if (res) setSavedMsg('公司默认审计档位与留存期限已保存。');
+        if (res) setSavedMsg('工作区默认审计档位与留存期限已保存。');
       });
   };
 
@@ -1138,7 +1138,7 @@ function AuditConfigPanels(props: {
   return (
     <>
       <section className="hb-pref-section">
-        <h3>公司默认审计配置</h3>
+        <h3>工作区默认审计配置</h3>
         <div className="hb-card">
           <div className="hb-rule">
             <div className="hb-fill">
@@ -1146,7 +1146,7 @@ function AuditConfigPanels(props: {
               <small>off 关闭；metrics 记录缓存/思考 Token 与脱敏工具计数；full 额外落盘强脱敏原始帧。</small>
             </div>
             <select
-              aria-label="公司默认审计档位"
+              aria-label="工作区默认审计档位"
               data-testid="settings-audit-level"
               disabled={!canWrite || companyAction.pending}
               value={level}
@@ -1203,7 +1203,7 @@ function AuditConfigPanels(props: {
                   <span>{savedMsg}</span>
                 </div>
               ) : (
-                <small>保存后提交公司 Git 并热重载生效。</small>
+                <small>保存后提交工作区 Git 并热重载生效。</small>
               )}
             </div>
             <button
@@ -1241,7 +1241,7 @@ function AuditConfigPanels(props: {
                     value={curLevel}
                     onChange={(e) => updateProjectAudit(p.id, e.target.value)}
                   >
-                    <option value="">继承公司默认</option>
+                    <option value="">继承工作区默认</option>
                     <option value="off">强制关闭（off）</option>
                     <option value="metrics">仅指标（metrics）</option>
                     <option value="full">指标 + 脱敏原始帧（full）</option>
@@ -1294,8 +1294,8 @@ function PrivacySection(props: {
               <div className="hb-card">
                 <div className="hb-rule">
                   <div className="hb-fill">
-                    <strong>公司 Git 仓库（{d.companyDirName}）</strong>
-                    <small>保存公司配置、花名册、员工人设、工作记忆与知识库，每次变更均有 Git 提交记录可回溯。</small>
+                    <strong>工作区 Git 仓库（{d.companyDirName}）</strong>
+                    <small>保存工作区配置、花名册、Bot 人设、工作记忆与知识库，每次变更均有 Git 提交记录可回溯。</small>
                   </div>
                   <span className="hb-badge tone-green">仅存本机</span>
                 </div>
@@ -1331,7 +1331,7 @@ function ShortcutsSection() {
   const isEnterSend = prefs.sendKey === 'enter';
 
   const rows: ReadonlyArray<readonly [string, string, string]> = [
-    ['全局搜索与快速跳转', '随时打开命令面板直达页面、员工、项目、计划或切换主题', '⌘ K / Ctrl K'],
+    ['全局搜索与快速跳转', '随时打开命令面板直达页面、Bot、项目、计划或切换主题', '⌘ K / Ctrl K'],
     ['打开或关闭设置', '关闭后自动还原原页面输入框焦点与光标位置', '⌘ , / Ctrl ,'],
     ['关闭弹窗 / 退出全屏', '关闭模态弹窗、命令面板、移动端导航抽屉或退出协作图全屏', 'Esc'],
     ['发送对话消息', 'IME 输入法组合选词期间自动拦截，不会误发送', isEnterSend ? 'Enter' : '⌘ Enter / Ctrl Enter'],

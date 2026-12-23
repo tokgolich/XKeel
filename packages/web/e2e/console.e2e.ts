@@ -87,7 +87,7 @@ const chiefTurn = (): StubScript => ({
               name: '官网',
               verify_cmd: 'true',
               plan: { title: '官网首页', goal: '写一个 index.html' },
-              reason: '老板要做官网：先做首页',
+              reason: '你要做官网：先做首页',
             });
             return;
           }
@@ -105,7 +105,7 @@ const chiefTurn = (): StubScript => ({
     },
     // 用量台账：总控 / 主管轮次带金额（模拟 Claude），员工不带（模拟 Codex / agy）
     { emit: { type: 'usage', inputTokens: 1000, outputTokens: 100, costUsd: 0.01 } },
-    reply('收到。我已提交招聘和立项提议，等你在收件箱批准。'),
+    reply('收到。我已提交添加 Bot 和立项提议，等你在收件箱批准。'),
   ],
 });
 
@@ -230,22 +230,23 @@ async function run(): Promise<void> {
     await page.getByTestId('coordinator-toggle').filter({ hasText: '停用' }).waitFor();
     await page.getByTestId('bot-chief').click();
 
-    // 空态（核对工作台今日用量与用量页空态）
-    await visible('还没有对话：告诉总控你想做什么。');
+    // 空态
+    await visible('还没有对话：告诉协调 Agent 你想做什么。');
     await page.getByTestId('sse-status').filter({ hasText: '实时' }).waitFor();
     await page.getByTestId('inbox-count').click();
     await visible('没有需要你拍板的事。');
-    // 用量：工作台今日合计 0 + 用量页空态
+    // 还没有项目和任务：工作台只有两个开始入口，今日用量等有了任务再显示；用量页空态
     await page.getByTestId('nav-home').click();
-    await page.getByTestId('home-usage-today').filter({ hasText: /0 轮 · 0 tokens[\s\S]*\$0/ }).waitFor();
+    await page.getByTestId('home-start').waitFor();
+    assert.equal(await page.getByTestId('home-usage-today').count(), 0);
     await page.getByTestId('nav-usage').click();
     await visible('这个时间范围内还没有 Agent 轮次');
 
     // 对话 → 总控提交两个提议（SSE 推送刷新对话）
     await page.getByTestId('bot-chief').click();
-    await page.getByLabel('发给总控').fill('我想建个官网');
+    await page.getByLabel('发给协调 Agent').fill('我想建个官网');
     await page.getByRole('button', { name: '发送' }).click();
-    await visible('收到。我已提交招聘和立项提议，等你在收件箱批准。');
+    await visible('收到。我已提交添加 Bot 和立项提议，等你在收件箱批准。');
     // 侧栏收件箱计数随新提议实时刷新
     await page.getByTestId('inbox-count').filter({ hasText: /收件箱\s*2/ }).waitFor();
     await page.getByRole('button', { name: '去收件箱审批 →' }).first().click();
@@ -254,7 +255,7 @@ async function run(): Promise<void> {
     const hire = page.locator('[data-testid="inbox-proposal"][data-proposal-kind="hire"]');
     await hire.getByRole('button', { name: '批准' }).click();
     await hire.waitFor({ state: 'detached' });
-    assert.ok(existsSync(path.join(companyDir, '.xkeel', 'employees', 'dev.yaml')), '批准招聘后写入员工配置');
+    assert.ok(existsSync(path.join(companyDir, '.xkeel', 'employees', 'dev.yaml')), '批准添加 Bot 后写入 Bot 配置');
     const project = page.locator('[data-testid="inbox-proposal"][data-proposal-kind="project"]');
     await project.getByRole('button', { name: '批准' }).click();
 
@@ -269,7 +270,7 @@ async function run(): Promise<void> {
     const form = question.getByTestId('question-form');
     // 选项按钮 + 员工推荐标记 + 推荐理由；没选择前不能提交
     const blue = form.getByRole('button', { name: /^蓝色/ });
-    await blue.getByText('员工推荐').waitFor();
+    await blue.getByText('Bot 推荐').waitFor();
     await form.getByText('推荐理由：品牌色').waitFor();
     assert.equal(await form.getByRole('button', { name: '提交答复' }).isDisabled(), true, '没选择前不能提交');
     await blue.click();
@@ -290,8 +291,8 @@ async function run(): Promise<void> {
     const kb = readdirSync(path.join(companyDir, 'knowledge')).filter((f) => f.endsWith('.md') && f !== 'README.md');
     assert.equal(kb.length, 2, '每个问题各沉淀一条知识');
     const entries = kb.map((f) => readFileSync(path.join(companyDir, 'knowledge', f), 'utf8')).join('\n=====\n');
-    assert.match(entries, /question: 首页用什么主色？[\s\S]*1\. 蓝色：沉稳，和 Logo 一致（员工推荐）[\s\S]*老板选择：蓝色，与员工推荐一致\n理由 \/ 补充：深一点/);
-    assert.match(entries, /question: 页脚要放备案号吗？[\s\S]*老板答复：要/);
+    assert.match(entries, /question: 首页用什么主色？[\s\S]*1\. 蓝色：沉稳，和 Logo 一致（Bot 推荐）[\s\S]*用户选择：蓝色，与 Bot 推荐一致\n理由 \/ 补充：深一点/);
+    assert.match(entries, /question: 页脚要放备案号吗？[\s\S]*用户答复：要/);
     assert.equal((entries.match(/scope: company/g) ?? []).length, 2);
 
     // 高危审批：先拒绝（附说明）再允许
@@ -331,7 +332,7 @@ async function run(): Promise<void> {
     // 主管验收、已完成的任务：审阅页只读（看得到改动，没有批注按钮和操作栏）
     await page.getByTestId('task-drawer').getByTestId('open-review').click();
     const ro = page.getByTestId('review-page');
-    await ro.getByTestId('review-readonly').filter({ hasText: '由主管验收' }).waitFor();
+    await ro.getByTestId('review-readonly').filter({ hasText: '由协调 Agent 验收' }).waitFor();
     await ro.getByTestId('diff-table').waitFor();
     assert.equal(await ro.locator('.ln-btn').count(), 0);
     assert.equal(await ro.getByTestId('review-bar').count(), 0);
@@ -346,10 +347,10 @@ async function run(): Promise<void> {
     const table = page.getByTestId('usage-table');
     await table.getByRole('row', { name: /stub-dev.*2\.0 万.*不提供金额/ }).waitFor();
     await table.getByRole('row', { name: /stub-chief/ }).waitFor();
-    await page.getByRole('button', { name: '按员工' }).click();
+    await page.getByRole('button', { name: '按 Bot' }).click();
     await table.getByRole('row', { name: /小开/ }).waitFor();
     await page.getByRole('button', { name: '按项目' }).click();
-    await table.getByRole('row', { name: /总控对话（不属于项目）/ }).waitFor();
+    await table.getByRole('row', { name: /协调 Agent 对话（不属于项目）/ }).waitFor();
     await table.getByRole('button', { name: '官网' }).waitFor();
     const ledger = d.store.usageTotals({});
     await page.getByTestId('usage-totals').filter({ hasText: `合计 ${ledger.turns} 个轮次` }).waitFor();
@@ -358,11 +359,11 @@ async function run(): Promise<void> {
     await page.goto(`${base}/#/plan/${planId}`);
     await page.getByRole('heading', { name: /官网首页/ }).waitFor();
     const planUsage = d.store.usageTotals({ planId });
-    assert.ok(planUsage.turns >= 3, '计划下至少有主管拆解、员工两轮');
+    assert.ok(planUsage.turns >= 3, '计划下至少有协调 Agent 拆解、Bot 两轮');
     await page.getByTestId('plan-usage').filter({ hasText: `本计划用量：${planUsage.turns} 个轮次` }).waitFor();
     await page.getByTestId('plan-tasks').getByText('写首页').click();
     const drawer = page.getByTestId('task-drawer');
-    await drawer.getByText('员工自述（未经核实）').waitFor();
+    await drawer.getByText('Bot 自述（未经核实）').waitFor();
     await drawer.getByText('首页写好了', { exact: true }).waitFor();
     await drawer.getByText('Daemon 实测').waitFor();
     // 拒绝说明作为拒绝理由回给员工（不记为老板指示）；事件流里能看到这次拒绝
@@ -389,7 +390,7 @@ async function run(): Promise<void> {
 
     // 已处理提议的 409 原因 + SSE 断线锁写与重连自动刷新
     await page.goto(`${base}/#/chat`);
-    await page.getByLabel('发给总控').fill('再建个官网');
+    await page.getByLabel('发给协调 Agent').fill('再建个官网');
     await page.getByRole('button', { name: '发送' }).click();
     for (let i = 0; i < 100 && d.store.listProposals('pending').length < 2; i++) await new Promise((r) => setTimeout(r, 50));
     assert.equal(d.store.listProposals('pending').length, 2);

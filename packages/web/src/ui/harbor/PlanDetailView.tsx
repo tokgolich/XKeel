@@ -118,8 +118,7 @@ export function PlanDetailView(props: { id: string; overview: Overview }) {
                     ) : null}
                   </h1>
                   <p>
-                    {plan.ctx.reviewer === 'boss' ? '老板直派' : `主管 ${project?.manager ?? ''} 统筹`} · 主管唤醒{' '}
-                    {plan.managerWakes} 次 · 创建于 {fmtTime(plan.createdAt)}
+                    {plan.ctx.reviewer === 'boss' ? '直接派活' : `协调 Agent ${project?.manager ?? ''} 统筹 · 唤醒 ${plan.managerWakes} 次`} · 创建于 {fmtTime(plan.createdAt)}
                   </p>
                 </div>
                 <div className="hb-wrap" style={{ gap: 8 }}>
@@ -160,7 +159,7 @@ export function PlanDetailView(props: { id: string; overview: Overview }) {
                   </div>
                   <div className="small">
                     来源信任为 <code>{plan.inputTrust}</code>：本计划全部任务已强制锁定受控沙箱（
-                    <code>guarded</code>），且禁止外部 MCP 员工认领。
+                    <code>guarded</code>），且禁止外部 MCP Bot 认领。
                   </div>
                 </div>
               ) : null}
@@ -199,7 +198,7 @@ export function PlanDetailView(props: { id: string; overview: Overview }) {
               <div className="hb-card hb-pad hb-stack" style={{ gap: 10 }}>
                 {plan.state === 'READY_FOR_BOSS' ? (
                   <div>
-                    <strong>所有可执行任务已就绪，等待老板确认本地合并</strong>
+                    <strong>所有可执行任务已就绪，等待你确认本地合并</strong>
                     <small style={{ display: 'block', marginTop: 3 }}>
                       {cancelledCount > 0
                         ? `本计划含 ${cancelledCount} 项已取消任务，合并预览将明确排除已取消任务的改动。`
@@ -286,7 +285,7 @@ export function PlanDetailView(props: { id: string; overview: Overview }) {
 
                 {tasks.length === 0 ? (
                   <div className="hb-card hb-empty">
-                    <p>{plan.state === 'PLANNING' ? '主管正在拆解任务…' : '该计划还没有任务。'}</p>
+                    <p>{plan.state === 'PLANNING' ? '协调 Agent 正在拆解任务…' : '该计划还没有任务。'}</p>
                   </div>
                 ) : (
                   <div className="hb-table-wrap">
@@ -684,14 +683,14 @@ function AddPlanTaskForm(props: {
         </label>
 
         <label className="hb-field">
-          <span>指派员工（可选）</span>
+          <span>指派 Bot（可选）</span>
           <select
-            aria-label="指派员工"
+            aria-label="指派 Bot"
             value={employeeId}
             disabled={pending}
             onChange={(e) => setEmployeeId(e.target.value)}
           >
-            <option value="">暂不指派（由主管安排）</option>
+            <option value="">暂不指派（由协调 Agent 安排）</option>
             {o.employees.map((e) => (
               <option key={e.id} value={e.id}>
                 {e.name}（{e.roleName}）

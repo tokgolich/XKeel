@@ -219,7 +219,7 @@ function RiskConsentApproveModal(props: ConsentModalProps) {
 
             {props.unsentCommentsCount > 0 ? (
               <div className="hb-consent-reason tone-gold">
-                还有 {props.unsentCommentsCount} 条草稿批注未发送。若直接验收通过，这些草稿不会发给员工返工。
+                还有 {props.unsentCommentsCount} 条草稿批注未发送。若直接验收通过，这些草稿不会发给 Bot 返工。
               </div>
             ) : null}
 
@@ -339,7 +339,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
           const readonlyReason = !canWrite
             ? '当前处于只读或断线状态，仅可查看代码改动与实测证据。'
             : task.ctx.reviewer !== 'boss'
-              ? '该任务由主管验收，此处仅提供改动与实测证据只读查看。'
+              ? '该任务由协调 Agent 验收，此处仅提供改动与实测证据只读查看。'
               : task.state !== 'REVIEWING'
                 ? `当前任务状态为「${STATE_LABEL[task.state] ?? task.state}」，下方保留历史改动与审阅批注（只读）。`
                 : null;
@@ -475,11 +475,11 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                     ) : null}
                     <span aria-hidden="true">·</span>
                     <span>
-                      员工 {employee?.name ?? task.employeeId ?? '未指派'}
+                      Bot {employee?.name ?? task.employeeId ?? '未指派'}
                       {employee?.adapter ? `（${employee.adapter}）` : ''}
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span>{task.ctx.reviewer === 'boss' ? '老板验收' : '主管验收'}</span>
+                    <span>{task.ctx.reviewer === 'boss' ? '由你验收' : '协调 Agent 验收'}</span>
                     {task.ctx.reworkCount > 0 ? (
                       <>
                         <span aria-hidden="true">·</span>
@@ -656,7 +656,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                         setFlashMessage(
                           decision === 'approve'
                             ? '验收已通过。'
-                            : '修改要求已发出，任务已退回员工继续处理。',
+                            : '修改要求已发出，任务已退回 Bot 继续处理。',
                         );
                       }}
                       onRefreshDiff={refreshAll}
@@ -913,7 +913,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                   {/* 4. 员工自述（与 Daemon 客观证据物理分隔，未经核实，纯文本渲染） */}
                   <section className="hb-untrusted-card" data-testid="evidence-self-report">
                     <div className="hb-untrusted-head">
-                      <span>员工自述（未经核实）</span>
+                      <span>Bot 自述（未经核实）</span>
                       <span className="hb-badge tone-gold">不可信文本</span>
                     </div>
                     <div className="hb-untrusted-body">
@@ -970,11 +970,11 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                           !selfReport.verification_notes &&
                           (!selfReport.changed_files || selfReport.changed_files.length === 0) &&
                           (!selfReport.evidence || selfReport.evidence.length === 0) ? (
-                            <div className="hb-fine">员工已返回结果，但未填写文字自述。</div>
+                            <div className="hb-fine">Bot 已返回结果，但未填写文字自述。</div>
                           ) : null}
                         </>
                       ) : (
-                        <div className="hb-fine">员工尚未提交结构化自述。</div>
+                        <div className="hb-fine">Bot 尚未提交结构化自述。</div>
                       )}
                     </div>
                   </section>

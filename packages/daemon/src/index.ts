@@ -170,7 +170,7 @@ const inside = (child: string, parent: string): boolean => {
 /** 运行态目录（含 daemon.token）与公司目录不能互相包含（公司模型修订 §3 约束） */
 export function assertSeparateDirs(dataDir: string, companyDir: string): void {
   if (inside(dataDir, companyDir) || inside(companyDir, dataDir)) {
-    throw new Error(`运行态目录 ${dataDir} 与公司目录 ${companyDir} 不能互相包含（运行态目录里有 Daemon 凭据，员工能读到公司目录）`);
+    throw new Error(`运行态目录 ${dataDir} 与工作区目录 ${companyDir} 不能互相包含（运行态目录里有 Daemon 凭据，Bot 能读到工作区目录）`);
   }
 }
 

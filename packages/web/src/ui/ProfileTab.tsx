@@ -29,8 +29,8 @@ interface ProfileData {
 
 const LABEL: Record<Kind, string> = { persona: '人设', memory: '工作记忆' };
 const HINT: Record<Kind, string> = {
-  persona: '这位员工是谁：风格、专长、口吻、习惯。每一轮工作都会带上；岗位职责和公司规矩优先。',
-  memory: '老板认可过的经验和偏好。每一轮工作都会带上；和任务说明冲突时以任务说明为准。',
+  persona: '这个 Bot 是谁：风格、专长、口吻、习惯。每一轮工作都会带上；岗位职责和工作区规矩优先。',
+  memory: '你认可过的经验和偏好。每一轮工作都会带上；和任务说明冲突时以任务说明为准。',
 };
 const count = (s: string) => [...s.trim()].length;
 export const profileKey = (employeeId: string) => `profile:${employeeId}`;

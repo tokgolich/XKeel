@@ -273,7 +273,7 @@ describe('定时自动化：触发', () => {
     // 总开关
     writeFileSync(path.join(t.fx.companyDir, '.xkeel', 'company.yaml'), 'name: 测试公司\nautomations:\n  enabled: false\n');
     assert.equal(t.config.reload(), true);
-    await assert.rejects(t.s.runNow('daily'), /公司已关闭全部自动化/);
+    await assert.rejects(t.s.runNow('daily'), /工作区已关闭全部自动化/);
     await t.s.setEnabled('daily', true);
     t.clock.now = NINE('2026-12-02') + 1000;
     await t.s.tick();

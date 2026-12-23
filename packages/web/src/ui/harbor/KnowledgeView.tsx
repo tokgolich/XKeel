@@ -73,14 +73,14 @@ export function KnowledgeView(props: KnowledgeViewProps) {
       <div className="hb-title hb-spread">
         <div>
           <h1>知识库</h1>
-          <p>公司章程、团队约定与项目资料；每条均保存在公司 Git 仓库并按作用范围自动注入对应员工上下文。</p>
+          <p>工作区章程、团队约定与项目资料；每条均保存在工作区 Git 仓库并按作用范围自动注入对应 Bot 上下文。</p>
         </div>
         <button
           type="button"
           className="hb-btn hb-btn-primary"
           data-testid="kb-new-btn"
           disabled={!canWrite}
-          title={canWrite ? '手动记录一条公司或项目知识' : '只读访问或离线状态已锁定写操作'}
+          title={canWrite ? '手动记录一条工作区或项目知识' : '只读访问或离线状态已锁定写操作'}
           onClick={() => setCreateOpen(true)}
         >
           <IconPlus size={15} />
@@ -94,7 +94,7 @@ export function KnowledgeView(props: KnowledgeViewProps) {
             {(
               [
                 ['all', `全部 (${counts.all})`],
-                ['company', `公司知识 (${counts.company})`],
+                ['company', `工作区知识 (${counts.company})`],
                 ['project', `项目知识 (${counts.project})`],
               ] as const
             ).map(([k, label]) => (
@@ -159,7 +159,7 @@ export function KnowledgeView(props: KnowledgeViewProps) {
                 const scopeLabel =
                   item.scope === 'project' && item.projectId
                     ? `项目 · ${projectNames.get(item.projectId) ?? item.projectId}`
-                    : '全公司';
+                    : '整个工作区';
                 return (
                   <button
                     key={item.id}
@@ -226,7 +226,7 @@ function KnowledgeReaderModal(props: {
 
   const e = props.entry;
   const scopeLabel =
-    e.scope === 'project' && e.projectId ? `项目 · ${props.projectNames.get(e.projectId) ?? e.projectId}` : '全公司';
+    e.scope === 'project' && e.projectId ? `项目 · ${props.projectNames.get(e.projectId) ?? e.projectId}` : '整个工作区';
 
   return (
     <dialog
@@ -377,7 +377,7 @@ function KnowledgeCreateModal(props: { readonly open: boolean; readonly overview
                 value={scope}
                 onChange={(e) => setScope(e.target.value as 'company' | 'project')}
               >
-                <option value="company">全公司知识（所有员工可见）</option>
+                <option value="company">工作区知识（所有 Bot 可见）</option>
                 {projects.length > 0 ? <option value="project">项目知识（仅关联项目可见）</option> : null}
               </select>
             </label>

@@ -310,7 +310,7 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
       return;
     }
     if (mode === 'direct' && !employeeId) {
-      setValidationError('单兵直派模式需要选择一位执行员工。');
+      setValidationError('直接派活模式需要选择一个执行 Bot。');
       return;
     }
     if (readiness && !readinessStale && readiness.blockers.length > 0) {
@@ -426,7 +426,7 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
                   onClick={() => setMode('plan')}
                 >
                   <IconWorkflow size={14} />
-                  主管拆解计划
+                  协调 Agent 拆解计划
                 </button>
                 <button
                   type="button"
@@ -437,7 +437,7 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
                   onClick={() => setMode('direct')}
                 >
                   <IconSend size={14} />
-                  单兵直派员工
+                  直接派给一个 Bot
                 </button>
               </div>
 
@@ -460,9 +460,9 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
 
                 {mode === 'direct' ? (
                   <label className="hb-field">
-                    <span>执行员工</span>
+                    <span>执行 Bot</span>
                     <select
-                      aria-label="执行员工"
+                      aria-label="执行 Bot"
                       data-testid="night-employee-select"
                       value={employeeId}
                       onChange={(e) => setEmployeeId(e.target.value)}
@@ -666,8 +666,8 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
           <div className="hb-spread">
             <small className="hb-fine">
               {mode === 'plan'
-                ? '提交后将创建计划、写入过夜设置并立即交由项目主管拆解。'
-                : `提交后将直接派发给「${selectedEmployee?.name ?? '所选员工'}」在独立 Worktree 执行。`}
+                ? '提交后将创建计划、写入过夜设置并立即交由协调 Agent 拆解。'
+                : `提交后将直接派发给「${selectedEmployee?.name ?? '所选 Bot'}」在独立 Worktree 执行。`}
             </small>
             <button
               type="button"
@@ -682,7 +682,7 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
                 : overnight
                   ? '确认发起过夜派发'
                   : mode === 'plan'
-                    ? '创建并交由主管拆解'
+                    ? '创建并交由协调 Agent 拆解'
                     : '确认直派任务'}
             </button>
           </div>

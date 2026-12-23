@@ -122,7 +122,7 @@ async function run(): Promise<void> {
   await createCompany({
     dir: companyDir,
     name: '屿光工作室',
-    mission: '真实数据驱动一人公司协作',
+    mission: '真实数据驱动协作',
     chief: { name: '小总', adapter: 'stub-chief' },
   });
   await writeCompanyFiles(
@@ -132,7 +132,7 @@ async function run(): Promise<void> {
       '.xkeel/employees/qa.yaml': 'id: qa\nname: 小测\nrole: developer\nadapter: stub-qa\ncapability_tags: [testing]\n',
       '.xkeel/projects/demo.yaml': `id: demo\nname: 核心平台\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
     },
-    '初始化 Harbor E2E 员工与项目',
+    '初始化 Harbor E2E Bot 与项目',
   );
 
   // StubAdapter：为直派任务产出真实 Git 改动文件（src/profile.ts）
@@ -158,7 +158,7 @@ async function run(): Promise<void> {
             type: 'completed',
             result: {
               status: 'completed',
-              summary: '已完成用户档案数据模型定义，等待老板核对审阅。',
+              summary: '已完成用户档案数据模型定义，等待核对审阅。',
               changed_files: ['src/profile.ts'],
               verification_notes: '已自查类型导出。',
               open_questions: [],
@@ -487,7 +487,7 @@ async function run(): Promise<void> {
   await quickInput.fill('待还原焦点草稿');
   assert.equal(
     await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
-    '快速向总控发消息',
+    '快速向协调 Agent 发消息',
     '打开设置前焦点应在工作台快速对话输入框',
   );
 
@@ -499,15 +499,15 @@ async function run(): Promise<void> {
   await settingsModal.getByTestId('settings-tab-company').click();
   const companyForm = settingsModal.getByTestId('settings-company-form');
   await companyForm.waitFor();
-  await companyForm.getByLabel('公司名称').fill('屿光 Harbor 工作室');
-  await companyForm.getByLabel('公司使命').fill('Harbor 真实联调验证通过');
+  await companyForm.getByLabel('工作区名称').fill('屿光 Harbor 工作室');
+  await companyForm.getByLabel('工作区说明').fill('Harbor 真实联调验证通过');
   await companyForm.getByTestId('settings-company-save').click();
   await companyForm.getByTestId('settings-company-saved').waitFor({ timeout: 15_000 });
 
   // 关闭设置弹窗并验证焦点自动还原到原页面输入框
   await page.keyboard.press('Escape');
   await settingsModal.waitFor({ state: 'hidden' });
-  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '快速向总控发消息');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '快速向协调 Agent 发消息');
   assert.equal(await quickInput.inputValue(), '待还原焦点草稿', '关闭设置后输入框草稿应保留');
 
   // 刷新页面验证 PATCH /api/company 真正落盘并持久化生效

@@ -87,14 +87,14 @@ describe('定时自动化（Chromium + 真实 Daemon）', () => {
 
 async function run(): Promise<void> {
   const repo = makeRepo(path.join(root, 'repo'));
-  await createCompany({ dir: companyDir, name: '自动化公司', mission: '验证定时自动化', chief: { name: '小总', adapter: 'stub-chief' } });
+  await createCompany({ dir: companyDir, name: '自动化工作区', mission: '验证定时自动化', chief: { name: '小总', adapter: 'stub-chief' } });
   await writeCompanyFiles(
     companyDir,
     {
       '.xkeel/employees/writer.yaml': 'id: writer\nname: 写手\nrole: developer\nadapter: stub-dev\n',
       '.xkeel/projects/notes.yaml': `id: notes\nname: 笔记库\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
     },
-    '准备员工与项目',
+    '准备 Bot 与项目',
   );
   const clock = { now: Date.parse('2026-12-07T00:30:00Z') }; // 上海周一 08:30
   d = await startDaemon({
@@ -128,7 +128,7 @@ async function run(): Promise<void> {
   await form.getByPlaceholder('daily-report').fill('daily');
   await form.getByPlaceholder('工作日日报').fill(`日报 ${XSS}`);
   await form.getByLabel('时区').fill('Asia/Shanghai');
-  await form.getByLabel('要员工做什么').fill('写日报到 reports/{{date}}.md');
+  await form.getByLabel('要 Bot 做什么').fill('写日报到 reports/{{date}}.md');
   const preview = form.getByTestId('automation-preview');
   await preview.getByText('工作日（周一至周五）09:00（Asia/Shanghai），接下来 5 次：').waitFor();
   assert.equal(await preview.locator('li').count(), 5);

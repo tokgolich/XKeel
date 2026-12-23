@@ -15,7 +15,7 @@ export class ApiError extends Error {
 
 const MESSAGES: Record<string, string> = {
   unauthenticated: '未登录：请用 Daemon 终端里的登录链接打开控制台',
-  boss_session_required: '只读访问：需要老板会话才能操作',
+  boss_session_required: '只读访问：需要登录后的浏览器才能操作',
   forbidden_origin: '请求来源不被信任',
   conflict: '状态已变化，请刷新后重试',
   setup_required: '还没有可用的工作区，请先选择一个目录',

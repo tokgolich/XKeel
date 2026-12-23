@@ -82,8 +82,8 @@ describe('规范化与答复', () => {
     const k = knowledgeOfAnswers(qs, [{ index: 0, option: 1, text: '赶时间' }, { index: 1, option: null, text: '先不做' }], '任务「支付」');
     assert.equal(k.length, 2);
     assert.equal(k[0]?.question, '新支付按钮怎么上线？');
-    assert.equal(k[0]?.answer, '可选方案：\n1. 放在开关后面：可随时关闭（员工推荐）\n2. 直接全量上线：最简单\n\n老板选择：直接全量上线，没有采纳员工推荐\n理由 / 补充：赶时间\n\n来源：任务「支付」');
-    assert.equal(k[1]?.answer, '老板答复：先不做\n\n来源：任务「支付」');
+    assert.equal(k[0]?.answer, '可选方案：\n1. 放在开关后面：可随时关闭（Bot 推荐）\n2. 直接全量上线：最简单\n\n用户选择：直接全量上线，没有采纳 Bot 推荐\n理由 / 补充：赶时间\n\n来源：任务「支付」');
+    assert.equal(k[1]?.answer, '用户答复：先不做\n\n来源：任务「支付」');
   });
 
   it('ask_boss 的问题：推荐人是主管；越界推荐当作没有推荐', () => {

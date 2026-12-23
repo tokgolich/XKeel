@@ -239,7 +239,7 @@ describe('升级链与防编造（公司模型修订 §7）', () => {
         worktreePath: null,
         verify: { passed: false },
       }),
-      ['员工没有给出任何依据（evidence 为空）：没有依据的结论应打回', '员工自述验证通过，但 Daemon 实测 verify_cmd 失败：自述与实测不符'],
+      ['Bot 没有给出任何依据（evidence 为空）：没有依据的结论应打回', 'Bot 自述验证通过，但 Daemon 实测 verify_cmd 失败：自述与实测不符'],
     );
     assert.deepEqual(
       evidenceSuspicions({
@@ -331,7 +331,7 @@ describe('公司模型闭环', () => {
     const h = await b.post(`/api/proposals/${hire.id}/decision`, { decision: 'approve', overrides: { model: 'stub-model-x' } });
     assert.equal(h.status, 200, JSON.stringify(h.json));
     assert.equal(b.d.config.snapshot.employees.get('res1')?.model, 'stub-model-x');
-    assert.match(git(b.companyDir, 'log', '-1', '--format=%s'), /招聘「调研一号」/);
+    assert.match(git(b.companyDir, 'log', '-1', '--format=%s'), /添加 Bot「调研一号」/);
     assert.equal((await b.post(`/api/proposals/${hire.id}/decision`, { decision: 'approve' })).status, 409, '同一提议只能决定一次');
 
     // 批准立项 → 托管工作区 + 项目 yaml + 计划进入 PLANNING → 总控（主管）拆解 → PLAN_PENDING
@@ -430,7 +430,7 @@ describe('公司模型闭环', () => {
               git(b.root, 'init', '-q');
               const r2 = await call(spec, 'propose_project', { project_id: 'x2', name: 'X', workspace: 'external', repo: b.root, reason: 'r' });
               assert.equal(r2.isError, true, '是 Git 仓库，但包含运行态目录和公司目录');
-              assert.match(r2.text, /包含 XKeel 运行态目录或公司目录/);
+              assert.match(r2.text, /包含 XKeel 运行态目录或工作区目录/);
               const ok = await call(spec, 'propose_project', { project_id: 'x3', name: 'X3', reason: '托管' });
               assert.equal(ok.isError, false, ok.text);
             },
@@ -642,9 +642,9 @@ describe('结构化提问选项（docs/20261203-结构化提问选项设计.md�
     assert.equal(files.length, 2);
     const kb = files.map((f) => readFileSync(path.join(b.companyDir, f), 'utf8'));
     assert.match(kb[0] as string, /question: 新支付按钮怎么上线？/);
-    assert.match(kb[0] as string, /1\. 放在开关后面：可随时关闭（员工推荐）/);
-    assert.match(kb[0] as string, /老板选择：直接全量上线，没有采纳员工推荐\n理由 \/ 补充：赶时间/);
-    assert.match(kb[1] as string, /question: 还要不要 iOS？[\s\S]*老板答复：先不做/);
+    assert.match(kb[0] as string, /1\. 放在开关后面：可随时关闭（Bot 推荐）/);
+    assert.match(kb[0] as string, /用户选择：直接全量上线，没有采纳 Bot 推荐\n理由 \/ 补充：赶时间/);
+    assert.match(kb[1] as string, /question: 还要不要 iOS？[\s\S]*用户答复：先不做/);
     assert.equal(git(b.companyDir, 'log', '-1', '--format=%s').includes('知识库'), true);
     await b.waitFor('交付', () => b.d.store.getTask(taskId)?.state === 'REVIEWING');
     assert.equal((await b.post(`/api/tasks/${taskId}/events`, { type: 'BOSS_ANSWERED', answers: [{ index: 0, option: 0 }] })).status, 409, '不在等待答复时拒绝');
@@ -719,7 +719,7 @@ describe('结构化提问选项（docs/20261203-结构化提问选项设计.md�
     assert.equal((await b.post(`/api/plans/${planId}/events`, { type: 'BOSS_ANSWERED', answers: [{ index: 0, option: 2 }] })).status, 400);
     const r = await b.post(`/api/plans/${planId}/events`, { type: 'BOSS_ANSWERED', answers: [{ index: 0, option: 1 }], saveToKb: true });
     assert.equal(r.status, 200, JSON.stringify(r.json));
-    assert.match(readFileSync(path.join(b.companyDir, r.json.knowledge.saved), 'utf8'), /老板选择：小程序，与主管推荐一致/);
+    assert.match(readFileSync(path.join(b.companyDir, r.json.knowledge.saved), 'utf8'), /用户选择：小程序，与协调 Agent 推荐一致/);
     await b.waitFor('计划完成', () => b.d.store.getPlan(planId)?.state === 'READY_FOR_BOSS', 30_000);
     assert.equal(b.dev.remainingScripts, 0);
   });
@@ -883,7 +883,7 @@ describe('员工人设与工作记忆（docs/20261203-员工人设与记忆设�
           {
             run: async (spec) => {
               assert.ok(spec.prompt.includes(PERSONA), spec.prompt);
-              assert.match(spec.prompt, /## 你的工作记忆[^\n]*\n- 提交信息用中文（\d{4}-\d{2}-\d{2}，老板手动记下）\n/);
+              assert.match(spec.prompt, /## 你的工作记忆[^\n]*\n- 提交信息用中文（\d{4}-\d{2}-\d{2}，手动记下）\n/);
               writeFileSync(path.join(spec.cwd, 'a.txt'), 'a\n');
             },
           },
@@ -921,7 +921,7 @@ describe('员工人设与工作记忆（docs/20261203-员工人设与记忆设�
     // 「记住」：审阅来源由服务端生成；别人的任务 → 400
     const rev = await b.post('/api/employees/dev/memory/items', { text: '改动前先跑测试', source: { kind: 'review', taskId } });
     assert.equal(rev.status, 201);
-    assert.match(rev.json.entry, /老板审阅任务「小改动」时记下/);
+    assert.match(rev.json.entry, /审阅任务「小改动」时记下/);
     assert.equal((await b.post('/api/employees/chief/memory/items', { text: 'x', source: { kind: 'review', taskId } })).status, 400);
     assert.equal((await b.post('/api/employees/dev/memory/items', { text: 'x', source: { kind: 'manual', note: '伪造来源' } })).status, 400);
 
@@ -934,7 +934,7 @@ describe('员工人设与工作记忆（docs/20261203-员工人设与记忆设�
 
     // 历史、查看旧版、恢复
     const prof = await b.get('/api/employees/dev/profile');
-    assert.deepEqual(prof.memory.history.map((h: any) => h.message), ['记忆：dev +1 条（老板审阅任务「小改动」时记下）', '记忆：dev +1 条（老板手动记下）']);
+    assert.deepEqual(prof.memory.history.map((h: any) => h.message), ['记忆：dev +1 条（审阅任务「小改动」时记下）', '记忆：dev +1 条（手动记下）']);
     const first = prof.memory.history[1].sha;
     assert.match((await b.get(`/api/employees/dev/memory/versions/${first}`)).text, /^- 提交信息用中文/);
     const restored = await b.post('/api/employees/dev/memory/restore', { sha: first });

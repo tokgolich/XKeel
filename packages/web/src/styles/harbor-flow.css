@@ -1287,3 +1287,41 @@
     gap: 6px;
   }
 }
+
+/* 空首页的两个开始入口 */
+.xkharbor .hb-start {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 14px;
+  margin: 18px 0 12px;
+}
+
+.xkharbor .hb-start-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  height: auto;
+  padding: 22px;
+  border: 1px solid var(--hb-line);
+  border-radius: var(--hb-curve);
+  background: var(--hb-panel);
+  text-align: left;
+  white-space: normal;
+}
+
+.xkharbor .hb-start-card:hover:not(:disabled) {
+  border-color: var(--hb-green);
+}
+
+.xkharbor .hb-start-card svg {
+  color: var(--hb-green);
+}
+
+.xkharbor .hb-start-card strong {
+  font-size: 16px;
+}
+
+.xkharbor .hb-start-card small {
+  color: var(--hb-dim);
+}

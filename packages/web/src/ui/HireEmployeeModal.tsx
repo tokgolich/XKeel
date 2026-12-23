@@ -379,7 +379,7 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
                     <div className="ide-mcp-meta">
                       <IconShieldCheck size={14} />
                       <span className="small">
-                        通过 <code>{mcpInfo?.endpoint ?? 'http://127.0.0.1/mcp/client'}</code> 零命令行接入 · 开放 {mcpInfo?.tools.length ?? 9} 项受控工具（含 DAG 认领与交卷，高危审批仍由老板把关）
+                        通过 <code>{mcpInfo?.endpoint ?? 'http://127.0.0.1/mcp/client'}</code> 零命令行接入 · 开放 {mcpInfo?.tools.length ?? 9} 项受控工具（含 DAG 认领与交卷，高危审批仍由你把关）
                       </span>
                     </div>
                     <button
@@ -447,12 +447,12 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
                   type="button"
                   className="link small"
                   onClick={() => {
-                    setDraft(chiefId, `我想招聘一位${name ? `「${name}」` : ''}（${selectedId === 'custom' ? '自定义岗位' : presets.find((x) => x.id === selectedId)?.title ?? role}）`);
+                    setDraft(chiefId, `我想添加一个 Bot：${name ? `「${name}」` : ''}（${selectedId === 'custom' ? '自定义岗位' : presets.find((x) => x.id === selectedId)?.title ?? role}）`);
                     props.onClose();
                     go({ view: 'bot', id: chiefId });
                   }}
                 >
-                  改为让总控提议招聘 →
+                  改为让协调 Agent 提议添加 Bot →
                 </button>
               ) : <span />}
               <div className="row" style={{ margin: 0 }}>

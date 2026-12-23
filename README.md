@@ -3,13 +3,13 @@
 > 睡前派活，醒来验收：本机多 Agent 无人值守协作与编排——默认模式下改动不越界，交付带证据。  
 > *(Recruit your local AI agents into a one-person company — safe by default, built to run overnight.)*
 
-**XKeel** 是一个面向个人开发者的本机多 Agent 协作编排与总控台：支持把本地 Agent 工具（Claude Code、Codex、Antigravity 等）组织成团队，通过极简 CLI 或 Web/桌面控制台派发任务，在独立 Git Worktree、OS 级硬沙箱与零信任风控审批防线下无人值守运行，早晨集中审阅 Diff 与验证证据后合并。
+**XKeel** 是一个面向个人开发者的本机多 Agent 协作编排控制台：支持把本地 Agent 工具（Claude Code、Codex、Antigravity 等）组织成团队，通过极简 CLI 或 Web/桌面控制台派发任务，在独立 Git Worktree、OS 级硬沙箱与零信任风控审批防线下无人值守运行，早晨集中审阅 Diff 与验证证据后合并。
 
 ---
 
 ## 快速上手（M1 过夜续航与 `xkeel` CLI）
 
-首次在任意 Git 仓库中直接运行 `xkeel run` 即可开工：CLI 按 `XKEEL_COMPANY_DIR` → `<dataDir>/last-company-dir` → `~/XKeel/company` 自动复用已有公司或静默初始化（若目标目录已被非 XKeel 文件占用或当前运行中的 Daemon 指向其他公司，会直接报错不静默覆盖），并由轻量监督进程 `xkeel-supervisor` 后台拉起与保活 Daemon（所有启动入口含 `npm run daemon`、CLI 监督与桌面壳均强制启用 `--disable-sigusr1`）。
+首次在任意 Git 仓库中直接运行 `xkeel run` 即可开工：CLI 按 `XKEEL_COMPANY_DIR` → `<dataDir>/last-company-dir` → `~/XKeel/company` 自动复用已有工作区或静默初始化（若目标目录已被非 XKeel 文件占用或当前运行中的 Daemon 指向其他工作区，会直接报错不静默覆盖），并由轻量监督进程 `xkeel-supervisor` 后台拉起与保活 Daemon（所有启动入口含 `npm run daemon`、CLI 监督与桌面壳均强制启用 `--disable-sigusr1`）。
 
 ```bash
 # 1. 普通沙箱派活 / 过夜续航派活（开启 macOS 防休眠守护、两阶段就绪检查与限流/崩溃断点续跑）
@@ -22,7 +22,7 @@ xkeel status [planId] [--json]
 # 3. 查看任务相对集成分支的改动
 xkeel diff <taskId> [--stat]
 
-# 4. 只读查看待老板审批事项与控制台纯锚点链接（不返回登录链接、不在 CLI 执行高危放行）
+# 4. 只读查看待你审批的事项与控制台纯锚点链接（不返回登录链接、不在 CLI 执行高危放行）
 xkeel approve [id]
 ```
 
@@ -36,9 +36,9 @@ xkeel approve [id]
 |---|---|
 | `guarded`（默认） | 受控沙箱：外层 OS 沙箱（macOS Seatbelt 加固：禁跨进程信号、禁 `launchctl`/`open`/`osascript` 及 LaunchServices/launchd Mach 服务、默认全拒非白名单 Unix Socket）+ 独立 Worktree + 全量风控审批。 |
 | `auto_in_sandbox` | 沙箱免打扰（仅 OS 沙箱可用时允许，可在项目 YAML 配置）：外层 OS 沙箱保持开启；仅当无 `HARD_DENY` 且全部命中规则均在允许降噪集（无符号链接/无变量/无花括号的 Worktree 内单段 `rm`，或显式命中 `sandbox.extraRead` 正向白名单的外部只读）时免审批。 |
-| `unsandboxed` | 项目级无沙箱（绝不写入业务仓库 YAML，仅由老板经控制台 Cookie 写入本机 Daemon SQLite）：关闭外层 OS 沙箱但保留审批桥拦截全部 `HARD_DENY`，并强制配套 4 项防护：<br>1. 绑定本机硬件指纹 + 仓库真实路径 + 脱敏 Git remote；<br>2. **30 天绝对租期 + 14 天不活跃回落**（仅控制台 Cookie 批准计划或显式续期刷新，CLI/自动化不刷新）+ 新增本地发布 tag 或 CI/CD 部署文件变更自动回落；<br>3. 计划级输入来源取严（`untrusted_external` 或来源不明整盘锁死 `guarded` 且禁外部 MCP 认领）；<br>4. 运行前后主仓关键 `.git/config`、hooks、`packed-refs` 与受保护分支事后核对，发现异常立即**冻结计划**并推送收件箱待核查解冻。 |
+| `unsandboxed` | 项目级无沙箱（绝不写入业务仓库 YAML，仅由你经控制台 Cookie 写入本机 Daemon SQLite）：关闭外层 OS 沙箱但保留审批桥拦截全部 `HARD_DENY`，并强制配套 4 项防护：<br>1. 绑定本机硬件指纹 + 仓库真实路径 + 脱敏 Git remote；<br>2. **30 天绝对租期 + 14 天不活跃回落**（仅控制台 Cookie 批准计划或显式续期刷新，CLI/自动化不刷新）+ 新增本地发布 tag 或 CI/CD 部署文件变更自动回落；<br>3. 计划级输入来源取严（`untrusted_external` 或来源不明整盘锁死 `guarded` 且禁外部 MCP 认领）；<br>4. 运行前后主仓关键 `.git/config`、hooks、`packed-refs` 与受保护分支事后核对，发现异常立即**冻结计划**并推送收件箱待核查解冻。 |
 
-- **过夜续航保障**：活跃过夜计划期间自动开启 macOS `caffeinate` 防休眠；两阶段就绪检查（派发前环境/登录/租期覆盖检查 + 开跑前基线 `verify_cmd` 强制在 `guarded` 沙箱与临时 Worktree 试跑）；员工与主管全链路限流冷却（限流退避覆盖 5 小时以上，与崩溃/网络重试计数彻底分离，账单错误不重试）；崩溃恢复前核对子进程组启动时间与命令特征防 PID 复用误杀；单分支挂起/失败不拖死同计划内无关并行分支。
+- **过夜续航保障**：活跃过夜计划期间自动开启 macOS `caffeinate` 防休眠；两阶段就绪检查（派发前环境/登录/租期覆盖检查 + 开跑前基线 `verify_cmd` 强制在 `guarded` 沙箱与临时 Worktree 试跑）；Bot 与协调 Agent 全链路限流冷却（限流退避覆盖 5 小时以上，与崩溃/网络重试计数彻底分离，账单错误不重试）；崩溃恢复前核对子进程组启动时间与命令特征防 PID 复用误杀；单分支挂起/失败不拖死同计划内无关并行分支。
 - **已知边界（如实声明）**：未接入出网域名白名单代理前，`guarded`/`auto_in_sandbox` 不防具备 Bash 混淆能力的恶意 Prompt 经合法出网渠道外泄 Agent 凭据；`unsandboxed` 不承诺进程级硬隔离，仅用于完全信任的个人本地实验项目；非 macOS 环境当前无等价外层 Seatbelt 沙箱与 `caffeinate` 防休眠。
 
 ---

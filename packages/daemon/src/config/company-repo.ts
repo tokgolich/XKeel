@@ -37,7 +37,7 @@ export interface CreateCompanyInput {
 export async function createCompany(input: CreateCompanyInput): Promise<CompanySnapshot> {
   const dir = path.resolve(input.dir);
   const cfg = path.join(dir, '.xkeel');
-  if (existsSync(path.join(cfg, 'company.yaml'))) throw new Error(`${dir} 已经是一家公司（存在 .xkeel/company.yaml）`);
+  if (existsSync(path.join(cfg, 'company.yaml'))) throw new Error(`${dir} 已经是一个 XKeel 工作区（存在 .xkeel/company.yaml）`);
   if (existsSync(dir) && readdirSync(dir).filter((f) => f !== '.DS_Store').length) throw new Error(`${dir} 不是空目录`);
 
   mkdirSync(path.join(cfg, 'roles'), { recursive: true });
@@ -54,12 +54,12 @@ export async function createCompany(input: CreateCompanyInput): Promise<CompanyS
     toYaml({ id: 'chief', name: input.chief.name, role: 'chief', adapter: input.chief.adapter, ...(input.chief.model ? { model: input.chief.model } : {}) }),
   );
   writeFileSync(path.join(cfg, 'projects', '.gitkeep'), '');
-  writeFileSync(path.join(dir, 'knowledge', 'README.md'), '# 公司知识库\n\n老板回答过的问题会自动沉淀到这里，员工和总控遇到同类问题时先查这里。只有老板可以修改。\n');
+  writeFileSync(path.join(dir, 'knowledge', 'README.md'), '# 工作区知识库\n\n回答过的问题会自动沉淀到这里，Bot 遇到同类问题时先查这里。只有用户可以修改。\n');
   writeFileSync(path.join(dir, '.gitignore'), '# 托管工作区各自是独立的 Git 仓库\nworkspaces/\n.DS_Store\n');
 
   const snap = loadCompanyConfig(dir);
   await runGit(['init', '-q', '-b', 'main'], { cwd: dir });
-  await commitAll(dir, `创建公司「${input.name}」`);
+  await commitAll(dir, `创建工作区「${input.name}」`);
   return snap;
 }
 

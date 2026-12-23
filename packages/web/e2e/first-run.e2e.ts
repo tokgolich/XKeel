@@ -1,8 +1,9 @@
 /**
- * 首次使用（规格 20261223-bot-first-workspace AC-1 / 2 / 3 / 6 / 7 / 8）：真实 Daemon + 真实 Git + Chromium，工具用替身（零 Token）。
+ * 首次使用（规格 20261223-bot-first-workspace AC-1 / 2 / 3 / 6 / 7 / 8 / 15 / 16 / 18）：真实 Daemon + 真实 Git + Chromium，工具用替身（零 Token）。
  * 1. 全新环境直接进 Bot 对话 → 只填名字添加 Bot → 无协调 Agent 建项目与直派 → 启用 / 停用协调 Agent；
- * 2. 没有工具：能进控制台、不能发送，装好后「重新检测」即可开始；
- * 3. 默认目录被占用：换目录继续，原目录不动。
+ * 2. 全新环境 → 首页选仓库 → 对话 → 任务卡 → 执行 → 验收 → 合并，全程没有协调 Agent、没有旧词；
+ * 3. 没有工具：能进控制台、不能发送，装好后「重新检测」即可开始；
+ * 4. 默认目录被占用：换目录继续，原目录不动。
  */
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -15,7 +16,8 @@ import { chromium, type Browser, type Page } from '@playwright/test';
 import { StubAdapter, type AdapterCapabilities, type AgentRuntimeAdapter, type StubScript } from '@xkeel/core';
 
 import { startDaemon, type DaemonOptions, type RunningDaemon } from '../../daemon/src/index.ts';
-import { makeRepo } from '../../daemon/test/helpers.ts';
+import { git, makeRepo } from '../../daemon/test/helpers.ts';
+import { drafts } from './draft-stub.ts';
 
 const WEB_DIST = fileURLToPath(new URL('../dist', import.meta.url));
 const SHOTS = process.env.XKEEL_E2E_SHOTS ?? null;
@@ -67,6 +69,16 @@ const shot = async (p: Page, name: string): Promise<void> => {
   await p.screenshot({ path: path.join(SHOTS, `${name}.png`) });
 };
 
+/** 页面上看得见的文字、提示与输入框占位都不含旧词 */
+async function noOldTerms(p: Page, where: string): Promise<void> {
+  const found = await p.evaluate(() => {
+    const texts = [document.body.innerText];
+    for (const el of document.querySelectorAll('[title],[aria-label],[placeholder]')) for (const a of ['title', 'aria-label', 'placeholder']) texts.push(el.getAttribute(a) ?? '');
+    return texts.flatMap((t) => t.split('\n')).filter((l) => /公司|员工|总控|老板|招募/.test(l));
+  });
+  assert.deepEqual(found, [], `${where} 出现旧词`);
+}
+
 async function checked(fn: () => Promise<void>): Promise<void> {
   try {
     await fn();
@@ -88,7 +100,7 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
         companyDir,
         tools: [tool('stub-a'), tool('stub-b')],
         adapters: new Map<string, AgentRuntimeAdapter>([
-          ['stub-a', new StubAdapter([says('你好，我在。'), says('收到第二句。'), work])],
+          ['stub-a', new StubAdapter([says('你好，我在。'), work, says('收到第二句。')])],
           // 协调 Agent：拆解停在半路，放行后以失败收场
           ['stub-b', new StubAdapter([{ steps: [{ run: () => planning }] }])],
         ]),
@@ -105,18 +117,28 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
       await page.getByRole('button', { name: '发送', exact: true }).click();
       await page.getByText('你好，我在。').first().waitFor();
 
-      // 首页输入框发给最近聊过的 Bot
+      // AC-16：还没有项目和任务时，首页只有两个开始入口，没有空的协作图和统计
       await page.getByTestId('nav-home').click();
-      const quick = page.getByTestId('home-quick-chat');
-      await quick.getByLabel('快速向 Bot 发消息').fill('第二句');
-      await quick.getByRole('button', { name: /发送/ }).click();
-      await page.getByText('收到第二句。').first().waitFor();
-      assert.match(page.url(), /#\/bot\/stub-a/);
+      const start = page.getByTestId('home-start');
+      await start.waitFor();
+      assert.deepEqual(await start.locator('button strong').allInnerTexts(), ['和 Bot 对话', '选择仓库']);
+      assert.equal(await page.getByTestId('home-quick-chat').count(), 0);
+      assert.equal(await page.getByRole('heading', { name: '协作现场' }).count(), 0);
+      await noOldTerms(page, '空首页');
+      await shot(page, 'home-empty');
+      await page.setViewportSize({ width: 375, height: 800 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, '手机宽度不横向溢出');
+      await shot(page, 'home-empty-mobile');
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await start.getByRole('button', { name: /和 Bot 对话/ }).click();
+      await page.getByLabel(`发给${first.name}`).waitFor();
 
+      await noOldTerms(page, '首次对话');
       // AC-8：只填名字就能添加，ID 自动生成且不冲突，直接进入对话
       await page.getByTestId('topbar-create-btn').click();
       await page.getByTestId('create-item-hire').click();
       await page.getByLabel('名字', { exact: true }).fill('小助手');
+      await noOldTerms(page, '添加 Bot');
       await shot(page, 'add-bot');
       await page.getByTestId('hire-submit').click();
       await page.getByLabel('发给小助手').waitFor();
@@ -126,17 +148,17 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
       await page.getByTestId('topbar-create-btn').click();
       await page.getByTestId('create-item-project').click();
       const pm = page.getByTestId('global-create-project-modal');
-      assert.equal(await pm.getByLabel('项目主管').inputValue(), '');
+      assert.equal(await pm.getByLabel('协调 Agent').inputValue(), '');
       await pm.getByLabel('项目 ID').fill('demo');
       await pm.getByLabel('项目名称').fill('演示');
       await pm.getByRole('button', { name: /关联/ }).or(pm.getByRole('tab', { name: /关联/ })).click();
       await pm.getByLabel('本地仓库绝对路径').fill(repo);
       await pm.locator('button[type=submit]').click();
-      await page.getByText(/无主管，直接派活/).first().waitFor();
+      await page.getByText(/没有协调 Agent，直接派活/).first().waitFor();
       await page.getByTestId('topbar-create-btn').click();
       await page.getByTestId('create-item-dispatch').click();
       const direct = page.getByTestId('global-dispatch-modal');
-      await direct.getByLabel('指派员工').selectOption('stub-a');
+      await direct.getByLabel('指派 Bot').selectOption('stub-a');
       await direct.getByLabel('任务标题').fill('写个文件');
       await direct.getByLabel('任务说明').fill('写 HELLO.md');
       await direct.locator('button[type=submit]').click();
@@ -147,8 +169,38 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
       for (let i = 0; i < 200 && taskState() !== 'REVIEWING'; i++) await new Promise((r) => setTimeout(r, 50));
       assert.equal(taskState(), 'REVIEWING', '直派任务执行完，等用户验收');
       await page.getByTestId('task-modal').waitFor();
+      await page.getByTestId('task-modal').getByText('Bot 自述（未经核实）').waitFor();
+      await noOldTerms(page, '任务详情');
       await page.keyboard.press('Escape');
       await page.getByTestId('task-modal').waitFor({ state: 'hidden' });
+
+      // AC-15：没有协调 Agent 时走一遍各页面和全部设置，不出现旧词；岗位模板与用户内容除外
+      const taskId = d.store.listTasks(directPlan.id)[0]?.id as string;
+      for (const hash of ['home', 'inbox', 'projects', 'project/demo', 'board', `plan/${directPlan.id}`, 'flow', 'schedule', 'night', 'files', `review/${taskId}`, 'team', 'profile/stub-a', 'kb', 'auto', 'usage', 'tools', 'trust', 'activity', 'bot/stub-a']) {
+        await page.goto(`${new URL(page.url()).origin}/#/${hash}`);
+        await page.waitForLoadState('networkidle', { timeout: 1_000 }).catch(() => undefined);
+        await noOldTerms(page, `#/${hash}`);
+      }
+      await page.keyboard.press('ControlOrMeta+,');
+      const settings = page.getByTestId('settings-modal');
+      const tabs = await settings.locator('[data-testid^="settings-tab-"]').all();
+      assert.ok(tabs.length >= 5);
+      for (const tab of tabs) {
+        await tab.click();
+        await noOldTerms(page, `设置 · ${await tab.innerText()}`);
+      }
+      await page.getByTestId('settings-close-btn').click();
+
+      // 已有任务时首页照常展示；输入框发给最近聊过的 Bot
+      await page.getByTestId('nav-home').click();
+      await page.getByRole('heading', { name: '协作现场' }).waitFor();
+      assert.equal(await page.getByTestId('home-start').count(), 0);
+      await shot(page, 'home-with-task');
+      const quick = page.getByTestId('home-quick-chat');
+      await quick.getByLabel('快速向 Bot 发消息').fill('第二句');
+      await quick.getByRole('button', { name: /发送/ }).click();
+      await page.getByText('收到第二句。').first().waitFor();
+      assert.match(page.url(), /#\/bot\/stub-a/);
       await page.getByTestId('topbar-create-btn').click();
       await page.getByTestId('create-item-plan').click();
       const plan = page.getByTestId('global-plan-modal');
@@ -197,6 +249,73 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
       await page.getByTestId('coordinator-disable').click();
       await toggle.filter({ hasText: '启用' }).waitFor();
       assert.deepEqual([...d.config.snapshot.employees.values()].filter((e) => !e.archived).map((e) => e.id).sort(), ['stub-a', 'stub-a-2'], '其他 Bot 不受影响');
+    }),
+  );
+
+  it('AC-18：首页选仓库 → 对话 → 任务卡 → 执行 → 验收 → 合并，全程没有协调 Agent', { timeout: 90_000 }, () =>
+    checked(async () => {
+      const repo = makeRepo(path.join(root, 'full', 'my-app'));
+      const { page, d } = await open('full', {
+        companyDir: path.join(root, 'full', 'home', 'company'),
+        tools: [tool('stub-a')],
+        adapters: new Map<string, AgentRuntimeAdapter>([['stub-a', new StubAdapter([drafts('写问候', '写 HELLO.md'), work])]]),
+      });
+      await page.getByText(/还没有对话：可以直接问/).waitFor();
+      await page.getByTestId('nav-home').click();
+      await page.getByTestId('home-start').getByRole('button', { name: /选择仓库/ }).click();
+      await page.getByLabel('本机仓库路径').fill(path.join(root, 'nope'));
+      await page.getByRole('button', { name: '使用这个仓库' }).click();
+      await page.getByRole('alert').filter({ hasText: '不存在' }).waitFor();
+      await noOldTerms(page, '仓库错误提示');
+      await page.getByLabel('本机仓库路径').fill(repo);
+      await page.getByRole('button', { name: '使用这个仓库' }).click();
+
+      // 选好就进入对话，并且已经关联这个仓库
+      const bot = d.config.snapshot.employees.get('stub-a');
+      await page.getByLabel(`发给${bot?.name}`).fill('写个问候');
+      await page.waitForFunction(() => document.querySelector<HTMLSelectElement>('select[aria-label="关联项目"]')?.value === 'my-app');
+      await page.getByRole('button', { name: '发送', exact: true }).click();
+      const card = page.getByTestId('task-draft');
+      await card.getByLabel('任务卡标题').waitFor();
+      assert.equal(await card.getByLabel('任务卡项目').inputValue(), 'my-app');
+      await noOldTerms(page, '任务卡');
+      await card.getByRole('button', { name: '开始', exact: true }).click();
+      const messages = page.getByTestId('chat-messages');
+      await messages.getByText(/任务「写问候」：已交付，等你验收/).waitFor();
+      await noOldTerms(page, '交付后的对话');
+      await messages.getByTestId('card-review').click();
+
+      await page.getByTestId('review-approve-btn').click();
+      const consent = page.getByTestId('review-consent-checkbox');
+      await consent.waitFor();
+      await noOldTerms(page, '验收确认');
+      await consent.locator('input').check();
+      await page.getByTestId('review-consent-confirm').click();
+      const plan = d.store.listPlans()[0];
+      assert.ok(plan);
+      const until = async (state: string) => {
+        for (let i = 0; i < 200 && d.store.getPlan(plan.id)?.state !== state; i++) await new Promise((r) => setTimeout(r, 50));
+        assert.equal(d.store.getPlan(plan.id)?.state, state);
+      };
+      await until('READY_FOR_BOSS');
+      await page.goto(`${new URL(page.url()).origin}/#/plan/${plan.id}`);
+      await page.getByTestId('plan-open-merge-btn').click();
+      const merge = page.getByTestId('merge-confirm-modal');
+      await merge.getByTestId('merge-total-files').getByText('HELLO.md').waitFor();
+      await noOldTerms(page, '合并确认');
+      // 项目没有验证命令：必须先确认知悉未验证
+      assert.equal(await merge.getByTestId('merge-confirm-submit').isDisabled(), true);
+      await merge.getByTestId('merge-unverified-box').locator('input[type="checkbox"]').check();
+      // 用户的仓库正停在目标分支上：XKeel 不动它，按页面给的命令自己合并后再确认
+      await merge.getByTestId('merge-cannot-ff').getByText('XKeel 不会改动你的工作区').waitFor();
+      const command = await merge.getByTestId('merge-cannot-ff').locator('code').innerText();
+      assert.match(command, /^git merge xkeel\/plan-[0-9a-f-]+$/);
+      git(repo, ...command.split(' ').slice(1));
+      await merge.getByTestId('merge-confirm-submit').click();
+      await merge.waitFor({ state: 'hidden' });
+      await until('MERGED');
+      assert.equal(existsSync(path.join(repo, 'HELLO.md')), true, '合并进用户的仓库');
+      assert.equal(d.config.snapshot.company.chief ?? null, null);
     }),
   );
 

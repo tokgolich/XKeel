@@ -238,7 +238,7 @@ export function DeliverablesView({ overview }: DeliverablesViewProps) {
                 <p>
                   {filtered
                     ? '可以切换其他状态或清空项目筛选，查看全部历史交付记录。'
-                    : '员工完成任务并产出改动后，这里会自动汇总文件规模、基线验证与 Daemon 核对疑点。'}
+                    : 'Bot 完成任务并产出改动后，这里会自动汇总文件规模、基线验证与 Daemon 核对疑点。'}
                 </p>
                 <div className="hb-wrap" style={{ justifyContent: 'center', marginTop: 14, gap: 8 }}>
                   {filtered ? (
@@ -313,7 +313,7 @@ export function DeliverablesView({ overview }: DeliverablesViewProps) {
                             {item.adapter ? `（${item.adapter}）` : ''}
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span>{item.reviewer === 'boss' ? '老板验收' : '主管验收'}</span>
+                          <span>{item.reviewer === 'boss' ? '由你验收' : '协调 Agent 验收'}</span>
                           <span aria-hidden="true">·</span>
                           <span className="hb-tabular">{fmtTime(item.updatedAt)}</span>
                         </div>

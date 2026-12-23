@@ -78,7 +78,7 @@ export function ProfileView(props: ProfileViewProps) {
               返回团队
             </button>
           </div>
-          <ErrorBox message={`员工「${id}」不存在或已归档`} />
+          <ErrorBox message={`Bot「${id}」不存在或已归档`} />
         </div>
       </div>
     );
@@ -108,7 +108,7 @@ export function ProfileView(props: ProfileViewProps) {
             <div className="hb-fill">
               <div className="hb-row" style={{ gap: 8, flexWrap: 'wrap' }}>
                 <h1>{emp.name}</h1>
-                {isChief ? <span className="hb-badge tone-green">总控</span> : <span className="hb-badge tone-dim">{emp.roleName}</span>}
+                {isChief ? <span className="hb-badge tone-green">协调 Agent</span> : <span className="hb-badge tone-dim">{emp.roleName}</span>}
                 {mcp ? (
                   <span className="hb-badge tone-cold">
                     <IconPlug size={11} />
@@ -144,7 +144,7 @@ export function ProfileView(props: ProfileViewProps) {
         </div>
       </div>
 
-      <div className="hb-tabs" role="tablist" aria-label="员工档案分区">
+      <div className="hb-tabs" role="tablist" aria-label="Bot 档案分区">
         {PROFILE_TABS.map(([k, label]) => (
           <button
             key={k}
@@ -168,7 +168,7 @@ export function ProfileView(props: ProfileViewProps) {
             {(d) => <ThreadsTab employeeId={emp.id} threads={d.threads} current={primaryThread?.id ?? null} />}
           </Loadable>
         ) : (
-          <Loadable entry={ws} label="员工档案" retry={() => cache.invalidate(wsKey)}>
+          <Loadable entry={ws} label="Bot 档案" retry={() => cache.invalidate(wsKey)}>
             {(w) =>
               tab === 'overview' ? (
                 <OverviewTab w={w} onArchived={() => go({ view: 'team' })} />

@@ -119,19 +119,21 @@ export function knowledgeOfAnswers(questions: readonly NormalizedQuestion[], ans
   checkAnswers(questions, answers);
   return answers.map((a) => {
     const q = questions[a.index] as NormalizedQuestion;
+    // 知识库会显示给用户：用界面上的叫法
+    const by = q.recommender === '主管' ? '协调 Agent ' : ' Bot ';
     const lines: string[] = [];
     if (q.options.length) {
       lines.push('可选方案：');
-      q.options.forEach((o, i) => lines.push(`${i + 1}. ${o.label}${o.detail ? `：${o.detail}` : ''}${q.recommended === i ? `（${q.recommender}推荐）` : ''}`));
+      q.options.forEach((o, i) => lines.push(`${i + 1}. ${o.label}${o.detail ? `：${o.detail}` : ''}${q.recommended === i ? `（${by.trim()} 推荐）` : ''}`));
       lines.push('');
     }
     if (a.option !== null) {
       const o = q.options[a.option] as { label: string };
-      const agree = q.recommended === null ? '' : q.recommended === a.option ? `，与${q.recommender}推荐一致` : `，没有采纳${q.recommender}推荐`;
-      lines.push(`老板选择：${o.label}${agree}`);
+      const agree = q.recommended === null ? '' : q.recommended === a.option ? `，与${by}推荐一致` : `，没有采纳${by}推荐`;
+      lines.push(`用户选择：${o.label}${agree}`);
       if (a.text) lines.push(`理由 / 补充：${a.text}`);
     } else {
-      lines.push(`老板答复：${a.text ?? ''}`);
+      lines.push(`用户答复：${a.text ?? ''}`);
     }
     lines.push('', `来源：${source}`);
     return { question: q.question, answer: lines.join('\n') };

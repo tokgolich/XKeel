@@ -625,8 +625,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
   // 老板直接添加 Bot：只有工具和名字必填，id 自动分配、岗位默认通用 Bot（原子写入 .xkeel/employees/<id>.yaml + 可选人设 <id>.md 并提交公司 Git）
   const DirectHireBody = z
     .object({
-      employee_id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, '员工 ID 只允许小写字母、数字与连字符').optional(),
-      name: z.string().trim().min(1, '请填写员工姓名').max(100),
+      employee_id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, 'Bot ID 只允许小写字母、数字与连字符').optional(),
+      name: z.string().trim().min(1, '请填写 Bot 名字').max(100),
       role: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).optional(),
       adapter: z.string().trim().min(1, '请选择工具适配器').max(50),
       model: z.string().trim().max(100).optional(),
@@ -642,12 +642,12 @@ export function createApp(deps: AppDeps): Hono<Env> {
       const employeeId = body.employee_id ?? allocateBotId(body.adapter, snap.employees);
       const role = body.role ?? ASSISTANT_ROLE.id;
       const roleFiles = body.role ? {} : assistantRoleFiles(snap);
-      if (snap.employees.has(employeeId)) throw new CommandInvalidError(`员工 id「${employeeId}」已被占用`);
+      if (snap.employees.has(employeeId)) throw new CommandInvalidError(`Bot id「${employeeId}」已被占用`);
       if (body.role && snap.roles.size && !snap.roles.has(role)) {
         throw new CommandInvalidError(`岗位「${role}」不存在，可用岗位：${[...snap.roles.keys()].join('、')}`);
       }
       if (snap.roles.get(role)?.permissions.includes('boss_chat')) {
-        throw new CommandInvalidError('总控岗位全公司只能有一位，不能重复招募');
+        throw new CommandInvalidError('一个工作区只能有一个协调 Agent，不能重复添加');
       }
       const model = body.model?.trim() || undefined;
       const files: Record<string, string> = {
@@ -656,7 +656,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
       };
       const personaText = body.persona?.trim() ?? '';
       if (personaText) files[`.xkeel/employees/${employeeId}.md`] = `${personaText}\n`;
-      await writeCompanyFiles(deps.config.companyDir, files, `老板招募「${body.name}」（${role}）`, companyWriteOpts);
+      await writeCompanyFiles(deps.config.companyDir, files, `添加 Bot「${body.name}」（${role}）`, companyWriteOpts);
       deps.config.reload();
       return { employeeId, name: body.name, role, adapter: body.adapter, ...(model ? { model } : {}), hasPersona: Boolean(personaText) };
     });
@@ -667,7 +667,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
   // 老板在线编辑员工配置（改名 / 切换 CLI↔IDE-MCP 引擎 / 调模型 / 改能力标签 / 归档停用）
   const PatchEmployeeBody = z
     .object({
-      name: z.string().trim().min(1, '员工姓名不能为空').max(100).optional(),
+      name: z.string().trim().min(1, 'Bot 名字不能为空').max(100).optional(),
       adapter: z.string().trim().min(1, '请选择运行载体').max(50).optional(),
       model: z.string().trim().max(100).nullable().optional(),
       effort: z.string().trim().max(32).nullable().optional(),
@@ -683,7 +683,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
       const isChief = deps.chief.chief()?.id === emp.id;
       if (body.archived && isChief) throw new CommandInvalidError('请先停用协调 Agent');
       if (isChief && body.adapter && isExternalMcpAdapter(body.adapter)) {
-        throw new CommandInvalidError('总控需绑定本机 CLI / ACP 引擎以支持主动统筹对话');
+        throw new CommandInvalidError('协调 Agent 需绑定本机 CLI / ACP 引擎以支持主动统筹对话');
       }
       const nextName = body.name ?? emp.name;
       const nextAdapter = body.adapter ?? emp.adapter;
@@ -701,8 +701,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
         capability_tags: nextTags,
         ...(nextArchived ? { archived: true } : {}),
       });
-      const actionLabel = body.archived ? '归档员工' : '更新员工配置';
-      await writeCompanyFiles(deps.config.companyDir, { [`.xkeel/employees/${emp.id}.yaml`]: yaml }, `老板${actionLabel}「${nextName}」(${nextAdapter})`, companyWriteOpts);
+      const actionLabel = body.archived ? '归档 Bot' : '更新 Bot 配置';
+      await writeCompanyFiles(deps.config.companyDir, { [`.xkeel/employees/${emp.id}.yaml`]: yaml }, `${actionLabel}「${nextName}」(${nextAdapter})`, companyWriteOpts);
       deps.config.reload();
       deps.store.appendEvent({ entityType: 'system', entityId: emp.id, type: 'config.reloaded', payload: { action: 'patch_employee', employeeId: emp.id, archived: Boolean(nextArchived) } });
       return c.json({
@@ -767,15 +767,15 @@ export function createApp(deps: AppDeps): Hono<Env> {
     let source: string;
     if (body.source.kind === 'review') {
       const task = deps.store.getTask(body.source.taskId);
-      if (!task || task.employeeId !== emp.id) throw new CommandInvalidError('任务不存在，或不是这位员工的任务');
-      source = `老板审阅任务「${task.title.slice(0, 60)}」时记下`;
+      if (!task || task.employeeId !== emp.id) throw new CommandInvalidError('任务不存在，或不是这个 Bot 的任务');
+      source = `审阅任务「${task.title.slice(0, 60)}」时记下`;
     } else if (body.source.kind === 'chat') {
       const msg = deps.store.getChatMessage(body.source.messageId);
       const thread = msg?.threadId ? deps.store.getThread(msg.threadId) : null;
-      if (!msg || !thread || thread.employeeId !== emp.id) throw new CommandInvalidError('消息不存在，或不在这位员工的会话里');
-      source = `老板在和「${emp.name}」的聊天里记下`;
+      if (!msg || !thread || thread.employeeId !== emp.id) throw new CommandInvalidError('消息不存在，或不在这个 Bot 的会话里');
+      source = `和「${emp.name}」的聊天里记下`;
     } else {
-      source = '老板手动记下';
+      source = '手动记下';
     }
     const entry = await appendMemory(deps.config.companyDir, emp.id, body.text, source);
     profileChanged(emp.id, 'memory');
@@ -823,10 +823,10 @@ export function createApp(deps: AppDeps): Hono<Env> {
             task: [],
           },
       sandboxSummary: isMcp
-        ? '外部 IDE / 桌面端通过 Streamable HTTP MCP (/mcp/client) 接入：开放 6 项只读查询、1 项立项提议与 2 项隔离 Worktree 任务认领/交卷工具（仍须走 Daemon 客观验证）；高危审批与合入主分支仅限老板在控制台操作，绝不对外开放。'
+        ? '外部 IDE / 桌面端通过 Streamable HTTP MCP (/mcp/client) 接入：开放 6 项只读查询、1 项立项提议与 2 项隔离 Worktree 任务认领/交卷工具（仍须走 Daemon 客观验证）；高危审批与合入主分支仅限你在控制台操作，绝不对外开放。'
         : isChief
-          ? '总控对话物理只读：工作目录为公司目录，只有读文件工具与公司 MCP；OS 沙箱禁写、禁读凭据目录。'
-          : '自由咨询物理只读：工作目录为关联项目仓库（未关联时为公司目录），只有读文件工具、只读 kb_search 和起草任务卡的 task_draft（点「开始」后才执行）；OS 沙箱禁写、禁读凭据目录。派发任务时在独立 Worktree 中按风控规则写入。',
+          ? '协调 Agent 对话物理只读：工作目录为工作区目录，只有读文件工具与工作区 MCP；OS 沙箱禁写、禁读凭据目录。'
+          : '自由咨询物理只读：工作目录为关联项目仓库（未关联时为工作区目录），只有读文件工具、只读 kb_search 和起草任务卡的 task_draft（点「开始」后才执行）；OS 沙箱禁写、禁读凭据目录。派发任务时在独立 Worktree 中按风控规则写入。',
       attention: {
         approvals: mine.filter((t) => t.state === 'APPROVAL_PENDING').map((t) => deps.store.pendingApprovalForTask(t.id)).filter((a) => a !== null),
         questions: mine.filter((t) => t.state === 'NEEDS_INPUT'),
@@ -1041,7 +1041,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
       scope: body.scope === 'company' ? 'company' : `project:${body.projectId}`,
       source: msg ? `chat-${msg.id}` : 'boss-note',
     });
-    await writeCompanyFiles(deps.config.companyDir, { [e.rel]: e.content }, '知识库：老板手动存入', companyWriteOpts);
+    await writeCompanyFiles(deps.config.companyDir, { [e.rel]: e.content }, '知识库：手动存入', companyWriteOpts);
     if (msg) deps.store.patchMessageMeta(msg.id, { savedToKb: e.rel });
     deps.store.appendEvent({ entityType: 'system', entityId: 'knowledge', type: 'knowledge.created', payload: { rel: e.rel, scope: body.scope, ...(msg?.threadId ? { threadId: msg.threadId } : {}) } });
     return c.json({ saved: e.rel, entryId: `kb:${path.basename(e.rel, '.md')}` }, 201);
@@ -1198,7 +1198,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
       blockers.push({ code: 'plan_frozen', message: `计划已安全冻结：${plan.frozenReason}`, hint: '请先在 Web 控制台核查主仓差异后手动解冻' });
     }
     if (!project) {
-      blockers.push({ code: 'project_missing', message: `项目「${plan.projectId}」不在当前公司配置中` });
+      blockers.push({ code: 'project_missing', message: `项目「${plan.projectId}」不在当前工作区配置中` });
     } else if (body.stage === 'pre_dispatch') {
       if (process.platform !== 'darwin') {
         warnings.push({ code: 'sleep_guard_unsupported', message: '当前平台不支持 macOS caffeinate 防休眠守护，请手动保持系统唤醒' });
@@ -1329,7 +1329,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
           await writeCompanyFiles(
             deps.config.companyDir,
             filesToWrite,
-            `CLI 隐式登记${createdProject ? `项目「${projectId}」` : ''}${createdProject && createdEmployee ? '与' : ''}${createdEmployee ? `员工「${employeeId}」` : ''}`,
+            `CLI 隐式登记${createdProject ? `项目「${projectId}」` : ''}${createdProject && createdEmployee ? '与' : ''}${createdEmployee ? `Bot「${employeeId}」` : ''}`,
             companyWriteOpts,
           );
           deps.config.reload();
@@ -1345,7 +1345,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
         project = snap.projects.get(projectId);
         employee = snap.employees.get(employeeId);
         if (!project || !employee) {
-          throw new CommandInvalidError('隐式登记项目或员工后配置重载失败');
+          throw new CommandInvalidError('隐式登记项目或 Bot 后配置重载失败');
         }
         return {
           project: {
@@ -1405,7 +1405,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
     try {
       const scope = o.scope === 'company' ? 'company' : `project:${o.projectId}`;
       const entries = items.map((i) => bossAnswerEntry({ question: i.question, answer: i.answer, scope, source: o.source }));
-      await writeCompanyFiles(deps.config.companyDir, Object.fromEntries(entries.map((e) => [e.rel, e.content])), `知识库：沉淀老板答复（${o.source}）`, companyWriteOpts);
+      await writeCompanyFiles(deps.config.companyDir, Object.fromEntries(entries.map((e) => [e.rel, e.content])), `知识库：沉淀答复（${o.source}）`, companyWriteOpts);
       return { saved: (entries[0] as { rel: string }).rel, savedAll: entries.map((e) => e.rel) };
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };

@@ -16,7 +16,7 @@ const REFRESH = ['overview', 'company', 'company-config', 'inbox'] as const;
 export const needsCoordinator = (o: Overview, projectId: string): boolean => o.projects.find((p) => p.id === projectId)?.manager === null;
 
 export const managerText = (o: Overview, manager: string | null | undefined): string =>
-  manager ? `主管 ${o.employees.find((e) => e.id === manager)?.name ?? manager}` : '无主管，直接派活';
+  manager ? `协调 Agent ${o.employees.find((e) => e.id === manager)?.name ?? manager}` : '没有协调 Agent，直接派活';
 
 export function CoordinatorNotice(props: { onNavigate?: () => void }) {
   return (

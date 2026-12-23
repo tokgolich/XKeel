@@ -29,14 +29,14 @@ export interface ExternalMcpToolMeta {
 }
 
 export const EXTERNAL_MCP_TOOLS: readonly ExternalMcpToolMeta[] = [
-  { name: 'xkeel_company_overview', mode: 'read', summary: '查看一人公司概览、在线员工数、待办收件箱与今日用量' },
-  { name: 'xkeel_roster_list', mode: 'read', summary: '列出全部在岗 AI 员工的岗位、引擎、模型与能力标签' },
+  { name: 'xkeel_company_overview', mode: 'read', summary: '查看工作区概览、在线 Bot 数、待办收件箱与今日用量' },
+  { name: 'xkeel_roster_list', mode: 'read', summary: '列出全部可用的 Bot 的岗位、引擎、模型与能力标签' },
   { name: 'xkeel_project_list', mode: 'read', summary: '列出项目工作区及各项目下的计划状态' },
   { name: 'xkeel_plan_status', mode: 'read', summary: '查看指定计划的 DAG 任务进度、文件写入边界与冲突预警' },
-  { name: 'xkeel_inbox_list', mode: 'read', summary: '只读查看待老板拍板的高危审批、提问、提议与验收清单' },
-  { name: 'xkeel_kb_search', mode: 'read', summary: '按关键词检索公司知识库与章程条款' },
-  { name: 'xkeel_propose_project', mode: 'propose', summary: '提交立项/新计划提议进老板收件箱（需老板批准后生效）' },
-  { name: 'xkeel_claim_task', mode: 'work', summary: 'IDE/桌面端员工认领 DAG 待办任务，获取隔离 Worktree 与写入边界' },
+  { name: 'xkeel_inbox_list', mode: 'read', summary: '只读查看待你拍板的高危审批、提问、提议与验收清单' },
+  { name: 'xkeel_kb_search', mode: 'read', summary: '按关键词检索工作区知识库与章程条款' },
+  { name: 'xkeel_propose_project', mode: 'propose', summary: '提交立项/新计划提议到你的收件箱（需你批准后生效）' },
+  { name: 'xkeel_claim_task', mode: 'work', summary: 'IDE/桌面端 Bot 认领 DAG 待办任务，获取隔离 Worktree 与写入边界' },
   { name: 'xkeel_submit_task', mode: 'work', summary: '在隔离 Worktree 完工后交卷，触发 Daemon 客观验证与验收合并闭环' },
 ];
 

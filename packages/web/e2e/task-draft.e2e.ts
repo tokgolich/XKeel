@@ -10,14 +10,13 @@ import path from 'node:path';
 import { after, afterEach, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { chromium, type Browser, type Page } from '@playwright/test';
-import { StubAdapter, type StubScript, type TurnSpec } from '@xkeel/core';
+import { StubAdapter, type StubScript } from '@xkeel/core';
 
 import { createWorkspace, writeCompanyFiles } from '../../daemon/src/config/company-repo.ts';
 import { startDaemon, type RunningDaemon } from '../../daemon/src/index.ts';
 import { makeRepo } from '../../daemon/test/helpers.ts';
+import { drafts } from './draft-stub.ts';
 
 const WEB_DIST = fileURLToPath(new URL('../dist', import.meta.url));
 const SHOTS = process.env.XKEEL_E2E_SHOTS ?? null;
@@ -27,15 +26,6 @@ let page: Page | null = null;
 let d: RunningDaemon | null = null;
 
 const done = (text: string) => ({ emit: { type: 'completed', result: null, finalText: text } }) as const;
-async function draft(spec: TurnSpec, title: string, brief: string): Promise<void> {
-  const server = spec.mcpServers?.[0];
-  assert.ok(server);
-  const client = new Client({ name: 'stub', version: '0.0.0' });
-  await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: { authorization: `Bearer ${server.bearer}` } } }));
-  await client.callTool({ name: 'task_draft', arguments: { title, brief } });
-  await client.close();
-}
-const drafts = (title: string, brief: string): StubScript => ({ steps: [{ run: (spec) => draft(spec, title, brief) }, done('任务卡准备好了，看看对不对。')] });
 let received = '';
 const works = (file: string): StubScript => ({
   steps: [

@@ -415,7 +415,7 @@ export const SKIP_TEXT: Record<SkipReason, string> = {
   previous_running: '上一次运行还没结束',
   pending_reviews: '待你处理的运行已达上限',
   budget: '过去 24 小时的 Token 已达每日预算',
-  adapter_offline: '员工的工具处于熔断离线状态',
+  adapter_offline: 'Bot 的工具处于熔断离线状态',
   missed: 'Daemon 没在运行，错过了',
-  disabled_globally: '公司已关闭全部自动化',
+  disabled_globally: '工作区已关闭全部自动化',
 };

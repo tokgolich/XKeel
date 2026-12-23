@@ -66,7 +66,7 @@ interface CompanyConfigSnapshot {
 const PROJECT_ID_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 const AUDIT_LEVEL_OPTIONS: ReadonlyArray<{ readonly value: '' | AuditLevel; readonly label: string }> = [
-  { value: '', label: '继承公司默认档位' },
+  { value: '', label: '继承工作区默认档位' },
   { value: 'off', label: '关闭（off）' },
   { value: 'metrics', label: '指标审计（metrics）' },
   { value: 'full', label: '全量脱敏帧（full）' },
@@ -606,7 +606,7 @@ export function ProjectDetailView(props: { id: string; overview: Overview }) {
         tasks.length === 0 ? (
           <div className="hb-card hb-empty">
             <h3>该项目暂无进行中的任务</h3>
-            <p>可点击右上角「新建计划」让主管拆解任务，或「直派任务」安排员工独立完成。</p>
+            <p>可点击右上角「新建计划」让协调 Agent 拆解任务，或「直派任务」安排 Bot 独立完成。</p>
           </div>
         ) : (
           <div className="hb-stack">
@@ -638,7 +638,7 @@ export function ProjectDetailView(props: { id: string; overview: Overview }) {
           {plans.length === 0 ? (
             <div className="hb-card hb-empty">
               <h3>这个项目还没有计划</h3>
-              <p>新建计划后，由主管拆解任务依赖并提交审批。</p>
+              <p>新建计划后，由协调 Agent 拆解任务依赖并提交审批。</p>
             </div>
           ) : (
             <div className="hb-card">
@@ -850,7 +850,7 @@ function ProjectSettingsAndTrustTab(props: { project: OverviewProject }) {
         label="项目配置"
         retry={() => cache.invalidate('company')}
         empty={(d) => !d.projects.some((p) => p.id === project.id)}
-        emptyText={`未在公司配置中找到项目「${project.id}」，请刷新重试。`}
+        emptyText={`未在工作区配置中找到项目「${project.id}」，请刷新重试。`}
       >
         {(d) => {
           const cfg = d.projects.find((p) => p.id === project.id)!;
@@ -923,7 +923,7 @@ function ProjectSettingsForm(props: { config: ProjectConfigSummary }) {
       <div className="hb-spread">
         <div>
           <h2>项目设置与默认沙箱档位</h2>
-          <small>写入公司仓库配置并自动提交 Git 热重载；此处仅允许在受控沙箱与沙箱免打扰间切换。</small>
+          <small>写入工作区仓库配置并自动提交 Git 热重载；此处仅允许在受控沙箱与沙箱免打扰间切换。</small>
         </div>
         <span className="hb-badge tone-dim">
           <IconGitBranch size={11} /> {cfg.targetBranch}
@@ -978,7 +978,7 @@ function ProjectSettingsForm(props: { config: ProjectConfigSummary }) {
               环境变量 <code>XKEEL_AUDIT_LEVEL={auditStatus?.level}</code> 急停生效中，无法在界面突破（保存时保留原配置不覆盖）。
             </small>
           ) : (
-            <small>默认继承公司设置（当前公司生效档位：{auditStatus?.level ?? 'off'}）。</small>
+            <small>默认继承工作区设置（当前工作区生效档位：{auditStatus?.level ?? 'off'}）。</small>
           )}
         </label>
 
@@ -1174,7 +1174,7 @@ function CreateProjectModal(props: { overview: Overview; open: boolean; onClose:
                       onChange={(e) => setRepo(e.target.value)}
                       disabled={pending}
                     />
-                    <small>必须为已存在的 Git 仓库绝对路径，且不得与公司目录或受保护目录重叠。</small>
+                    <small>必须为已存在的 Git 仓库绝对路径，且不得与工作区目录或受保护目录重叠。</small>
                   </label>
                 ) : null}
 
@@ -1191,15 +1191,15 @@ function CreateProjectModal(props: { overview: Overview; open: boolean; onClose:
                 </label>
 
                 <label className="hb-field">
-                  <span>项目主管</span>
+                  <span>协调 Agent</span>
                   <select
-                    aria-label="项目主管"
+                    aria-label="协调 Agent"
                     data-testid="create-project-manager"
                     value={manager}
                     onChange={(e) => setManager(e.target.value)}
                     disabled={pending}
                   >
-                    <option value="">{o.chief ? `${o.chief.name}（协调 Agent）` : '不设主管（直接派活）'}</option>
+                    <option value="">{o.chief ? `${o.chief.name}（协调 Agent）` : '不用协调 Agent（直接派活）'}</option>
                     {o.employees
                       .filter((e) => e.id !== o.chief?.id)
                       .map((e) => (
@@ -1390,9 +1390,9 @@ function QuickPlanOrDispatchModal(props: {
               {blocked ? <CoordinatorNotice onNavigate={onClose} /> : null}
               {mode === 'dispatch' ? (
                 <label className="hb-field">
-                  <span>指派员工</span>
+                  <span>指派 Bot</span>
                   <select
-                    aria-label="指派员工"
+                    aria-label="指派 Bot"
                     value={employeeId}
                     onChange={(e) => setEmployeeId(e.target.value)}
                     disabled={pending}
@@ -1432,8 +1432,8 @@ function QuickPlanOrDispatchModal(props: {
 
               <div className="hb-info small">
                 {mode === 'dispatch'
-                  ? '直派任务将在所选项目的独立 Git Worktree 中由指定员工执行，完成后由老板验收。'
-                  : '创建后将立即交由项目主管拆解任务 DAG 并在执行前提交 Plan Gate 供你审阅。'}
+                  ? '直派任务将在所选项目的独立 Git Worktree 中由指定 Bot 执行，完成后由你验收。'
+                  : '创建后将立即交由协调 Agent 拆解任务 DAG 并在执行前提交 Plan Gate 供你审阅。'}
               </div>
 
               {error ? <ErrorBox message={error} /> : null}
@@ -1447,7 +1447,7 @@ function QuickPlanOrDispatchModal(props: {
                 className="hb-btn hb-btn-primary"
                 disabled={!canWrite || pending || blocked || !projectId || !title.trim() || !bodyText.trim()}
               >
-                {pending ? '提交中…' : mode === 'dispatch' ? '确认直派' : '创建并交给主管'}
+                {pending ? '提交中…' : mode === 'dispatch' ? '确认直派' : '创建并交给协调 Agent'}
               </button>
             </div>
           </form>

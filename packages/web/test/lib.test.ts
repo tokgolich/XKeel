@@ -8,6 +8,7 @@ import { planActions, taskActions } from '../src/lib/actions.ts';
 import { QueryCache } from '../src/lib/cache.ts';
 import { buildInbox } from '../src/lib/inbox.ts';
 import { invalidationsFor } from '../src/lib/invalidate.ts';
+import { noteText } from '../src/lib/questions.ts';
 import { parseSse } from '../src/lib/sse.ts';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -129,5 +130,17 @@ describe('状态 → 操作', () => {
     assert.deepEqual(taskActions('COMPLETED', 'manager'), []);
     assert.equal(taskActions('NEEDS_INPUT', 'manager')[0]?.kb, true);
     assert.deepEqual(taskActions('REVIEWING', 'manager'), [], '主管验收中的任务老板不插手');
+  });
+});
+
+describe('任务指示的显示文字', () => {
+  it('只换系统加的称呼，用户写的内容不动', () => {
+    assert.equal(noteText('老板：给老板写的公司介绍'), '给老板写的公司介绍');
+    assert.equal(noteText('老板审核反馈：员工手册再改改'), '审核反馈：员工手册再改改');
+    assert.equal(
+      noteText('主管代答（依据：kb:1）：问题 1：用哪个？\n主管选择：甲（员工推荐）'),
+      '协调 Agent 代答（依据：kb:1）：问题 1：用哪个？\n协调 Agent 选择：甲（Bot 推荐）',
+    );
+    assert.equal(noteText('老板：问题 1：用哪个？\n老板选择：甲（主管推荐）'), '问题 1：用哪个？\n你的选择：甲（协调 Agent 推荐）');
   });
 });

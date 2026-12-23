@@ -69,7 +69,7 @@ async function run(): Promise<void> {
       '.xkeel/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\n',
       '.xkeel/projects/lab.yaml': `id: lab\nname: 实验仓库\nrepo: ${JSON.stringify(repo)}\ntargetBranch: main\nmanager: chief\n`,
     },
-    '准备员工与实验项目',
+    '准备 Bot 与实验项目',
   );
   d = await startDaemon({
     dataDir: path.join(root, 'data'),
@@ -166,7 +166,7 @@ async function run(): Promise<void> {
 
   await trustPanel.getByTestId('trust-revoke-btn').click();
   await trustPanel.getByTestId('project-mode-badge').filter({ hasText: '受控沙箱' }).waitFor();
-  await trustPanel.getByTestId('trust-downgraded-reason').filter({ hasText: '已由老板手动撤销无沙箱授权' }).waitFor();
+  await trustPanel.getByTestId('trust-downgraded-reason').filter({ hasText: '已由你手动撤销无沙箱授权' }).waitFor();
   assert.equal(await page.getByTestId('harbor-headwarn').count(), 0, '撤销后全局无沙箱警示横幅应消失');
   await page.getByTestId('nav-trust').click();
   await page.getByTestId('trust-global-indicator').filter({ hasText: '全量沙箱受控' }).waitFor();

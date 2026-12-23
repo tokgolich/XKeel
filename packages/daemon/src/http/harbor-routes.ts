@@ -171,7 +171,7 @@ const ProjectReadinessBody = z
 
 const PatchCompanyBody = z
   .object({
-    name: z.string().trim().min(1, '公司名称不能为空').max(100).optional(),
+    name: z.string().trim().min(1, '工作区名称不能为空').max(100).optional(),
     mission: z.string().trim().max(500).nullable().optional(),
     autonomy: z.object({ approvePlans: z.boolean().optional() }).strict().optional(),
     concurrency: z
@@ -555,13 +555,13 @@ export function mountHarborRoutes(
 
       const yamlText = toYaml(companyToYamlObject(candidate));
       try {
-        await writeCompanyFiles(deps.config.companyDir, { '.xkeel/company.yaml': yamlText }, '老板更新公司配置', companyWriteOpts);
+        await writeCompanyFiles(deps.config.companyDir, { '.xkeel/company.yaml': yamlText }, '更新工作区配置', companyWriteOpts);
       } catch (e) {
         if (e instanceof ConfigError) throw new CommandInvalidError(e.message);
         throw new CommandInvalidError(e instanceof Error ? e.message : String(e));
       }
       if (!deps.config.reload()) {
-        throw new CommandInvalidError('公司配置写入后重载失败，请检查 .xkeel/company.yaml');
+        throw new CommandInvalidError('工作区配置写入后重载失败，请检查 .xkeel/company.yaml');
       }
       deps.store.appendEvent({
         entityType: 'system',
@@ -598,7 +598,7 @@ export function mountHarborRoutes(
         await writeCompanyFiles(
           deps.config.companyDir,
           { [`.xkeel/projects/${projectId}.yaml`]: yamlText },
-          `老板更新项目「${String(nextObj.name)}」配置`,
+          `更新项目「${String(nextObj.name)}」配置`,
           companyWriteOpts,
         );
       } catch (e) {
@@ -641,10 +641,10 @@ export function mountHarborRoutes(
       const managerId = body.manager ?? snap.company.chief;
       if (managerId) {
         const mgr = snap.employees.get(managerId);
-        if (!mgr) throw new CommandInvalidError(`项目主管「${managerId}」不在花名册中`);
-        if (mgr.archived) throw new CommandInvalidError(`项目主管「${managerId}」已归档`);
+        if (!mgr) throw new CommandInvalidError(`协调 Agent「${managerId}」不在花名册中`);
+        if (mgr.archived) throw new CommandInvalidError(`协调 Agent「${managerId}」已归档`);
         if (snap.roles.size && !permissionsOf(snap, managerId).has('manage_plan')) {
-          throw new CommandInvalidError(`员工「${managerId}」的岗位不具备 manage_plan 权限，无法担任项目主管`);
+          throw new CommandInvalidError(`Bot「${managerId}」的岗位不具备 manage_plan 权限，无法担任协调 Agent`);
         }
       }
 
@@ -696,7 +696,7 @@ export function mountHarborRoutes(
         await writeCompanyFiles(
           deps.config.companyDir,
           { [`.xkeel/projects/${body.id}.yaml`]: toYaml(projectObj) },
-          `老板新增项目「${body.name}」(${body.kind})`,
+          `新增项目「${body.name}」(${body.kind})`,
           companyWriteOpts,
         );
       } catch (e) {

@@ -25,7 +25,7 @@ const key = process.env.XKEEL_LIVE_WEB ?? '';
 const WEB_DIST = fileURLToPath(new URL('../dist', import.meta.url));
 
 describe('真实工具 + 真实浏览器（XKEEL_LIVE_WEB）', () => {
-  it(`${key || '未指定'}：启用协调 Agent → 对话 → 提议 → 计划审批 → 员工执行 → 主管验收 → 确认合并`, { skip: !key && '未设置 XKEEL_LIVE_WEB', timeout: 25 * 60_000 }, async () => {
+  it(`${key || '未指定'}：启用协调 Agent → 对话 → 提议 → 计划审批 → Bot 执行 → 协调 Agent 验收 → 确认合并`, { skip: !key && '未设置 XKEEL_LIVE_WEB', timeout: 25 * 60_000 }, async () => {
     assert.ok(existsSync(path.join(WEB_DIST, 'index.html')), '先运行 npm run build');
     const budget = Number(process.env.XKEEL_LIVE_BUDGET_USD ?? '2');
     const root = mkdtempSync(path.join(tmpdir(), 'xkeel-live-web-'));
@@ -76,12 +76,12 @@ describe('真实工具 + 真实浏览器（XKEEL_LIVE_WEB）', () => {
 
       // 2) 对话：提需求，最多追问 2 次，直到收件箱里有招聘 + 立项两个提议
       const asks = [
-        `我想做个很小的项目：在新的托管工作区里写一个 Node 脚本 hello.mjs，运行 node hello.mjs 输出一行 "Hello XKeel"。需要招一名开发工程师（岗位 developer，工具 ${key}，员工 id 用 dev1）。项目 id 用 hello，验证命令 node hello.mjs。请直接提交招聘提议和立项提议（立项时附带第一个计划），不用再问我。`,
-        '信息已经够了，请按你的理解直接提交招聘和立项两个提议。',
+        `我想做个很小的项目：在新的托管工作区里写一个 Node 脚本 hello.mjs，运行 node hello.mjs 输出一行 "Hello XKeel"。需要招一名开发工程师（岗位 developer，工具 ${key}，Bot id 用 dev1）。项目 id 用 hello，验证命令 node hello.mjs。请直接提交添加 Bot 的提议和立项提议（立项时附带第一个计划），不用再问我。`,
+        '信息已经够了，请按你的理解直接提交添加 Bot 和立项两个提议。',
         '请现在就提交，两个提议都要。',
       ];
       for (const text of asks) {
-        await page.getByLabel('发给总控').fill(text);
+        await page.getByLabel('发给协调 Agent').fill(text);
         await page.getByRole('button', { name: '发送' }).click();
         await page.getByTestId('chief-busy').waitFor({ timeout: 30_000 }).catch(() => undefined);
         await page.getByTestId('chief-busy').waitFor({ state: 'detached', timeout: 8 * 60_000 });
@@ -91,21 +91,21 @@ describe('真实工具 + 真实浏览器（XKEEL_LIVE_WEB）', () => {
       }
       await snap('chat');
       const pending = d.store.listProposals('pending');
-      assert.ok(pending.some((p) => p.kind === 'hire') && pending.some((p) => p.kind === 'project'), `总控没有提交两个提议：${JSON.stringify(pending.map((p) => p.kind))}`);
-      log(`总控提交了 ${pending.length} 个提议，折算 $${cost().toFixed(3)}`);
+      assert.ok(pending.some((p) => p.kind === 'hire') && pending.some((p) => p.kind === 'project'), `协调 Agent 没有提交两个提议：${JSON.stringify(pending.map((p) => p.kind))}`);
+      log(`协调 Agent 提交了 ${pending.length} 个提议，折算 $${cost().toFixed(3)}`);
 
       // 3) 收件箱：先批招聘，再批立项
       await page.getByTestId('inbox-count').click();
       await snap('inbox-proposals');
       // 按提议类型属性定位：总控写的说明里可能提到“招聘提议”等字样，不能按文本匹配
-      for (const [kind, label] of [['hire', '招聘提议'], ['project', '立项提议']] as const) {
+      for (const [kind, label] of [['hire', '添加 Bot 的提议'], ['project', '立项提议']] as const) {
         const card = page.locator(`[data-testid="inbox-proposal"][data-proposal-kind="${kind}"]`).first();
         await card.getByRole('button', { name: '批准' }).click();
         await card.waitFor({ state: 'detached', timeout: 30_000 });
         log(`已批准${label}`);
       }
-      assert.ok(readdirSync(path.join(companyDir, '.xkeel', 'employees')).length >= 2, 'employees/ 中出现新员工');
-      assert.match(execFileSync('git', ['log', '--format=%s'], { cwd: companyDir, encoding: 'utf8' }), /招聘/, '公司仓库有招聘提交');
+      assert.ok(readdirSync(path.join(companyDir, '.xkeel', 'employees')).length >= 2, 'employees/ 中出现新 Bot');
+      assert.match(execFileSync('git', ['log', '--format=%s'], { cwd: companyDir, encoding: 'utf8' }), /添加 Bot/, '工作区仓库有添加 Bot 提交');
 
       // 4) 自动驾驶：按收件箱出现的事项在页面上处理，直到计划合并
       const plan = () => d.store.listPlans().find((p) => p.projectId === 'hello') ?? d.store.listPlans().at(-1);
@@ -131,9 +131,9 @@ describe('真实工具 + 真实浏览器（XKEEL_LIVE_WEB）', () => {
           log(`已批准计划：${d.store.listTasks((plan() as { id: string }).id).map((t) => `${t.title}→${t.employeeId}`).join('；')}`);
         } else if (await question.isVisible()) {
           if (++answered > 3) throw new Error('问题超过 3 个，停止');
-          log(`员工 / 主管提问：${(await question.innerText()).slice(0, 300).replaceAll('\n', ' ')}`);
+          log(`Bot / 协调 Agent 提问：${(await question.innerText()).slice(0, 300).replaceAll('\n', ' ')}`);
           await snap('question');
-          await question.getByRole('button', { name: /^回答|^答复主管/ }).first().click();
+          await question.getByRole('button', { name: /^回答|^答复协调 Agent/ }).first().click();
           await question.getByRole('textbox').first().fill('按你的理解做最简单的实现即可，不需要额外依赖。');
           await question.getByRole('button', { name: /^确认/ }).click();
           await question.waitFor({ state: 'detached', timeout: 30_000 }).catch(() => undefined);
@@ -149,7 +149,7 @@ describe('真实工具 + 真实浏览器（XKEEL_LIVE_WEB）', () => {
           await snap('acceptance');
           await acceptance.getByRole('button', { name: '确认合并' }).click();
           await page.getByText('没有需要你拍板的事。').waitFor({ timeout: 30_000 });
-          log('老板已确认合并');
+          log('你已确认合并');
         } else {
           await sleep(2000);
         }
@@ -171,7 +171,7 @@ describe('真实工具 + 真实浏览器（XKEEL_LIVE_WEB）', () => {
       const usage = events.filter((e) => e.type === 'agent.usage').map((e) => e.payload as { inputTokens: number; outputTokens: number; costUsd?: number });
       const sum = usage.reduce((a, u) => ({ i: a.i + u.inputTokens, o: a.o + u.outputTokens }), { i: 0, o: 0 });
       log(
-        `完成：${Math.round((Date.now() - started) / 1000)} 秒；总控轮次 ${events.filter((e) => e.type === 'chief.turn_started').length}，主管轮次 ${events.filter((e) => e.type === 'plan.manager_turn_started').length}，员工轮次 ${events.filter((e) => e.type === 'task.turn_started').length}；` +
+        `完成：${Math.round((Date.now() - started) / 1000)} 秒；协调 Agent 轮次 ${events.filter((e) => e.type === 'chief.turn_started').length}，协调 Agent 轮次 ${events.filter((e) => e.type === 'plan.manager_turn_started').length}，Bot 轮次 ${events.filter((e) => e.type === 'task.turn_started').length}；` +
           `用量 输入 ${sum.i} / 输出 ${sum.o} Token；折算 $${cost().toFixed(4)}；回答 ${answered} 个问题，拒绝 ${denied} 次审批；` +
           `被拒工具 ${JSON.stringify(events.filter((e) => /tool_denied/.test(e.type)).map((e) => (e.payload as { toolName?: string }).toolName))}`,
       );

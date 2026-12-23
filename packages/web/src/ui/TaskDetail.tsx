@@ -5,7 +5,7 @@ import { go, useCache, useQuery } from './hooks.tsx';
 import { TaskActionBar } from './Inbox.tsx';
 import { WorktreeActions } from './HostActions.tsx';
 import { DiffFileList } from './DiffFiles.tsx';
-import { questionsOfResult } from '../lib/questions.ts';
+import { noteText, questionsOfResult } from '../lib/questions.ts';
 
 export interface TaskDetailData {
   task: TaskRow;
@@ -46,7 +46,7 @@ export function TaskDetail(props: { id: string; onClose: () => void; backLabel?:
                 {t.title} <StateBadge state={t.state} />
               </h2>
               <div className="muted small">
-                负责人 {t.employeeId ?? '未指派'} · 验收 {t.ctx.reviewer === 'boss' ? '老板' : '主管'} · 重做 {t.ctx.reworkCount} 次
+                负责人 {t.employeeId ?? '未指派'} · 验收 {t.ctx.reviewer === 'boss' ? '你' : '协调 Agent'} · 重做 {t.ctx.reworkCount} 次
               </div>
               <div className="pre brief">{t.brief}</div>
               {t.ownedPaths?.length ? (
@@ -79,7 +79,7 @@ export function TaskDetail(props: { id: string; onClose: () => void; backLabel?:
 
               {r ? (
                 <section className="untrusted untrusted-box">
-                  <div className="tag">员工自述（未经核实）</div>
+                  <div className="tag">Bot 自述（未经核实）</div>
                   {r.summary ? <div className="pre">{r.summary}</div> : null}
                   {r.changed_files?.length ? (
                     <>
@@ -106,7 +106,7 @@ export function TaskDetail(props: { id: string; onClose: () => void; backLabel?:
                                   <li key={k}>
                                     {o.label}
                                     {o.detail ? <span className="muted">：{o.detail}</span> : null}
-                                    {q.recommended === k ? <span className="tag-mini accent">员工推荐</span> : null}
+                                    {q.recommended === k ? <span className="tag-mini accent">Bot 推荐</span> : null}
                                   </li>
                                 ))}
                               </ol>
@@ -150,8 +150,8 @@ export function TaskDetail(props: { id: string; onClose: () => void; backLabel?:
 
               {d.bossOverrides.length ? (
                 <section>
-                  <h3>老板指示</h3>
-                  <ul>{d.bossOverrides.map((o) => <li key={o.id} className="pre">{fmtTime(o.createdAt)}：{o.note}</li>)}</ul>
+                  <h3>你的指示</h3>
+                  <ul>{d.bossOverrides.map((o) => <li key={o.id} className="pre">{fmtTime(o.createdAt)}：{noteText(o.note)}</li>)}</ul>
                 </section>
               ) : null}
 
@@ -219,7 +219,7 @@ export function ReviewHistory(props: { taskId: string }) {
                     <li key={i} className={c.outdated ? 'outdated' : ''} data-testid="review-history-comment">
                       <code className="file-ref">{c.path}</code> {c.endLine > c.line ? `第 ${c.line}~${c.endLine} 行` : `第 ${c.line} 行`}
                       {c.side === 'old' ? '（已删除的代码）' : ''}
-                      {c.outdated ? <span className="tag-mini" title="员工返工时改动过这几行">已过时</span> : null}
+                      {c.outdated ? <span className="tag-mini" title="Bot 返工时改动过这几行">已过时</span> : null}
                       <pre className="quote">{c.quote.join('\n')}</pre>
                       <div className="pre">{c.body}</div>
                     </li>

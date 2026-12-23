@@ -819,7 +819,7 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
         const text = finalText.trim().slice(0, 300);
         finish({
           type: 'failed',
-          error: ACCOUNT_ERROR.test(finalText) ? `agy 账号不可用，请老板在终端运行 agy 按提示完成验证：${text}` : `agy 上游报错（未实际调用模型）：${text}`,
+          error: ACCOUNT_ERROR.test(finalText) ? `agy 账号不可用，请在终端运行 agy 按提示完成验证：${text}` : `agy 上游报错（未实际调用模型）：${text}`,
         });
         return;
       }
