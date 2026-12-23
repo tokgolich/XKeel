@@ -9,14 +9,15 @@
 import { RememberForm } from './ProfileTab.tsx';
 import { useContext, useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
 
-import { adapterLabel, CLI_ADAPTER_OPTIONS, IDE_MCP_OPTIONS, isMcpAdapter } from '../lib/adapters.ts';
+import { adapterLabel, isMcpAdapter } from '../lib/adapters.ts';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../lib/api.ts';
-import type { AdapterModelEffortOption, AdapterModelOption, ChatImageAttachment, ChatMessage, Overview, TaskRow, ThreadList, ThreadMessages, ThreadView } from '../lib/types.ts';
+import type { ChatImageAttachment, ChatMessage, Overview, TaskRow, ThreadList, ThreadMessages, ThreadView } from '../lib/types.ts';
 import { DiffSummary } from './DiffFiles.tsx';
 import { CanWrite, ErrorBox, fmtTime, Loadable, StateBadge } from './common.tsx';
 import { onDraft, setDraft, takeDraft } from './draft.ts';
+import { EnginePicker, type EngineChoice } from './EnginePicker.tsx';
 import { go, useAction, useCache, useQuery } from './hooks.tsx';
-import { avatarTone, IconCheck, IconChevronDown, IconChevronRight, IconClock, IconCpu, IconImage, IconLock, IconMessage, IconPanelRight, IconPlug, IconPlus, IconRefresh, IconRocket, IconSend, IconSparkles, IconX } from './Icons.tsx';
+import { avatarTone, IconChevronRight, IconClock, IconImage, IconLock, IconMessage, IconPanelRight, IconPlug, IconPlus, IconRocket, IconSend, IconSparkles, IconX } from './Icons.tsx';
 import { CopyButton, RichText } from './RichText.tsx';
 import { fmtDuration, fmtTokens } from './Usage.tsx';
 import { useOptionalHarborShell } from './harbor/shell-context.tsx';
@@ -557,12 +558,6 @@ const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'im
 const MAX_IMAGE_COUNT = 6;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
-interface AdapterModelsPayload {
-  readonly adapter: string;
-  readonly online: boolean;
-  readonly models: readonly AdapterModelOption[];
-}
-
 function readFileBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -601,16 +596,7 @@ function Composer(props: {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
-  const [openMenu, setOpenMenu] = useState<'plus' | 'adapter' | 'model' | null>(null);
-  const [hoveredModelId, setHoveredModelId] = useState<string | null>(null);
-  const [customModelOpen, setCustomModelOpen] = useState(false);
-  const [customModelDraft, setCustomModelDraft] = useState(props.model ?? '');
-  const [modelsState, setModelsState] = useState<{ adapter: string; loading: boolean; online: boolean; models: readonly AdapterModelOption[] }>({
-    adapter: props.adapter,
-    loading: false,
-    online: false,
-    models: [],
-  });
+  const [openMenu, setOpenMenu] = useState<'plus' | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -633,23 +619,16 @@ function Composer(props: {
     if (d !== null) setText(d);
   }), [props.employeeId]);
 
-  useEffect(() => {
-    setCustomModelDraft(props.model ?? '');
-    setCustomModelOpen(false);
-  }, [props.employeeId, props.adapter, props.model]);
-
   // 关闭弹出菜单（点击外部或 Esc）
   useEffect(() => {
     if (!openMenu) return;
     const onDown = (e: MouseEvent) => {
       if (barRef.current && e.target instanceof Node && barRef.current.contains(e.target)) return;
       setOpenMenu(null);
-      setCustomModelOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpenMenu(null);
-        setCustomModelOpen(false);
       }
     };
     window.addEventListener('mousedown', onDown);
@@ -659,27 +638,6 @@ function Composer(props: {
       window.removeEventListener('keydown', onKey);
     };
   }, [openMenu]);
-
-  // 实时读取当前 Agent 的本机真实模型列表（不做硬编码假列表）
-  const loadModels = (adapter: string, refresh = false) => {
-    if (isMcpAdapter(adapter)) {
-      setModelsState({ adapter, loading: false, online: true, models: [] });
-      return;
-    }
-    setModelsState((prev) => ({ adapter, loading: true, online: prev.adapter === adapter ? prev.online : false, models: prev.adapter === adapter ? prev.models : [] }));
-    void apiGet<AdapterModelsPayload>(`/api/adapters/${encodeURIComponent(adapter)}/models${refresh ? '?refresh=1' : ''}`)
-      .then((res) => {
-        setModelsState({ adapter, loading: false, online: res.online, models: res.models });
-      })
-      .catch(() => {
-        setModelsState({ adapter, loading: false, online: false, models: [] });
-      });
-  };
-
-  useEffect(() => {
-    loadModels(props.adapter, false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.adapter]);
 
   // 输入框固定不可拖拽，按内容在 48px ~ 168px 间平滑自适应
   useEffect(() => {
@@ -755,81 +713,11 @@ function Composer(props: {
     void uploadFiles(files);
   };
 
-  const onlineAdapters = new Set(props.overview.adapters.filter((a) => a.online).map((a) => a.type));
-  const currentOnline = props.isMcp || onlineAdapters.has(props.adapter);
-  const currentModel = props.model ?? '';
-  const currentEffort = props.effort ?? '';
-  const discoveredModels = modelsState.adapter === props.adapter ? modelsState.models : [];
-  const defaultDiscovered = discoveredModels.find((m) => m.isDefault);
-
-  // 判断某条模型分组是否对应当前选中的 model（兼容 agy 把各强度映射到不同 modelId 的情况）
-  const matchModelGroup = (m: AdapterModelOption, modelId: string): { matched: boolean; effortOpt?: AdapterModelEffortOption } => {
-    if (!modelId) return { matched: false };
-    const byVariant = m.efforts?.find((e) => e.modelId && e.modelId === modelId);
-    if (byVariant) return { matched: true, effortOpt: byVariant };
-    if (m.id === modelId) {
-      const byEff = m.efforts?.find((e) => e.id === currentEffort);
-      return { matched: true, ...(byEff ? { effortOpt: byEff } : {}) };
-    }
-    return { matched: false };
-  };
-
-  let activeModelGroup: AdapterModelOption | undefined;
-  let activeEffortOpt: AdapterModelEffortOption | undefined;
-  if (currentModel) {
-    for (const m of discoveredModels) {
-      const hit = matchModelGroup(m, currentModel);
-      if (hit.matched) {
-        activeModelGroup = m;
-        activeEffortOpt = hit.effortOpt;
-        break;
-      }
-    }
-  } else if (defaultDiscovered) {
-    activeModelGroup = defaultDiscovered;
-    activeEffortOpt = defaultDiscovered.efforts?.find((e) => e.id === (currentEffort || defaultDiscovered.defaultEffort));
-  }
-
-  const modelButtonMain = currentModel
-    ? (activeModelGroup?.label ?? currentModel)
-    : defaultDiscovered
-      ? defaultDiscovered.label
-      : '默认模型';
-  const modelButtonEffort = activeEffortOpt?.label ?? (currentEffort || activeModelGroup?.efforts?.find((e) => e.id === activeModelGroup?.defaultEffort)?.label || '');
-  const activeFlyoutModel = discoveredModels.find((m) => m.id === hoveredModelId && (m.efforts?.length ?? 0) > 0) ?? null;
-
-  const switchAdapter = (nextAdapter: string) => {
-    setOpenMenu(null);
-    setHoveredModelId(null);
-    if (nextAdapter === props.adapter) return;
+  const selectEngine = (next: EngineChoice) =>
     void empPatch.run(
-      () => apiPatch(`/api/employees/${encodeURIComponent(props.employeeId)}`, { adapter: nextAdapter, model: '', effort: '' }),
+      () => apiPatch(`/api/employees/${encodeURIComponent(props.employeeId)}`, next),
       ['overview', `threads:${props.employeeId}`, 'workspace'],
     );
-  };
-
-  const switchModelAndEffort = (nextModel: string, nextEffort: string) => {
-    setOpenMenu(null);
-    setHoveredModelId(null);
-    setCustomModelOpen(false);
-    if (nextModel === currentModel && nextEffort === currentEffort) return;
-    void empPatch.run(
-      () => apiPatch(`/api/employees/${encodeURIComponent(props.employeeId)}`, { model: nextModel, effort: nextEffort }),
-      ['overview', `threads:${props.employeeId}`, 'workspace'],
-    );
-  };
-
-  const saveCustomModel = () => {
-    const clean = customModelDraft.trim();
-    setCustomModelOpen(false);
-    setOpenMenu(null);
-    setHoveredModelId(null);
-    if (clean === currentModel) return;
-    void empPatch.run(
-      () => apiPatch(`/api/employees/${encodeURIComponent(props.employeeId)}`, { model: clean, effort: '' }),
-      ['overview', `threads:${props.employeeId}`, 'workspace'],
-    );
-  };
 
   const canSendChat = Boolean(canWrite && !send.pending && !uploading && !props.isMcp && (text.trim() || images.length > 0));
 
@@ -1021,225 +909,14 @@ function Composer(props: {
             </div>
           ) : null}
 
-          <div className="composer-menu-anchor">
-            <button
-              type="button"
-              className={`composer-pick-btn ${openMenu === 'adapter' ? 'open' : ''}`}
-              data-testid="composer-adapter-select"
-              aria-label="选择 Agent 引擎"
-              aria-expanded={openMenu === 'adapter'}
-              title={`当前 Agent：${adapterLabel(props.adapter)}${currentOnline ? '（本机在线）' : '（未检测到本机工具）'}`}
-              disabled={!canWrite || empPatch.pending}
-              onClick={() => setOpenMenu((m) => (m === 'adapter' ? null : 'adapter'))}
-            >
-              <span className={`dot ${currentOnline ? 'idle' : ''}`} aria-hidden="true" />
-              <span className="truncate">{adapterLabel(props.adapter)}</span>
-              <IconChevronDown size={11} />
-            </button>
-            {openMenu === 'adapter' ? (
-              <div className="composer-popover" role="menu" aria-label="选择 Agent 引擎">
-                <div className="popover-group-title">本机 CLI / ACP Agent</div>
-                {CLI_ADAPTER_OPTIONS.map((a) => {
-                  const active = props.adapter === a.id;
-                  const online = onlineAdapters.has(a.id);
-                  return (
-                    <button key={a.id} type="button" role="menuitem" className={`popover-item ${active ? 'active' : ''}`} onClick={() => switchAdapter(a.id)}>
-                      <span className={`dot ${online ? 'idle' : ''}`} aria-hidden="true" />
-                      <span className="popover-item-main">
-                        <span>{a.label}</span>
-                        <span className="popover-sub">{online ? '本机在线' : '未安装或未登录'}</span>
-                      </span>
-                      {active ? <IconCheck size={13} /> : null}
-                    </button>
-                  );
-                })}
-                {!props.isChief ? (
-                  <>
-                    <div className="popover-sep" />
-                    <div className="popover-group-title">IDE / 桌面端 (MCP)</div>
-                    {IDE_MCP_OPTIONS.map((a) => {
-                      const active = props.adapter === a.id;
-                      return (
-                        <button key={a.id} type="button" role="menuitem" className={`popover-item ${active ? 'active' : ''}`} onClick={() => switchAdapter(a.id)}>
-                          <IconPlug size={12} />
-                          <span className="popover-item-main">
-                            <span>{a.shortLabel} · MCP</span>
-                            <span className="popover-sub">{a.hint}</span>
-                          </span>
-                          {active ? <IconCheck size={13} /> : null}
-                        </button>
-                      );
-                    })}
-                  </>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-
-          {!props.isMcp ? (
-            <div className="composer-menu-anchor">
-              <button
-                type="button"
-                className={`composer-pick-btn model-pick ${openMenu === 'model' ? 'open' : ''}`}
-                data-testid="composer-model-select"
-                aria-label="选择模型"
-                aria-expanded={openMenu === 'model'}
-                title={currentModel ? `指定模型：${currentModel}${currentEffort ? ` · 推理强度 ${currentEffort}` : ''}` : defaultDiscovered ? `默认模型：${defaultDiscovered.id}` : '使用该 Agent 本机默认模型'}
-                disabled={!canWrite || empPatch.pending}
-                onClick={() => {
-                  const next = openMenu === 'model' ? null : 'model';
-                  setOpenMenu(next);
-                  setCustomModelOpen(false);
-                  setHoveredModelId(next === 'model' ? (activeModelGroup?.id ?? null) : null);
-                }}
-              >
-                <span className="truncate">{modelButtonMain}</span>
-                {modelButtonEffort ? <span className="pick-effort">{modelButtonEffort}</span> : null}
-                <IconChevronDown size={11} />
-              </button>
-              {openMenu === 'model' ? (
-                <div className="composer-popover wide model-popover" role="menu" aria-label="选择模型">
-                  <div className="popover-head">
-                    <span className="popover-group-title">{adapterLabel(props.adapter)} · 模型</span>
-                    <button
-                      type="button"
-                      className="ghost small popover-refresh"
-                      disabled={modelsState.loading}
-                      title="重新探测该 Agent 本机最新模型列表"
-                      onClick={() => loadModels(props.adapter, true)}
-                    >
-                      <IconRefresh size={11} />
-                      {modelsState.loading ? '探测中…' : '刷新'}
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={`popover-item ${!currentModel && !currentEffort ? 'active' : ''}`}
-                    onMouseEnter={() => setHoveredModelId(null)}
-                    onClick={() => switchModelAndEffort('', '')}
-                  >
-                    <span className="popover-item-main">
-                      <span>跟随工具默认</span>
-                      <span className="popover-sub">
-                        {defaultDiscovered ? `默认：${defaultDiscovered.label}` : '使用该 Agent 本机默认模型与推理强度'}
-                      </span>
-                    </span>
-                    {!currentModel && !currentEffort ? <IconCheck size={13} /> : null}
-                  </button>
-                  <div className="popover-sep" />
-                  <div className="popover-scroll">
-                    {modelsState.loading && discoveredModels.length === 0 ? (
-                      <div className="popover-empty">正在读取本机真实模型列表…</div>
-                    ) : discoveredModels.length === 0 ? (
-                      <div className="popover-empty">
-                        {currentOnline ? '该工具未返回模型目录，可使用默认或手动输入模型 ID' : '该工具当前未在本机上线，可先切换在线工具或手动填写模型 ID'}
-                      </div>
-                    ) : (
-                      discoveredModels.map((m) => {
-                        const hit = matchModelGroup(m, currentModel);
-                        const isActive = hit.matched || (!currentModel && m.isDefault);
-                        const hasEfforts = Boolean(m.efforts?.length);
-                        const shownEffort =
-                          hit.effortOpt?.label ??
-                          (isActive && currentEffort ? m.efforts?.find((e) => e.id === currentEffort)?.label : undefined) ??
-                          m.efforts?.find((e) => e.id === m.defaultEffort)?.label;
-                        const flyoutOpen = hoveredModelId === m.id && hasEfforts;
-                        return (
-                          <button
-                            key={m.id}
-                            type="button"
-                            role="menuitem"
-                            aria-haspopup={hasEfforts ? 'menu' : undefined}
-                            className={`popover-item ${isActive ? 'active' : ''} ${flyoutOpen ? 'hovered' : ''}`}
-                            onMouseEnter={() => setHoveredModelId(hasEfforts ? m.id : null)}
-                            onClick={() => {
-                              if (hasEfforts) {
-                                const defEff = m.efforts!.find((e) => e.id === m.defaultEffort) ?? m.efforts![0]!;
-                                switchModelAndEffort(defEff.modelId ?? m.id, defEff.id);
-                              } else {
-                                switchModelAndEffort(m.id, '');
-                              }
-                            }}
-                          >
-                            <span className="popover-item-row">
-                              <span className="truncate">{m.label}</span>
-                              {shownEffort ? <span className="pick-effort">{shownEffort}</span> : null}
-                            </span>
-                            {hasEfforts ? <IconChevronRight size={12} className="muted" /> : isActive ? <IconCheck size={13} /> : null}
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                  <div className="popover-sep" />
-                  {customModelOpen ? (
-                    <div className="popover-custom-form">
-                      <input
-                        aria-label="自定义模型名"
-                        placeholder="输入本机支持的模型 ID"
-                        value={customModelDraft}
-                        autoFocus
-                        onChange={(e) => setCustomModelDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            saveCustomModel();
-                          } else if (e.key === 'Escape') {
-                            setCustomModelOpen(false);
-                          }
-                        }}
-                      />
-                      <button type="button" className="primary small" onClick={saveCustomModel}>应用</button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="popover-item"
-                      onMouseEnter={() => setHoveredModelId(null)}
-                      onClick={() => {
-                        setCustomModelDraft(currentModel);
-                        setCustomModelOpen(true);
-                      }}
-                    >
-                      <IconCpu size={12} />
-                      <span className="popover-item-main">
-                        <span>手动指定模型 ID…</span>
-                      </span>
-                    </button>
-                  )}
-
-                  {activeFlyoutModel && activeFlyoutModel.efforts?.length ? (
-                    <div className="effort-flyout" role="menu" aria-label={activeFlyoutModel.effortTitle ?? '推理强度'}>
-                      <div className="popover-group-title">{activeFlyoutModel.effortTitle ?? '推理强度'}</div>
-                      {activeFlyoutModel.efforts.map((eff) => {
-                        const hit = matchModelGroup(activeFlyoutModel, currentModel);
-                        const isChecked = eff.modelId
-                          ? currentModel === eff.modelId
-                          : (hit.matched || (!currentModel && activeFlyoutModel.isDefault)) &&
-                            (currentEffort ? currentEffort === eff.id : activeFlyoutModel.defaultEffort === eff.id);
-                        return (
-                          <button
-                            key={eff.id}
-                            type="button"
-                            role="menuitem"
-                            className={`popover-item ${isChecked ? 'active' : ''}`}
-                            onClick={() => switchModelAndEffort(eff.modelId ?? activeFlyoutModel.id, eff.id)}
-                          >
-                            <span className="popover-item-main">
-                              <span>{eff.label}</span>
-                            </span>
-                            {isChecked ? <IconCheck size={13} /> : null}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
+          <EnginePicker
+            key={props.employeeId}
+            overview={props.overview}
+            current={{ adapter: props.adapter, model: props.model ?? '', effort: props.effort ?? '' }}
+            allowIde={!props.isChief}
+            disabled={!canWrite || empPatch.pending}
+            onSelect={selectEngine}
+          />
 
           {!props.isChief ? (
             <div className="mode-pills" role="group" aria-label="模式">

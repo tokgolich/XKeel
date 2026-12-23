@@ -256,4 +256,77 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
       assert.ok(existsSync(path.join(suggested, '.xkeel', 'company.yaml')));
     }),
   );
+
+  it('输入框级联菜单：工具 › 模型 › 推理强度一次选定；不超出屏幕；窄屏逐级进入；键盘可用', { timeout: 60_000 }, () =>
+    checked(async () => {
+      const efforts = [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }];
+      const withModels = (prefix: string): AgentRuntimeAdapter =>
+        Object.assign(new StubAdapter([]), {
+          listModels: async () => Array.from({ length: 14 }, (_, i) => ({ id: `${prefix}-${i}`, label: `${prefix} 模型 ${i}`, isDefault: i === 0, efforts, defaultEffort: 'low' })),
+        });
+      const { page, d } = await open('engine', {
+        companyDir: path.join(root, 'engine', 'home', 'company'),
+        tools: [tool('stub-a'), tool('stub-b')],
+        adapters: new Map<string, AgentRuntimeAdapter>([['stub-a', withModels('甲')], ['stub-b', withModels('乙')]]),
+      });
+      const bot = () => d.config.snapshot.employees.get('stub-a');
+      const engine = () => [bot()?.adapter, bot()?.model ?? '', bot()?.effort ?? ''].join('|');
+      const until = async (want: string) => {
+        for (let i = 0; i < 100 && engine() !== want; i++) await new Promise((r) => setTimeout(r, 50));
+        assert.equal(engine(), want);
+      };
+      const button = page.getByTestId('composer-engine-select');
+      const menu = page.getByTestId('engine-menu');
+      const inside = async () => {
+        const box = await menu.boundingBox();
+        const view = page.viewportSize();
+        assert.ok(box && view && box.x >= 0 && box.y >= 0 && box.x + box.width <= view.width && box.y + box.height <= view.height, `菜单超出屏幕：${JSON.stringify(box)}`);
+      };
+      await button.filter({ hasText: '甲 模型 0' }).waitFor();
+
+      // 宽屏：点工具只展开，不切换；选到强度才一次写入
+      await button.click();
+      await menu.getByRole('menuitem', { name: 'stub-b' }).click();
+      assert.equal(engine(), 'stub-a||');
+      await menu.getByRole('menuitem', { name: '乙 模型 3', exact: true }).hover();
+      const high = menu.getByRole('menu', { name: '推理强度' }).getByRole('menuitem', { name: 'High' });
+      await high.waitFor();
+      await inside();
+      await shot(page, 'engine-wide');
+      await high.click();
+      await until('stub-b|乙-3|high');
+      await button.filter({ hasText: /stub-b.*乙 模型 3.*High/ }).waitFor();
+
+      // 没装的工具收成一项，只给去处，不能选
+      await button.click();
+      await menu.getByRole('menuitem', { name: /未就绪/ }).click();
+      await menu.getByText('Claude Code').waitFor();
+      await shot(page, 'engine-unavailable');
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'detached' });
+
+      // 键盘：↓ 选工具，→ 进模型，→ 进强度，回车确定
+      await button.focus();
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowUp');
+      await page.keyboard.press('Enter');
+      await until('stub-b|乙-3|low');
+
+      // 窄屏：逐级进入，可返回
+      await page.setViewportSize({ width: 375, height: 700 });
+      await button.click();
+      await menu.getByRole('menuitem', { name: 'stub-a' }).click();
+      await inside();
+      await menu.getByRole('button', { name: '工具' }).click();
+      await menu.getByRole('menuitem', { name: 'stub-a' }).click();
+      await menu.getByRole('menuitem', { name: '甲 模型 2', exact: true }).click();
+      await inside();
+      await shot(page, 'engine-narrow');
+      await menu.getByRole('menuitem', { name: 'High' }).click();
+      await until('stub-a|甲-2|high');
+    }),
+  );
 });
