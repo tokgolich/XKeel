@@ -144,6 +144,7 @@ describe('AC-10 起草任务卡', () => {
       projectMode: 'guarded',
       defaultMode: 'guarded',
       modes: ['guarded'],
+      personalProjectId: null,
       task: null,
     });
     const reply = view.messages.at(-1);

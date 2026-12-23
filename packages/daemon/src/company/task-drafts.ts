@@ -71,6 +71,8 @@ export interface TaskDraftView {
   /** null 表示个人工作区（可能还没有创建） */
   readonly projectId: string | null;
   readonly projectName: string;
+  /** 已经创建的个人工作区；与 projectId 为 null 是同一个地方 */
+  readonly personalProjectId: string | null;
   readonly repo: string | null;
   readonly projectMode: ExecutionMode;
   readonly defaultMode: ExecutionMode;
@@ -109,7 +111,8 @@ export async function taskDraftView(deps: Pick<DraftDeps, 'store' | 'config'>, d
   const emp = snap.employees.get(task?.employeeId ?? choice?.employeeId ?? d.employeeId);
   const projectId = task || !choice ? d.projectId : choice.projectId;
   const chosen = projectId ? snap.projects.get(projectId) : undefined;
-  const project = chosen ?? personalProject(deps.config, deps.store);
+  const personal = personalProject(deps.config, deps.store);
+  const project = chosen ?? personal;
   const projectMode = project ? await currentProjectMode(deps.store, project) : 'guarded';
   const modes = allowedModes(projectMode, emp?.adapter);
   return {
@@ -123,6 +126,7 @@ export async function taskDraftView(deps: Pick<DraftDeps, 'store' | 'config'>, d
     employee: emp && !emp.archived ? { id: emp.id, name: emp.name } : null,
     projectId: chosen?.id ?? null,
     projectName: chosen?.name ?? PERSONAL_PROJECT_NAME,
+    personalProjectId: personal?.id ?? null,
     repo: chosen?.repo ?? null,
     projectMode,
     defaultMode: projectMode !== 'unsandboxed' && modes.includes(projectMode) ? projectMode : 'guarded',
