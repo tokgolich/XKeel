@@ -22,6 +22,7 @@ import {
   IconShieldCheck,
   IconTerminal,
 } from '../Icons.tsx';
+import { RedetectButton } from '../ToolSetup.tsx';
 import { McpBridgeModal } from '../McpBridgeModal.tsx';
 import { DIAGNOSTICS_SETTINGS_TAB, useOptionalHarborShell } from './shell-context.tsx';
 
@@ -129,6 +130,9 @@ export function ToolsView(props: ToolsViewProps) {
               连接与诊断
             </button>
           ) : null}
+          <RedetectButton
+            onDone={(added) => setResetNote(added.length ? `新接入：${added.map(adapterLabel).join('、')}` : '检测完成，没有新增可用的工具。')}
+          />
           <button
             type="button"
             className="hb-btn hb-btn-primary"

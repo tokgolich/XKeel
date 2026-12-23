@@ -1,12 +1,12 @@
 /**
- * 一键招募 AI 员工弹窗（内置 14 套 AI 时代 + 通用 OPC 身份库，亦支持完全自定义）：
+ * 添加 Bot 弹窗：只有工具和名字必填，其余（ID、岗位、标签、人设）可留空；也可以套用内置身份：
  * - 左栏：按分类浏览内置岗位身份卡（AI 原生工程置顶），点选即自动填充专业人设 Prompt、岗位与能力标签；
  * - 右栏：支持双模式挂载「本机 CLI / ACP Agent」或「IDE / 桌面端 MCP Agent」（WorkBuddy / 码道 IDE / Trae / Cursor 等），
  *   微调姓名、ID 与 Markdown 人设后一键原子写入公司 Git 并立即上岗。
  */
 import { useContext, useEffect, useRef, useState } from 'react';
 
-import { CLI_ADAPTER_OPTIONS, IDE_MCP_OPTIONS } from '../lib/adapters.ts';
+import { isMcpAdapter, CLI_ADAPTER_OPTIONS, IDE_MCP_OPTIONS } from '../lib/adapters.ts';
 import { apiGet, apiPost } from '../lib/api.ts';
 import type { Overview } from '../lib/types.ts';
 import { CanWrite, ErrorBox } from './common.tsx';
@@ -65,9 +65,9 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
   const [catalog, setCatalog] = useState<PersonaCatalog | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [cat, setCat] = useState<string>('all');
-  const [selectedId, setSelectedId] = useState<string>('agent-engineer');
+  const [selectedId, setSelectedId] = useState<string>('custom');
 
-  const onlineAdapters = props.overview.adapters.filter((a) => a.online).map((a) => a.type);
+  const onlineAdapters = props.overview.adapters.filter((a) => a.online && !isMcpAdapter(a.type)).map((a) => a.type);
   const knownCliIds = new Set(CLI_ADAPTER_OPTIONS.map((o) => o.id));
   const extraAdapters = props.overview.adapters.map((a) => a.type).filter((t) => !knownCliIds.has(t));
   const defaultCliAdapter = onlineAdapters[0] ?? CLI_ADAPTER_OPTIONS[0]?.id ?? 'claude';
@@ -79,11 +79,13 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
   const [mcpInfo, setMcpInfo] = useState<McpClientSnippet | null>(null);
   const [mcpCopied, setMcpCopied] = useState(false);
 
-  const [employeeId, setEmployeeId] = useState('agent-eng');
-  const [name, setName] = useState('灵枢');
-  const [role, setRole] = useState('developer');
+  const [employeeId, setEmployeeId] = useState('');
+  const [name, setName] = useState('');
+  /** 空：通用 Bot（由 Daemon 取默认岗位） */
+  const [role, setRole] = useState('');
+  const [moreOpen, setMoreOpen] = useState(false);
   const [model, setModel] = useState('');
-  const [tagsText, setTagsText] = useState('agent, mcp, workflow, tool-use, typescript');
+  const [tagsText, setTagsText] = useState('');
   const [persona, setPersona] = useState('');
 
   const applyPreset = (p: PersonaPresetItem) => {
@@ -93,13 +95,15 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
     setRole(p.role);
     setTagsText(p.capabilityTags.join(', '));
     setPersona(p.persona);
+    setMoreOpen(true);
   };
 
   const selectCustom = () => {
     setSelectedId('custom');
-    setEmployeeId(uniqueId('custom-emp', takenIds));
+    setEmployeeId('');
     setName('');
-    setRole('developer');
+    setRole('');
+    setMoreOpen(false);
     setTagsText('');
     setPersona('');
   };
@@ -120,14 +124,14 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
       dlg.showModal();
       setLoadErr(null);
       setMountMode('cli');
-      setCliAdapter(onlineAdapters[0] ?? 'madao');
+      setCliAdapter(defaultCliAdapter);
+      setModel('');
+      selectCustom();
       setIdeAdapter(IDE_MCP_OPTIONS[0]?.id ?? 'mcp-workbuddy');
       setMcpCopied(false);
       void apiGet<PersonaCatalog>('/api/persona-presets')
         .then((res) => {
           setCatalog(res);
-          const first = res.presets[0];
-          if (first) applyPreset(first);
         })
         .catch((e: unknown) => setLoadErr(e instanceof Error ? e.message : String(e)));
     } else if (!props.open && dlg.open) {
@@ -175,9 +179,9 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
     void run(
       () =>
         apiPost<{ employeeId: string }>('/api/employees', {
-          employee_id: employeeId.trim(),
+          ...(employeeId.trim() ? { employee_id: employeeId.trim() } : {}),
           name: name.trim(),
-          role,
+          ...(role ? { role } : {}),
           adapter: activeAdapter.trim(),
           ...(mountMode === 'cli' && model.trim() ? { model: model.trim() } : {}),
           capability_tags,
@@ -212,8 +216,8 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
       <div className="mcp-modal-head">
         <div className="row" style={{ margin: 0 }}>
           <IconSparkles size={17} />
-          <strong>招募 AI 员工 · 内置身份库与 Agent 挂载</strong>
-          <span className="tag-mini accent">{presets.length} 套即用身份 · CLI + IDE/MCP</span>
+          <strong>添加 Bot</strong>
+          <span className="tag-mini accent">只需选工具、起名字{presets.length ? `；也可以套用 ${presets.length} 套身份` : ''}</span>
         </div>
         <button type="button" className="ghost small" onClick={closeWithFocus}>关闭</button>
       </div>
@@ -224,7 +228,7 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
         <div className="hire-layout">
           {/* 左栏：内置岗位身份卡片 */}
           <div className="hire-catalog">
-            <div className="hire-cats" role="tablist" aria-label="岗位分类">
+            <div className="hire-cats" role="tablist" aria-label="身份分类">
               <button type="button" className={`pill ${cat === 'all' ? 'active' : ''}`} onClick={() => setCat('all')}>
                 全部 ({presets.length})
               </button>
@@ -244,10 +248,10 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
               >
                 <div className="hire-card-head">
                   <IconPlus size={14} />
-                  <strong>自定义空白身份</strong>
-                  <span className="tag-mini">自由定制</span>
+                  <strong>通用 Bot</strong>
+                  <span className="tag-mini">默认</span>
                 </div>
-                <div className="small muted">从零编写专属岗位名称、能力标签与系统提示词</div>
+                <div className="small muted">不预设身份，什么都能聊、能做，之后随时可以补充</div>
               </button>
 
               {filtered.map((p) => (
@@ -282,21 +286,15 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
             }}
           >
             <div className="hire-form-scroll">
-            <div className="hire-form-grid">
-              <label className="small">
-                员工姓名
-                <input aria-label="员工姓名" value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：灵枢" required maxLength={100} />
-              </label>
-              <label className="small">
-                员工 ID（英文标识）
-                <input aria-label="员工 ID" value={employeeId} onChange={(e) => setEmployeeId(e.target.value)} placeholder="agent-eng" required maxLength={63} />
-              </label>
-            </div>
+            <label className="small">
+              名字
+              <input aria-label="名字" value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：小助手" required maxLength={100} />
+            </label>
 
             {/* 挂载 Agent 运行载体：双模式切换（CLI/ACP vs IDE/桌面端 MCP） */}
             <div className="mount-box">
               <div className="mount-head">
-                <span className="small muted" style={{ fontWeight: 600 }}>挂载 Agent 运行载体</span>
+                <span className="small muted" style={{ fontWeight: 600 }}>使用的工具</span>
                 <div className="mount-switch" role="tablist" aria-label="Agent 挂载方式">
                   <button
                     type="button"
@@ -398,39 +396,47 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
               )}
             </div>
 
-            <div className="hire-form-grid">
+            <details className="hire-more" open={moreOpen} onToggle={(e) => setMoreOpen(e.currentTarget.open)}>
+              <summary className="small">更多设置（可选）</summary>
               <label className="small">
-                底层岗位模板
-                <select aria-label="底层岗位模板" value={role} onChange={(e) => setRole(e.target.value)}>
-                  {(catalog?.roles.length ? catalog.roles : [
-                    { id: 'developer', name: '开发工程师' },
-                    { id: 'researcher', name: '调研员' },
-                    { id: 'writer', name: '内容写作' },
-                    { id: 'reviewer', name: '审核员' },
-                  ]).map((r) => (
-                    <option key={r.id} value={r.id}>{r.name} ({r.id})</option>
-                  ))}
-                </select>
+                ID
+                <input aria-label="Bot ID" value={employeeId} onChange={(e) => setEmployeeId(e.target.value)} placeholder="自动生成" maxLength={63} />
               </label>
-              <label className="small">
-                能力标签（供总控智能派活）
-                <input aria-label="能力标签" value={tagsText} onChange={(e) => setTagsText(e.target.value)} placeholder="agent, mcp, typescript" />
-              </label>
-            </div>
+              <div className="hire-form-grid">
+                <label className="small">
+                  岗位（可选）
+                  <select aria-label="岗位" value={role} onChange={(e) => setRole(e.target.value)}>
+                    <option value="">通用 Bot（默认）</option>
+                    {(catalog?.roles.length ? catalog.roles : [
+                      { id: 'developer', name: '开发工程师' },
+                      { id: 'researcher', name: '调研员' },
+                      { id: 'writer', name: '内容写作' },
+                      { id: 'reviewer', name: '审核员' },
+                    ]).filter((r) => r.id !== 'assistant').map((r) => (
+                      <option key={r.id} value={r.id}>{r.name} ({r.id})</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="small">
+                  能力标签（可选）
+                  <input aria-label="能力标签" value={tagsText} onChange={(e) => setTagsText(e.target.value)} placeholder="agent, mcp, typescript" />
+                </label>
+              </div>
 
-            <label className="small" style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span className="row" style={{ margin: 0, justifyContent: 'space-between' }}>
-                <span>身份人设提示词（Markdown，自动写入 Git 并每轮注入）</span>
-                <span className={`tabular ${overLimit ? 'danger-text' : 'muted'}`}>{personaChars} / {PERSONA_LIMIT} 字</span>
-              </span>
-              <textarea
-                aria-label="身份人设提示词"
-                value={persona}
-                onChange={(e) => setPersona(e.target.value)}
-                rows={6}
-                placeholder="选中左侧内置身份自动填充，也可以直接修改或手写专属人设提示词…"
-              />
-            </label>
+              <label className="small" style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span className="row" style={{ margin: 0, justifyContent: 'space-between' }}>
+                  <span>身份人设提示词（Markdown，自动写入 Git 并每轮注入）</span>
+                  <span className={`tabular ${overLimit ? 'danger-text' : 'muted'}`}>{personaChars} / {PERSONA_LIMIT} 字</span>
+                </span>
+                <textarea
+                  aria-label="身份人设提示词"
+                  value={persona}
+                  onChange={(e) => setPersona(e.target.value)}
+                  rows={6}
+                  placeholder="选中左侧内置身份自动填充，也可以直接修改或手写专属人设提示词…"
+                />
+              </label>
+            </details>
 
             {error ? <ErrorBox message={error} /> : null}
             </div>
@@ -451,8 +457,8 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
               ) : <span />}
               <div className="row" style={{ margin: 0 }}>
                 <button type="button" onClick={closeWithFocus}>取消</button>
-                <button type="submit" className="primary" data-testid="hire-submit" disabled={!canWrite || pending || overLimit || !name.trim() || !employeeId.trim()}>
-                  {pending ? '入职中…' : mountMode === 'ide-mcp' ? '招募并挂载 IDE / MCP' : '确认招募入职'}
+                <button type="submit" className="primary" data-testid="hire-submit" disabled={!canWrite || pending || overLimit || !name.trim()}>
+                  {pending ? '添加中…' : mountMode === 'ide-mcp' ? '添加并挂载 IDE / MCP' : '添加 Bot'}
                 </button>
               </div>
             </div>

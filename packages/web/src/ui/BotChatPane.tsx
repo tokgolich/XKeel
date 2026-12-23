@@ -46,7 +46,7 @@ export function BotChatPane(props: {
   if (!emp) {
     return (
       <div className="pane-empty">
-        <ErrorBox message={props.employeeId === o.chief?.id || !o.chief ? '公司没有总控：请在 .xkeel/company.yaml 里设置 chief。' : `员工「${props.employeeId}」不存在或已归档`} />
+        <ErrorBox message={`Bot「${props.employeeId}」不存在或已归档`} />
       </div>
     );
   }

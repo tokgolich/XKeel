@@ -6,10 +6,12 @@
  */
 import '../../styles/harbor-chat-settings.css';
 
+import { defaultBotId } from '../../lib/bots.ts';
 import type { Overview } from '../../lib/types.ts';
 import { BotChatPane } from '../BotChatPane.tsx';
 import { EmployeeTabs } from '../EmployeeInspector.tsx';
 import { go, useStoredFlag } from '../hooks.tsx';
+import { ToolSetup } from '../ToolSetup.tsx';
 
 export interface ChatViewProps {
   readonly overview: Overview;
@@ -19,10 +21,18 @@ export interface ChatViewProps {
 
 export function ChatView(props: ChatViewProps) {
   const { overview: o } = props;
-  const effectiveEmployeeId = props.employeeId || o.chief?.id || o.employees[0]?.id || '';
+  const effectiveEmployeeId = props.employeeId || defaultBotId(o) || '';
   const threadId = props.threadId ?? null;
   const [inspectorOpen, setInspectorOpen] = useStoredFlag('xkeel_harbor_chat_inspector', true);
   const employeeExists = o.employees.some((e) => e.id === effectiveEmployeeId);
+
+  if (o.employees.length === 0) {
+    return (
+      <div className="hb-chat-view" data-testid="harbor-chat-view">
+        <ToolSetup />
+      </div>
+    );
+  }
 
   return (
     <div className={`hb-chat-view ${inspectorOpen && employeeExists ? 'with-aside' : ''}`.trim()} data-testid="harbor-chat-view">

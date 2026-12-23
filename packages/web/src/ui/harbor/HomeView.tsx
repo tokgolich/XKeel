@@ -3,7 +3,7 @@
  * - 顶部日夜自适应海岸灯塔 Banner（遵循 prefs.land 开关，纯前端 Canvas 矢量绘制，零网络图片）；
  * - 「待你处理」Top3 卡片（真实 GET /api/inbox 排序，与下方协作图节点双向悬停/聚焦高亮联动）；
  * - 「协作现场」嵌入 OrchestraCanvas（自动选用最活跃进行中计划，空态给过夜派发/新建计划引导）；
- * - 下方真实「项目进度」「团队现场」「今日费用（不估价）」与「快速向总控发消息」（真实 POST /api/chat）。
+ * - 下方真实「项目进度」「团队现场」「今日费用（不估价）」与「快速发消息」（发给协调 Agent，没有时发给最近聊过的 Bot）。
  */
 import '../../styles/harbor-flow.css';
 
@@ -11,6 +11,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { STATE_LABEL } from '../../lib/actions.ts';
 import { apiGet, apiPost } from '../../lib/api.ts';
+import { quickChatTarget } from '../../lib/bots.ts';
 import { DEFAULT_HARBOR_PREFS } from '../../lib/harbor-prefs.ts';
 import { buildInbox, KIND_LABEL, type InboxItem, type TrippedAutomation } from '../../lib/inbox.ts';
 import { frozenPlansCountOf } from '../../lib/trust.ts';
@@ -483,13 +484,17 @@ export function HomeView({ overview: o }: { overview: Overview }) {
     });
   }, [o.employees, o.chief, o.projectTasks]);
 
+  const chatBot = quickChatTarget(o);
   const sendQuickChat = async () => {
     const text = quickText.trim();
-    if (!text || !canWrite || offline || !o.chief || sendingChat) return;
-    const res = await runChat(() => apiPost<{ message: unknown }>('/api/chat', { text }), ['overview', 'threads', 'thread']);
+    if (!text || !canWrite || offline || !chatBot || sendingChat) return;
+    const res = await runChat(
+      () => apiPost<{ message: unknown }>(`/api/threads/${encodeURIComponent(chatBot.primaryThreadId)}/messages`, { text }),
+      ['overview', 'threads', 'thread'],
+    );
     if (res !== undefined) {
       setQuickText('');
-      go({ view: 'chat' });
+      go(o.chief ? { view: 'chat' } : { view: 'bot', id: chatBot.id });
     }
   };
 
@@ -775,16 +780,18 @@ export function HomeView({ overview: o }: { overview: Overview }) {
         }}
       >
         <textarea
-          aria-label="快速向总控发消息"
+          aria-label={o.chief ? '快速向总控发消息' : '快速向 Bot 发消息'}
           placeholder={
-            !o.chief
-              ? '当前尚未设置总控，请先在团队页任命总控…'
+            !chatBot
+              ? '还没有可用的 Bot，请先安装并登录一个工具…'
               : !canWrite || offline
                 ? '当前为只读或离线状态，暂时无法发送消息…'
-                : `告诉总控「${o.chief.name}」，你想让团队做什么…`
+                : o.chief
+                  ? `告诉总控「${o.chief.name}」，你想让团队做什么…`
+                  : `和「${chatBot.name}」说点什么…`
           }
           value={quickText}
-          disabled={!canWrite || offline || !o.chief || sendingChat}
+          disabled={!canWrite || offline || !chatBot || sendingChat}
           rows={2}
           onChange={(e) => {
             setQuickText(e.target.value);
@@ -803,7 +810,7 @@ export function HomeView({ overview: o }: { overview: Overview }) {
           <div className="hb-row" style={{ gap: 8 }}>
             <IconInbox size={14} style={{ color: 'var(--hb-green)' }} />
             <small className="hb-fine">
-              {o.chief ? `发给总控 · ${o.chief.name}` : '未任命总控'}
+              {o.chief ? `发给总控 · ${o.chief.name}` : chatBot ? `发给 ${chatBot.name}` : '还没有 Bot'}
               {prefs.sendKey === 'enter' ? ' · Enter 发送' : ' · ⌘/Ctrl+Enter 发送'}
             </small>
           </div>
@@ -811,7 +818,7 @@ export function HomeView({ overview: o }: { overview: Overview }) {
             type="submit"
             className="hb-btn hb-btn-primary"
             data-testid="home-quick-chat-send"
-            disabled={!canWrite || offline || !o.chief || sendingChat || !quickText.trim()}
+            disabled={!canWrite || offline || !chatBot || sendingChat || !quickText.trim()}
           >
             <IconArrowUp size={14} />
             {sendingChat ? '发送中…' : '发送并进入对话'}

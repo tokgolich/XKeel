@@ -5,6 +5,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { adapterLabel } from './lib/adapters.ts';
 import { apiGet, apiPost } from './lib/api.ts';
 import { harborInvalidationsFor } from './lib/invalidate.ts';
+import { defaultBotId } from './lib/bots.ts';
 import { botOf, parseHarborHash, type HarborRoute } from './lib/route.ts';
 import { connectEvents } from './lib/sse.ts';
 import type {
@@ -25,6 +26,7 @@ import { Setup } from './ui/Setup.tsx';
 import { UsageView } from './ui/Usage.tsx';
 import { ActivityView } from './ui/harbor/ActivityView.tsx';
 import { BoardView } from './ui/harbor/BoardView.tsx';
+import { CoordinatorNotice, needsCoordinator } from './ui/harbor/Coordinator.tsx';
 import { ChatView } from './ui/harbor/ChatView.tsx';
 import { DeliverablesView } from './ui/harbor/DeliverablesView.tsx';
 import { FlowView } from './ui/harbor/FlowView.tsx';
@@ -58,7 +60,7 @@ function useHarborRoute(): HarborRoute {
   return parseHarborHash(hash);
 }
 
-/** 入口：先问 /api/setup 判断是向导模式还是正常模式；未登录时只显示登录提示 */
+/** 入口：先问 /api/setup 判断是正常模式还是需要换目录；未登录时只显示登录提示 */
 export function App() {
   const setup = useQuery<SetupInfo>('setup', () => apiGet<SetupInfo>('/api/setup'));
   const cache = useCache();
@@ -125,8 +127,8 @@ function Main() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startSeq === null, reconnectSeq]);
 
-  // 公司配置被移走等情况下接口回到向导模式：重新判断模式
-  const needSetup = overview.status === 'error' && overview.data === undefined && /还没有公司/.test(overview.error);
+  // Daemon 换成目录冲突模式重启时：重新判断模式
+  const needSetup = overview.status === 'error' && overview.data === undefined && /还没有可用的工作区/.test(overview.error);
   useEffect(() => {
     if (needSetup) cache.invalidate('setup');
   }, [needSetup, cache]);
@@ -149,7 +151,7 @@ function Main() {
         return (
           <CanWrite.Provider value={canWrite}>
             <HarborShellProvider routeTask={route.task} sseStatus={sse} onOpenPalette={openPalette}>
-              <StartViewBootstrap />
+              <StartViewBootstrap overview={o} />
               <HarborShell
                 overview={o}
                 route={route}
@@ -174,18 +176,19 @@ function Main() {
   );
 }
 
-/** 若用户在设置中修改了默认启动页，仅在首次以空 Hash 进入控制台时重定向一次 */
-function StartViewBootstrap() {
+/** 仅在以空 Hash 进入控制台时重定向一次：用户设置的启动页；什么都还没有时直接进 Bot 对话 */
+function StartViewBootstrap(props: { overview: Overview }) {
   const { prefs } = useHarborShell();
   const applied = useRef(false);
+  const fresh = props.overview.projects.length === 0 && props.overview.plans.length === 0;
   useEffect(() => {
     if (applied.current) return;
     applied.current = true;
     const raw = window.location.hash;
-    if ((raw === '' || raw === '#' || raw === '#/') && prefs.startView !== 'home') {
-      go({ view: prefs.startView });
-    }
-  }, [prefs.startView]);
+    if (raw !== '' && raw !== '#' && raw !== '#/') return;
+    if (prefs.startView !== 'home') go({ view: prefs.startView });
+    else if (fresh) go({ view: 'chat' });
+  }, [prefs.startView, fresh]);
   return null;
 }
 
@@ -222,7 +225,7 @@ function HarborPageRouter(props: { overview: Overview; route: HarborRoute }) {
       return route.id ? <ReviewWorkspace taskId={route.id} overview={o} /> : <DeliverablesView overview={o} />;
     case 'chat':
     case 'bot': {
-      const botId = botOf(route, o.chief?.id ?? null) ?? o.chief?.id ?? o.employees[0]?.id ?? '';
+      const botId = botOf(route, defaultBotId(o)) ?? '';
       return <ChatView overview={o} employeeId={botId} threadId={route.thread} />;
     }
     case 'team':
@@ -296,7 +299,8 @@ function GlobalCreateProjectModal(props: { overview: Overview; open: boolean; on
   const [kind, setKind] = useState<'managed' | 'external'>('managed');
   const [repo, setRepo] = useState('');
   const [targetBranch, setTargetBranch] = useState('main');
-  const [manager, setManager] = useState(o.chief?.id ?? o.employees[0]?.id ?? '');
+  /** 空：交给协调 Agent；没有协调 Agent 时项目只能直接派活 */
+  const [manager, setManager] = useState('');
   const [executionMode, setExecutionMode] = useState<'guarded' | 'auto_in_sandbox'>('guarded');
   const [verifyCmd, setVerifyCmd] = useState('');
 
@@ -305,9 +309,7 @@ function GlobalCreateProjectModal(props: { overview: Overview; open: boolean; on
     if (!dlg) return;
     if (open) {
       clearError();
-      if (!manager && (o.chief?.id || o.employees[0]?.id)) {
-        setManager(o.chief?.id ?? o.employees[0]?.id ?? '');
-      }
+      setManager('');
       if (!dlg.open) {
         try {
           dlg.showModal();
@@ -459,11 +461,14 @@ function GlobalCreateProjectModal(props: { overview: Overview; open: boolean; on
                     onChange={(e) => setManager(e.target.value)}
                     disabled={pending}
                   >
-                    {o.employees.map((e) => (
-                      <option key={e.id} value={e.id}>
-                        {e.name}（{e.roleName}）
-                      </option>
-                    ))}
+                    <option value="">{o.chief ? `${o.chief.name}（协调 Agent）` : '不设主管（直接派活）'}</option>
+                    {o.employees
+                      .filter((e) => e.id !== o.chief?.id)
+                      .map((e) => (
+                        <option key={e.id} value={e.id}>
+                          {e.name}（{e.roleName}）
+                        </option>
+                      ))}
                   </select>
                 </label>
                 <label className="hb-field">
@@ -591,6 +596,7 @@ function GlobalCreateWorkModal(props: {
   };
 
   const noProjects = o.projects.length === 0;
+  const blocked = mode === 'plan' && needsCoordinator(o, projectId);
 
   return (
     <dialog
@@ -641,6 +647,7 @@ function GlobalCreateWorkModal(props: {
                       ))}
                     </select>
                   </label>
+                  {blocked ? <CoordinatorNotice onNavigate={handleClose} /> : null}
                   {mode === 'dispatch' ? (
                     <label className="hb-field">
                       <span>指派员工</span>
@@ -696,7 +703,7 @@ function GlobalCreateWorkModal(props: {
               <button
                 type="submit"
                 className="hb-btn hb-btn-primary"
-                disabled={!canWrite || pending || noProjects || !projectId || !title.trim() || !bodyText.trim()}
+                disabled={!canWrite || pending || blocked || noProjects || !projectId || !title.trim() || !bodyText.trim()}
               >
                 {pending ? '提交中…' : mode === 'dispatch' ? '确认直派' : '创建并交给主管'}
               </button>

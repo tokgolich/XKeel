@@ -6,6 +6,7 @@
  */
 import { useContext, useEffect, useRef, useState } from 'react';
 
+import { defaultBotId } from '../../lib/bots.ts';
 import { VIEW_TITLE, type Route } from '../../lib/route.ts';
 import { nextMode, THEME_LABEL } from '../../lib/theme.ts';
 import { frozenPlansCountOf } from '../../lib/trust.ts';
@@ -55,6 +56,10 @@ function resolvePageTitle(route: Route, overview: Overview, override?: string): 
   }
   if (route.view === 'chat' && overview.chief) {
     return `${overview.chief.name} · 总控对话`;
+  }
+  if (route.view === 'chat') {
+    const bot = overview.employees.find((e) => e.id === defaultBotId(overview));
+    if (bot) return bot.name;
   }
   return VIEW_TITLE[route.view] ?? '工作台';
 }

@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { parseInline, parseMarkdown, safeHref, type Block, type Inline } from '../src/lib/markdown.ts';
+import { defaultBotId, quickChatTarget, suggestDir } from '../src/lib/bots.ts';
+import type { OverviewEmployee } from '../src/lib/types.ts';
 import { botOf, parseHash, routeHash } from '../src/lib/route.ts';
 import { DEFAULT_THEME, nextMode, parseMode, resolveTheme, THEME_MODES } from '../src/lib/theme.ts';
 
@@ -95,5 +97,30 @@ describe('安全 Markdown 解析', () => {
   it('深层嵌套有上限，不会栈溢出', () => {
     assert.ok(parseMarkdown('>'.repeat(5000) + ' x').length >= 1);
     assert.ok(parseInline('**'.repeat(5000)).length >= 1);
+  });
+});
+
+describe('没有协调 Agent 时的默认对话对象', () => {
+  const bot = (id: string, adapter = 'claude', lastActivityAt: string | null = null) => ({ id, adapter, lastActivityAt }) as unknown as OverviewEmployee;
+  const bots = [bot('ide', 'mcp-cursor', '2026-12-23T09:00:00Z'), bot('a'), bot('b', 'codex', '2026-12-22T09:00:00Z')];
+
+  it('#/chat：协调 Agent 优先，其次第一个能在这里对话的 Bot，没有 Bot 时为空', () => {
+    assert.equal(defaultBotId({ chief: { id: 'chief', name: '总控' }, employees: bots }), 'chief');
+    assert.equal(defaultBotId({ chief: null, employees: bots }), 'a');
+    assert.equal(defaultBotId({ chief: null, employees: [bots[0]!] }), 'ide');
+    assert.equal(defaultBotId({ chief: null, employees: [] }), null);
+  });
+
+  it('首页输入框：没有协调 Agent 时发给最近聊过的 Bot，不发给 IDE 挂载的 Bot', () => {
+    assert.equal(quickChatTarget({ chief: null, employees: bots })?.id, 'b');
+    assert.equal(quickChatTarget({ chief: { id: 'a', name: 'A' }, employees: bots })?.id, 'a');
+    assert.equal(quickChatTarget({ chief: null, employees: [bots[0]!] }), null);
+  });
+
+  it('目录冲突时的建议目录不会与原目录相同', () => {
+    assert.equal(suggestDir('/Users/me/XKeel/company'), '/Users/me/XKeel/workspace');
+    assert.equal(suggestDir('/Users/me/XKeel/workspace'), '/Users/me/XKeel/workspace-2');
+    assert.equal(suggestDir('C:\\XKeel\\workspace-2'), 'C:\\XKeel\\workspace-3');
+    assert.equal(suggestDir(''), '');
   });
 });

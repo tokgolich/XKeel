@@ -10,6 +10,7 @@ import { useContext, useMemo, useState } from 'react';
 import { adapterLabel, isMcpAdapter } from '../../lib/adapters.ts';
 import type { Overview, OverviewEmployee } from '../../lib/types.ts';
 import { CanWrite, fmtTime } from '../common.tsx';
+import { CoordinatorCard } from './Coordinator.tsx';
 import { HireEmployeeModal } from '../HireEmployeeModal.tsx';
 import { go } from '../hooks.tsx';
 import {
@@ -117,6 +118,8 @@ export function TeamView(props: TeamViewProps) {
           </button>
         </div>
       </div>
+
+      <CoordinatorCard overview={o} />
 
       <div className="hb-toolbar hb-spread">
         <div className="hb-tabs" role="tablist" aria-label="员工状态筛选">
