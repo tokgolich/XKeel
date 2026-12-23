@@ -2,7 +2,7 @@
  * 中栏员工 Bot 对话（多 Bot 聊天工作台设计 §2、§4.1）：会话标签栏 → 消息与业务卡片混合流 → 双模式输入舱。
  *
  * - 总控：普通对话（发给总控，可提议立项 / 招聘）；
- * - 普通员工：「自由咨询」（物理只读，关联项目决定能看哪个仓库）/「派发任务」（直派，走隔离 Worktree）；
+ * - 普通 Bot：「对话」（物理只读，关联项目决定能看哪个仓库；要改文件时 Bot 给出任务卡，点「开始」才执行）/「手动派活」（直派，走隔离 Worktree）；
  * - Bot 回复下方：复制 / 转为正式任务 / 存入知识库（只有老板会话能写知识库）；
  * - 数据一律以接口为准：SSE 只让缓存失效重拉，不做乐观更新，失败如实显示服务端原因。
  */
@@ -11,14 +11,16 @@ import { useContext, useEffect, useRef, useState, type ClipboardEvent, type Drag
 
 import { adapterLabel, isMcpAdapter } from '../lib/adapters.ts';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../lib/api.ts';
-import type { ChatImageAttachment, ChatMessage, Overview, TaskRow, ThreadList, ThreadMessages, ThreadView } from '../lib/types.ts';
+import type { ChatImageAttachment, ChatMessage, Overview, TaskDraftView, TaskRow, ThreadList, ThreadMessages, ThreadView } from '../lib/types.ts';
 import { DiffSummary } from './DiffFiles.tsx';
 import { CanWrite, ErrorBox, fmtTime, Loadable, StateBadge } from './common.tsx';
 import { onDraft, setDraft, takeDraft } from './draft.ts';
 import { EnginePicker, type EngineChoice } from './EnginePicker.tsx';
 import { go, useAction, useCache, useQuery } from './hooks.tsx';
 import { avatarTone, IconChevronRight, IconClock, IconImage, IconLock, IconMessage, IconPanelRight, IconPlug, IconPlus, IconRocket, IconSend, IconSparkles, IconX } from './Icons.tsx';
+import { ProjectOptions, useRepoPicker } from './RepoPicker.tsx';
 import { CopyButton, RichText } from './RichText.tsx';
+import { TaskDraftCard } from './TaskDraftCard.tsx';
 import { fmtDuration, fmtTokens } from './Usage.tsx';
 import { useOptionalHarborShell } from './harbor/shell-context.tsx';
 import '../styles/harbor-chat-settings.css';
@@ -213,7 +215,7 @@ function Conversation(props: { overview: Overview; threadId: string; employeeId:
                   <p>
                     {props.isChief
                       ? '还没有对话：告诉总控你想做什么。'
-                      : `还没有对话：可以直接问${props.name}方案、代码或进展（只读咨询，不会改任何文件）。`}
+                      : `还没有对话：可以直接问${props.name}方案、代码或进展。需要改文件时会先给你一张任务卡，点「开始」才执行。`}
                   </p>
                   <div className="quick-chips">
                     {(props.isChief
@@ -251,6 +253,8 @@ function Conversation(props: { overview: Overview; threadId: string; employeeId:
                       isChief={props.isChief}
                       projectId={d.thread.projectId}
                       threadKey={key}
+                      overview={props.overview}
+                      drafts={d.drafts}
                       onToTask={toTask}
                       onPreviewImage={setPreviewImg}
                     />
@@ -317,6 +321,8 @@ function Message(props: {
   isChief: boolean;
   projectId: string | null;
   threadKey: string;
+  overview: Overview;
+  drafts: readonly TaskDraftView[];
   onToTask: (m: ChatMessage, prev: ChatMessage | undefined) => void;
   onPreviewImage: (im: ChatImageAttachment) => void;
 }) {
@@ -352,6 +358,8 @@ function Message(props: {
       </div>
     );
   }
+  const draftId = (m.card as { kind?: string; draftId?: string } | null)?.kind === 'task_draft' ? (m.card as { draftId?: string }).draftId : undefined;
+  const draft = draftId ? props.drafts.find((d) => d.id === draftId) : undefined;
   return (
     <div className={`msg msg-bot msg-${m.role}`} data-role={m.role}>
       <div className="meta">
@@ -360,6 +368,7 @@ function Message(props: {
       </div>
       <StepBar m={m} />
       <RichText text={m.content} />
+      {draft ? <TaskDraftCard draft={draft} overview={props.overview} /> : null}
       <ReplyActions m={m} prev={props.prev} name={props.name} employeeId={props.employeeId} isChief={props.isChief} projectId={props.projectId} threadKey={props.threadKey} onToTask={props.onToTask} />
     </div>
   );
@@ -548,7 +557,7 @@ function ReportDiff(props: { taskId: string }) {
 }
 
 /** 在当前对话视图上叠加 ?task=（不离开对话） */
-function currentBotRoute(): { view: 'bot' | 'chat'; id: string | null; thread: string | null } {
+export function currentBotRoute(): { view: 'bot' | 'chat'; id: string | null; thread: string | null } {
   const [p = '', q = ''] = window.location.hash.replace(/^#/, '').split('?');
   const seg = p.split('/').filter(Boolean);
   return seg[0] === 'bot' ? { view: 'bot', id: decodeURIComponent(seg[1] ?? ''), thread: new URLSearchParams(q).get('thread') } : { view: 'chat', id: null, thread: new URLSearchParams(q).get('thread') };
@@ -607,6 +616,14 @@ function Composer(props: {
   const projects = props.overview.projects;
   const [dispatchProject, setDispatchProject] = useState(props.projectId ?? '');
   const [dispatchGuardError, setDispatchGuardError] = useState<string | null>(null);
+  const linkProject = (projectId: string | null) =>
+    patch.run(() => apiPatch(`/api/threads/${props.threadId}`, { projectId }), [`thread:${props.threadId}`, `threads:${props.employeeId}`]);
+  const repo = useRepoPicker((p) => {
+    if (props.mode === 'dispatch' && !props.isChief) {
+      setDispatchProject(p.id);
+      setDispatchGuardError(null);
+    } else void linkProject(p.id);
+  });
 
   useEffect(() => {
     if (props.projectId && !dispatchProject) {
@@ -732,7 +749,7 @@ function Composer(props: {
           e.preventDefault();
           if (dispatching) {
             if (!dispatchProject) {
-              setDispatchGuardError(projects.length === 0 ? '当前公司还没有项目，请先立项后再派发任务。' : '请先选定目标项目后再派发任务。');
+              setDispatchGuardError('请先选择项目或本机仓库');
               return;
             }
             setDispatchGuardError(null);
@@ -797,7 +814,7 @@ function Composer(props: {
             />
             {!dispatchProject ? (
               <div className="warn-box hb-dispatch-warn small" role="status" data-testid="dispatch-project-required">
-                {projects.length === 0 ? '当前公司还没有项目：请先立项后再派发任务。' : '派发任务前必须先在下方选定目标项目。'}
+                请先在下方选择项目或本机仓库。
               </div>
             ) : null}
           </div>
@@ -805,10 +822,10 @@ function Composer(props: {
           <div className="mcp-consult-hint" data-testid="mcp-consult-hint">
             <IconPlug size={15} />
             <div>
-              <strong>{props.name}</strong> 通过外部 <code>{props.engine}</code>（MCP）接入：自由对话请直接在其桌面端 / IDE 中连接 <code>/mcp/client</code>；如需派发带隔离 Worktree 的正式代码任务，请切到「派发任务」。
+              <strong>{props.name}</strong> 通过外部 <code>{props.engine}</code>（MCP）接入：自由对话请直接在其桌面端 / IDE 中连接 <code>/mcp/client</code>；如需派发带隔离 Worktree 的正式代码任务，请切到「手动派活」。
             </div>
             <button type="button" className="ghost small" onClick={() => props.setMode('dispatch')}>
-              切到派发任务
+              切到手动派活
             </button>
           </div>
         ) : (
@@ -854,7 +871,7 @@ function Composer(props: {
               placeholder={
                 props.isChief
                   ? `说说你想做什么（支持粘贴/拖入图片，${sendKey === 'enter' ? 'Enter 发送，Shift + Enter 换行' : '⌘/Ctrl + Enter 发送'}）`
-                  : `问问${props.name}（只读咨询，支持粘贴/拖入图片，${sendKey === 'enter' ? 'Enter 发送，Shift + Enter 换行' : '⌘/Ctrl + Enter 发送'}）`
+                  : `问问题，或说说要改什么（支持粘贴/拖入图片，${sendKey === 'enter' ? 'Enter 发送，Shift + Enter 换行' : '⌘/Ctrl + Enter 发送'}）`
               }
               maxLength={20_000}
             />
@@ -922,11 +939,11 @@ function Composer(props: {
             <div className="mode-pills" role="group" aria-label="模式">
               <button type="button" className={props.mode === 'consult' ? 'pill active' : 'pill'} aria-pressed={props.mode === 'consult'} onClick={() => props.setMode('consult')}>
                 <IconLock size={12} />
-                自由咨询
+                对话
               </button>
               <button type="button" className={props.mode === 'dispatch' ? 'pill active' : 'pill'} aria-pressed={props.mode === 'dispatch'} onClick={() => props.setMode('dispatch')}>
                 <IconRocket size={12} />
-                派发任务
+                手动派活
               </button>
             </div>
           ) : null}
@@ -936,13 +953,11 @@ function Composer(props: {
               className="compact-select"
               value={props.projectId ?? ''}
               disabled={!canWrite || patch.pending}
-              title="自由咨询时员工只读查看这个项目的仓库；切换后会话从新的目录重新开始"
-              onChange={(e) => void patch.run(() => apiPatch(`/api/threads/${props.threadId}`, { projectId: e.target.value || null }), [`thread:${props.threadId}`, `threads:${props.employeeId}`])}
+              title="对话时 Bot 只读查看这个项目的仓库；切换后会话从新的目录重新开始"
+              onChange={(e) => repo.intercept(e.target.value) || void linkProject(e.target.value || null)}
             >
               <option value="">不关联项目</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>{p.name}</option>
-              ))}
+              <ProjectOptions projects={projects} picked={repo.picked} />
             </select>
           ) : null}
           {dispatching ? (
@@ -951,21 +966,20 @@ function Composer(props: {
               className="compact-select"
               value={dispatchProject}
               onChange={(e) => {
+                if (repo.intercept(e.target.value)) return;
                 setDispatchProject(e.target.value);
                 if (e.target.value) setDispatchGuardError(null);
               }}
             >
-              <option value="">{projects.length === 0 ? '（先立项才能派活）' : '请选择目标项目…'}</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>{p.name}</option>
-              ))}
+              <option value="">请选择目标项目…</option>
+              <ProjectOptions projects={projects} picked={repo.picked} />
             </select>
           ) : null}
           <div className="composer-bar-end">
             {dispatching ? (
               <button type="submit" className="primary" disabled={!canWrite || dispatch.pending || !dispatchProject || !props.task.title.trim() || !props.task.brief.trim()}>
                 <IconRocket size={13} />
-                {dispatch.pending ? '派发中…' : '派发任务'}
+                {dispatch.pending ? '派活中…' : '派活'}
               </button>
             ) : (
               <button type="submit" className="primary" disabled={!canSendChat}>
@@ -975,6 +989,7 @@ function Composer(props: {
             )}
           </div>
         </div>
+        {repo.row}
       </form>
       {uploadError ? <ErrorBox message={uploadError} /> : null}
       {dispatchGuardError ? <ErrorBox message={dispatchGuardError} /> : null}

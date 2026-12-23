@@ -1,6 +1,6 @@
 /**
  * SSE 事件 → 需要失效的缓存 key（Web 控制台设计 §3 + Harbor 设计 §5）。SSE 只带元数据，界面数据一律重新拉取。
- * - 既有 key：overview、inbox、proposals、plan:<id>、task:<id>、setup、usage、threads:<员工>、thread:<线程>、workspace:<员工>:<项目>、project-trust:<项目>、profile:<员工>、automations；
+ * - 既有 key：overview、inbox、proposals、plan:<id>、task:<id>、setup、usage、threads:<员工>、thread:<线程>、workspace:<员工>:<项目>、project-trust:<项目>、task-draft:<任务卡>:<项目>:<Bot>、profile:<员工>、automations；
  * - Harbor 新增 key（经 harborInvalidationsFor 暴露，保证旧 invalidationsFor 与既有测试 100% 兼容）：
  *   events-recent、timeline:<planId> / timeline、merge-preview:<planId> / merge-preview、knowledge、deliverables、diagnostics、audit-status。
  */
@@ -19,6 +19,9 @@ export function invalidationsFor(e: SseEvent): string[] {
     // 左栏的最后动态与忙碌点
     if (t === 'thread.message' || /turn_(started|ended)$/.test(t) || t === 'thread.deleted') out.add('overview');
   }
+  if (t === 'task_draft.updated' && threadId) out.add(`thread:${threadId}`);
+  // 任务卡上的 Bot、仓库与可选执行模式来自配置和授权
+  if (t.startsWith('config.') || t.startsWith('trust.')) out.add('task-draft');
   if (t.startsWith('employee_chat.') && employeeId) out.add(`workspace:${employeeId}`);
   if (t === 'knowledge.created') {
     out.add('workspace');

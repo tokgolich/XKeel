@@ -5,7 +5,7 @@
  * 运行：npm run build && npm run e2e。员工用 StubAdapter（零 Token）。
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -133,7 +133,7 @@ describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
     await page.locator('.msg-employee').getByRole('button', { name: '转为正式任务' }).click();
     await page.getByLabel('任务标题').fill('写安装说明');
     await page.getByLabel('派活项目').selectOption('demo');
-    await page.locator('.composer').getByRole('button', { name: '派发任务' }).last().click();
+    await page.locator('.composer').getByRole('button', { name: '派活', exact: true }).click();
     const detail = page.getByTestId('task-drawer');
     await detail.getByText('员工自述（未经核实）').waitFor({ timeout: 15_000 });
     const taskId = new URLSearchParams(page.url().split('?')[1]).get('task');
@@ -153,6 +153,53 @@ describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
     assert.deepEqual(((await calls()) as unknown[]).at(-1), ['reveal', taskId]);
 
     assert.deepEqual(errors, []);
+    await ctx.close();
+  });
+
+  it('选择仓库用系统目录框：取消不变 · 选中后登记并关联 · 不可用的目录如实说明 · 目录框打不开时改为手填', { timeout: 60_000 }, async () => {
+    const picked = makeRepo(path.join(root, 'picked-repo'));
+    const plain = path.join(root, 'plain');
+    mkdirSync(plain);
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const answers: Array<string | null | Error> = [null, plain, picked, new Error('x')];
+    await ctx.exposeFunction('__pick', () => {
+      const a = answers.shift();
+      return a instanceof Error ? { fail: '目录选择框已经打开' } : { dir: a ?? null };
+    });
+    await ctx.addInitScript(() => {
+      const ok = () => Promise.resolve();
+      const pick = (window as unknown as { __pick: () => Promise<{ dir?: string | null; fail?: string }> }).__pick;
+      Object.defineProperty(window, '__XKEEL_HOST__', {
+        value: Object.freeze({
+          kind: 'desktop', version: 'test', platform: 'macos', arch: 'arm64', ide: null, revealTask: ok, openTaskInIde: ok, openExternal: ok,
+          pickDirectory: async () => {
+            const r = await pick();
+            if (r.fail) throw r.fail;
+            return r.dir ?? null;
+          },
+        }),
+      });
+    });
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(15_000);
+    await page.goto(d.newLoginUrl());
+    await page.getByTestId('bot-dev').click();
+    const select = page.getByLabel('关联项目');
+    const pick = () => select.selectOption({ label: '＋ 选择本机仓库…' });
+    await pick();
+    for (let i = 0; i < 100 && answers.length > 3; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(answers.length, 3);
+    assert.equal(await page.getByTestId('repo-picker').count(), 0, '取消后什么都不变');
+    await pick();
+    await page.getByTestId('repo-picker').getByRole('alert').waitFor();
+    assert.equal(await page.getByLabel('本机仓库路径').count(), 0, '桌面端不需要手填');
+    assert.equal(d.config.snapshot.projects.size, 1, '不是 Git 仓库的目录没有登记');
+    await pick();
+    await page.waitForFunction(() => document.querySelector<HTMLSelectElement>('select[aria-label="关联项目"]')?.value === 'picked-repo');
+    assert.equal(d.chief.primaryThread('dev').projectId, 'picked-repo');
+    await pick();
+    await page.getByTestId('repo-picker').getByText('目录选择框已经打开').waitFor();
+    await page.getByLabel('本机仓库路径').waitFor();
     await ctx.close();
   });
 

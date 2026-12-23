@@ -48,6 +48,8 @@ describe('HostBridge 识别', () => {
     assert.equal(host({ __XKEEL_HOST__: fullBridge }), fullBridge);
     assert.equal(hasHostUpdater(host({ __XKEEL_HOST__: fullBridge })), true);
     assert.equal(host({ __XKEEL_HOST__: { ...bridge, platform: 'linux', arch: 'x64' } })?.platform, 'linux');
+    assert.equal(typeof host({ __XKEEL_HOST__: { ...bridge, pickDirectory: () => Promise.resolve(null) } })?.pickDirectory, 'function');
+    assert.equal(host({ __XKEEL_HOST__: { ...bridge, pickDirectory: '/tmp' } }), null);
     assert.equal(host({ __XKEEL_HOST__: { ...bridge, platform: 'windows', arch: 'x64' } })?.arch, 'x64');
     assert.equal(host({ __XKEEL_HOST__: { ...bridge, ide: 'VS Code' } })?.ide, 'VS Code');
     assert.equal(host({ __XKEEL_HOST__: { ...bridge, kind: 'electron' } }), null);

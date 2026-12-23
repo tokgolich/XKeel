@@ -221,12 +221,12 @@ async function run(): Promise<void> {
 
   // ── 4. 转为正式任务 → 派发 → 任务卡 → 右栏 4 Tab ──
   await answer.getByRole('button', { name: '转为正式任务' }).click();
-  await page.getByRole('button', { name: '派发任务', pressed: true }).waitFor();
+  await page.getByRole('button', { name: '手动派活', pressed: true }).waitFor();
   assert.match(await page.getByLabel('任务说明').inputValue(), /安装步骤/, '回复内容填入任务说明');
   assert.equal(await page.getByLabel('任务标题').inputValue(), '看看 README 还缺什么？');
   await page.getByLabel('任务标题').fill('补充 README 安装步骤');
   await page.getByLabel('派活项目').selectOption('demo');
-  await page.locator('.composer').getByRole('button', { name: '派发任务' }).last().click();
+  await page.locator('.composer').getByRole('button', { name: '派活', exact: true }).click();
   // 任务详情模态框直接打开；交付后进入待验收
   const modal = page.getByTestId('task-modal');
   const detail = page.getByTestId('task-drawer');

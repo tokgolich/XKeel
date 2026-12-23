@@ -17,6 +17,7 @@ export type {
   ProposalRow,
   ReasonCode,
   StoredEvent,
+  TaskDraftView,
   TaskKind,
   TaskRow,
   UsageGroupBy,
@@ -31,6 +32,7 @@ import type {
   EffectiveAudit,
   PlanRow,
   StoredEvent,
+  TaskDraftView,
   TaskRow,
   UsageGroup as DaemonUsageGroup,
   UsageGroupBy,
@@ -264,6 +266,8 @@ export interface ThreadMessages {
   readonly employee: { readonly id: string; readonly name: string; readonly role: string; readonly roleName: string; readonly adapter: string; readonly model: string | null; readonly archived: boolean } | null;
   readonly busy: boolean;
   readonly messages: readonly ChatMessage[];
+  /** 这个对话的任务卡，由消息卡片 { kind: 'task_draft', draftId } 引用 */
+  readonly drafts: readonly TaskDraftView[];
   readonly activeTasks: readonly TaskRow[];
 }
 

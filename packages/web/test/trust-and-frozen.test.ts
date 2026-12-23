@@ -104,11 +104,11 @@ describe('SSE 缓存失效（安全冻结与信任事件）', () => {
   it('trust.* 刷新对应项目信任缓存（无 projectId 时刷新全前缀）与 overview / inbox', () => {
     assert.deepEqual(
       invalidationsFor(ev('trust.granted', 'project', 'demo', { projectId: 'demo' })).sort(),
-      ['inbox', 'overview', 'project-trust:demo'],
+      ['inbox', 'overview', 'project-trust:demo', 'task-draft'],
     );
     assert.deepEqual(
       invalidationsFor(ev('trust.revoked', 'system', 'sys')).sort(),
-      ['inbox', 'overview', 'project-trust'],
+      ['inbox', 'overview', 'project-trust', 'task-draft'],
     );
     assert.ok(invalidationsFor(ev('config.reloaded', 'system')).includes('project-trust'));
   });
