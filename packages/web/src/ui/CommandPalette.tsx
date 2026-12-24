@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { STATE_LABEL } from '../lib/actions.ts';
+import { DEFAULT_SHORTCUTS, formatShortcut, isMac } from '../lib/shortcuts.ts';
 import { THEME_LABEL, THEME_MODES } from '../lib/theme.ts';
 import type { Overview } from '../lib/types.ts';
 import { go, useTheme } from './hooks.tsx';
@@ -35,6 +36,7 @@ export function CommandPalette(props: CommandPaletteProps) {
   const [, setMode] = useTheme();
   const harborShell = useOptionalHarborShell();
   const openSettings = props.onOpenSettings ?? harborShell?.openSettings;
+  const settingsKey = harborShell?.prefs.settingsKey ?? DEFAULT_SHORTCUTS.settingsKey;
   const o = props.overview;
 
   const commands = useMemo<Command[]>(() => {
@@ -57,7 +59,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       { id: 'activity', label: '活动记录', hint: '跳转 · 事件流', run: () => go({ view: 'activity' }) },
       ...(openSettings
         ? [
-            { id: 'settings:0', label: '设置', hint: '弹窗 · ⌘,', run: () => openSettings(0) },
+            { id: 'settings:0', label: '设置', hint: `弹窗 · ${formatShortcut(settingsKey, isMac())}`, run: () => openSettings(0) },
             { id: 'settings:company', label: '设置：工作区', hint: '弹窗', run: () => openSettings(COMPANY_SETTINGS_TAB) },
             { id: 'settings:diagnostics', label: '设置：连接与诊断', hint: '弹窗', run: () => openSettings(DIAGNOSTICS_SETTINGS_TAB) },
           ]

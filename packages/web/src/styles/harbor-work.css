@@ -1598,3 +1598,13 @@ dialog.xkharbor-modal.hb-modal.hb-task-modal[open] {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* 设置 · 快捷键 */
+.xkharbor-modal .hb-shortcut-btn {
+  min-width: 92px;
+  justify-content: center;
+}
+
+.xkharbor-modal .hb-shortcut-problem {
+  color: var(--hb-hot, #b3401f);
+}

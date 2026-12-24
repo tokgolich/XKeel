@@ -12,6 +12,7 @@ import type { ReactNode } from 'react';
 import type { ResourceNavKey } from '../../lib/harbor-prefs.ts';
 import { defaultBotId } from '../../lib/bots.ts';
 import { botOf, navGroupForView, type Route, type View } from '../../lib/route.ts';
+import { formatShortcut, isMac } from '../../lib/shortcuts.ts';
 import { frozenPlansCountOf, type ProjectsTrustSummary } from '../../lib/trust.ts';
 import type { Overview } from '../../lib/types.ts';
 import { go } from '../hooks.tsx';
@@ -157,7 +158,7 @@ export function HarborSidebar(props: HarborSidebarProps) {
       >
         <IconSearch size={14} />
         <span className="hb-search-text hb-fill hb-clip">搜索与跳转</span>
-        <kbd>⌘K</kbd>
+        <kbd>{formatShortcut(prefs.paletteKey, isMac())}</kbd>
       </button>
 
       {/* 可滚动导航区 */}
@@ -392,7 +393,7 @@ export function HarborSidebar(props: HarborSidebarProps) {
               <IconCircleDot size={13} />
             </span>
           ) : null}
-          <kbd>⌘,</kbd>
+          <kbd>{formatShortcut(prefs.settingsKey, isMac())}</kbd>
         </button>
 
         <button

@@ -5,6 +5,8 @@
  */
 import { useCallback, useSyncExternalStore } from 'react';
 
+import { DEFAULT_SHORTCUTS, parseShortcut } from './shortcuts.ts';
+
 export interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -34,6 +36,8 @@ export const HARBOR_PREF_KEYS = {
   sendKey: 'xkeel_harbor_send_key',
   startView: 'xkeel_harbor_start_view',
   navOrder: 'xkeel_harbor_nav_order',
+  paletteKey: 'xkeel_harbor_key_palette',
+  settingsKey: 'xkeel_harbor_key_settings',
 } as const;
 
 export interface HarborPrefs {
@@ -53,6 +57,9 @@ export interface HarborPrefs {
   readonly startView: StartViewMode;
   /** 资源组导航顺序（缺的按默认顺序补齐，已移走的忽略） */
   readonly navOrder: readonly ResourceNavKey[];
+  /** 全局快捷键（格式见 shortcuts.ts） */
+  readonly paletteKey: string;
+  readonly settingsKey: string;
 }
 
 export const DEFAULT_HARBOR_PREFS: HarborPrefs = {
@@ -66,6 +73,7 @@ export const DEFAULT_HARBOR_PREFS: HarborPrefs = {
   sendKey: 'cmd_enter',
   startView: 'home',
   navOrder: [...RESOURCE_NAV_KEYS],
+  ...DEFAULT_SHORTCUTS,
 };
 
 const RESOURCE_NAV_SET: ReadonlySet<string> = new Set(RESOURCE_NAV_KEYS);
@@ -155,6 +163,8 @@ export function readHarborPrefs(store: StorageLike | null = browserStorage()): H
     sendKey: sendKeyRaw === 'enter' ? 'enter' : 'cmd_enter',
     startView: startRaw && START_VIEW_SET.has(startRaw) ? (startRaw as StartViewMode) : DEFAULT_HARBOR_PREFS.startView,
     navOrder: parseNavOrder(safeGet(store, HARBOR_PREF_KEYS.navOrder)),
+    paletteKey: parseShortcut(safeGet(store, HARBOR_PREF_KEYS.paletteKey), 'paletteKey'),
+    settingsKey: parseShortcut(safeGet(store, HARBOR_PREF_KEYS.settingsKey), 'settingsKey'),
   };
 }
 

@@ -99,6 +99,39 @@ it('资源菜单精简，三个页面并入设置且可操作，旧地址仍可�
   await page.getByTestId('trust-project-card-demo').waitFor();
   assert.match((await page.getByTestId('open-settings').getAttribute('class')) ?? '', /is-chosen/);
 
+  // 快捷键能改：录制时不触发旧快捷键，Esc 只取消录制，冲突和常用键会拦下，改完立刻生效且刷新后还在
+  await page.goto(`${new URL(page.url()).origin}/#/home`);
+  await page.keyboard.press('ControlOrMeta+,');
+  await settings.getByTestId('settings-tab-shortcuts').click();
+  const key = settings.getByTestId('shortcut-paletteKey');
+  const before = await key.innerText();
+  await key.click();
+  await page.keyboard.press('Escape');
+  assert.equal(await settings.isVisible(), true, 'Esc 只取消录制');
+  assert.equal(await key.innerText(), before);
+  await key.click();
+  await page.keyboard.press('ControlOrMeta+,');
+  await settings.getByText('已经用在「打开或关闭设置」上了').waitFor();
+  await page.keyboard.press('ControlOrMeta+c');
+  await settings.getByText('是浏览器或系统常用的按键').waitFor();
+  await shot('settings-shortcuts');
+  await page.keyboard.press('ControlOrMeta+j');
+  await key.filter({ hasText: /J$/ }).waitFor();
+  await page.getByTestId('settings-close-btn').click();
+  await page.reload();
+  await page.getByTestId('open-palette').filter({ hasText: /J$/ }).waitFor();
+  await page.keyboard.press('ControlOrMeta+k');
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator('dialog[open]').count(), 0, '旧快捷键不再起作用');
+  await page.keyboard.press('ControlOrMeta+j');
+  await page.locator('dialog[open]').waitFor();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ControlOrMeta+,');
+  await settings.getByTestId('settings-tab-shortcuts').click();
+  await settings.getByRole('button', { name: '恢复默认：全局搜索与快速跳转' }).click();
+  assert.equal(await key.innerText(), before);
+  await page.getByTestId('settings-close-btn').click();
+
   // 手机宽度
   await page.goto(`${new URL(page.url()).origin}/#/home`);
   await page.setViewportSize({ width: 390, height: 844 });

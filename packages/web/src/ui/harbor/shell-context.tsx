@@ -6,6 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import type { FileOwner } from '../../lib/files.ts';
 import { useHarborPrefs, type HarborPrefs } from '../../lib/harbor-prefs.ts';
+import { comboOf } from '../../lib/shortcuts.ts';
 import { parseHarborHash, routeHash } from '../../lib/route.ts';
 
 export type CreateModalKind = 'plan' | 'dispatch' | 'project' | 'hire' | 'night';
@@ -272,11 +273,11 @@ export function HarborShellProvider(props: HarborShellProviderProps) {
     props.onOpenPalette?.();
   }, [props.onOpenPalette]);
 
-  // 全局快捷键：⌘, / Ctrl+, 打开或关闭设置弹窗；Esc 关闭移动端抽屉
+  // 全局快捷键（默认 ⌘, / Ctrl+,，可在设置里改）：打开或关闭设置弹窗；Esc 关闭移动端抽屉
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing) return;
-      if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+      if (comboOf(e) === prefs.settingsKey) {
         e.preventDefault();
         if (settingsOpen) closeSettings();
         else openSettings(0);
@@ -289,7 +290,7 @@ export function HarborShellProvider(props: HarborShellProviderProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsOpen, openSettings, closeSettings, mobileNavOpen]);
+  }, [settingsOpen, openSettings, closeSettings, mobileNavOpen, prefs.settingsKey]);
 
   const value = useMemo<HarborShellContextValue>(
     () => ({

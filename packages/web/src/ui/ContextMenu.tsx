@@ -5,6 +5,8 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
+import { getHarborPrefs } from '../lib/harbor-prefs.ts';
+import { formatShortcut, isMac } from '../lib/shortcuts.ts';
 import { nextMode, THEME_LABEL } from '../lib/theme.ts';
 import { go, useTheme } from './hooks.tsx';
 
@@ -221,7 +223,7 @@ export function ContextMenu(props: { onOpenPalette?: () => void }) {
           kind: 'item',
           id: 'palette',
           label: '打开命令面板',
-          shortcut: '⌘K',
+          shortcut: formatShortcut(getHarborPrefs().paletteKey, isMac()),
           run: () => openPalette(),
         },
         {

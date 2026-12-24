@@ -12,6 +12,7 @@ import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from
 import { adapterLabel } from '../../lib/adapters.ts';
 import { apiGet, apiPatch, apiPost } from '../../lib/api.ts';
 import type { SendKeyMode, StartViewMode } from '../../lib/harbor-prefs.ts';
+import { comboOf, DEFAULT_SHORTCUTS, formatShortcut, isMac, isModifier, SHORTCUT_LABEL, shortcutProblem, type ShortcutAction } from '../../lib/shortcuts.ts';
 import { getHostPlatform, sleepGuardName } from '../../lib/host.ts';
 import { THEME_LABEL, type ThemeMode } from '../../lib/theme.ts';
 import type {
@@ -1196,29 +1197,83 @@ function PrivacySection(props: {
 
 /* ── 8. 快捷键 ── */
 
-function ShortcutsSection() {
-  const { prefs } = useHarborShell();
-  const isEnterSend = prefs.sendKey === 'enter';
+const SHORTCUT_ROWS: ReadonlyArray<readonly [ShortcutAction, string]> = [
+  ['paletteKey', '随时打开命令面板直达页面、Bot、项目、计划或切换主题'],
+  ['settingsKey', '关闭后自动还原原页面输入框焦点与光标位置'],
+];
 
-  const rows: ReadonlyArray<readonly [string, string, string]> = [
-    ['全局搜索与快速跳转', '随时打开命令面板直达页面、Bot、项目、计划或切换主题', '⌘ K / Ctrl K'],
-    ['打开或关闭设置', '关闭后自动还原原页面输入框焦点与光标位置', '⌘ , / Ctrl ,'],
-    ['关闭弹窗 / 退出全屏', '关闭模态弹窗、命令面板、移动端导航抽屉或退出协作图全屏', 'Esc'],
-    ['发送对话消息', 'IME 输入法组合选词期间自动拦截，不会误发送', isEnterSend ? 'Enter' : '⌘ Enter / Ctrl Enter'],
-    ['对话输入框换行', '在多行消息中插入换行符', isEnterSend ? 'Shift + Enter' : 'Enter'],
-  ];
+function ShortcutsSection() {
+  const { prefs, updatePref } = useHarborShell();
+  const isEnterSend = prefs.sendKey === 'enter';
+  const mac = isMac();
+  const [recording, setRecording] = useState<ShortcutAction | null>(null);
+  const [problem, setProblem] = useState<{ readonly action: ShortcutAction; readonly text: string } | null>(null);
+
+  const apply = (action: ShortcutAction, combo: string | null): void => {
+    const text = shortcutProblem(combo, action, prefs, mac);
+    setProblem(text ? { action, text } : null);
+    if (text || !combo) return;
+    updatePref(action, combo);
+    setRecording(null);
+  };
 
   return (
-    <div className="hb-card">
-      {rows.map(([title, desc, keyText]) => (
-        <div key={title} className="hb-rule">
+    <div className="hb-card" data-testid="shortcuts-card">
+      {SHORTCUT_ROWS.map(([action, desc]) => (
+        <div key={action} className="hb-rule">
           <div className="hb-fill">
-            <strong>{title}</strong>
+            <strong>{SHORTCUT_LABEL[action]}</strong>
             <small>{desc}</small>
+            {problem?.action === action ? <small className="hb-shortcut-problem" role="alert">{problem.text}</small> : null}
           </div>
-          <kbd>{keyText}</kbd>
+          {prefs[action] !== DEFAULT_SHORTCUTS[action] ? (
+            <button type="button" className="hb-btn hb-btn-quiet" aria-label={`恢复默认：${SHORTCUT_LABEL[action]}`} onClick={() => apply(action, DEFAULT_SHORTCUTS[action])}>
+              恢复默认
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="hb-btn hb-btn-outline hb-shortcut-btn"
+            data-testid={`shortcut-${action}`}
+            aria-label={recording === action ? `请按新的快捷键：${SHORTCUT_LABEL[action]}` : `修改快捷键：${SHORTCUT_LABEL[action]}，当前 ${formatShortcut(prefs[action], mac)}`}
+            title={recording === action ? '按 Esc 取消' : '点击修改'}
+            onClick={() => {
+              setProblem(null);
+              setRecording(recording === action ? null : action);
+            }}
+            onBlur={() => setRecording((r) => (r === action ? null : r))}
+            onKeyDown={(e) => {
+              if (recording !== action || e.key === 'Tab') return;
+              // 录制时按键只归这里：不触发现有快捷键，Esc 也不关设置
+              e.preventDefault();
+              e.stopPropagation();
+              if (e.key === 'Escape') {
+                setProblem(null);
+                setRecording(null);
+              } else if (!e.repeat && !isModifier(e.key)) apply(action, comboOf(e.nativeEvent));
+            }}
+          >
+            {recording === action ? '请按新的组合键…' : formatShortcut(prefs[action], mac)}
+          </button>
         </div>
       ))}
+      <div className="hb-rule">
+        <div className="hb-fill">
+          <strong>发送对话消息</strong>
+          <small>{isEnterSend ? 'Shift + Enter 换行' : 'Enter 换行'}；输入法选词时不会误发送</small>
+        </div>
+        <select aria-label="发送对话消息的按键" data-testid="shortcut-send" value={prefs.sendKey} onChange={(e) => updatePref('sendKey', e.target.value as SendKeyMode)}>
+          <option value="cmd_enter">{mac ? '⌘' : 'Ctrl'} + Enter</option>
+          <option value="enter">Enter</option>
+        </select>
+      </div>
+      <div className="hb-rule">
+        <div className="hb-fill">
+          <strong>关闭弹窗 / 退出全屏</strong>
+          <small>固定按键，不能修改</small>
+        </div>
+        <kbd>Esc</kbd>
+      </div>
     </div>
   );
 }
