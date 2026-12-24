@@ -4,6 +4,7 @@
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
+import type { FileOwner } from '../../lib/files.ts';
 import { useHarborPrefs, type HarborPrefs } from '../../lib/harbor-prefs.ts';
 import { parseHarborHash, routeHash } from '../../lib/route.ts';
 
@@ -92,7 +93,17 @@ export function restoreFocus(captured: CapturedFocus | null | undefined): boolea
   }
 }
 
+/** 右侧预览里的文件；backTask 是从哪个任务弹窗点开的 */
+export interface FilePreviewTarget {
+  readonly owner: FileOwner;
+  readonly path: string;
+  readonly backTask: string | null;
+}
+
 export interface HarborShellContextValue {
+  readonly preview: FilePreviewTarget | null;
+  readonly openPreview: (owner: FileOwner, path: string) => void;
+  readonly closePreview: () => void;
   readonly settingsOpen: boolean;
   readonly settingsTab: number;
   readonly openSettings: (tab?: number) => void;
@@ -229,6 +240,29 @@ export function HarborShellProvider(props: HarborShellProviderProps) {
     scheduleRestore(saved);
   }, [props.onCloseTask]);
 
+  const [preview, setPreview] = useState<FilePreviewTarget | null>(null);
+  const openPreview = useCallback(
+    (owner: FileOwner, path: string) => {
+      // 任务弹窗会盖住右侧栏：先关掉，预览里留「返回任务」
+      setPreview((prev) => ({ owner, path, backTask: taskModalId ?? (prev && 'task' in owner && prev.backTask === owner.task ? prev.backTask : null) }));
+      if (taskModalId) closeTask();
+    },
+    [taskModalId, closeTask],
+  );
+  const closePreview = useCallback(() => setPreview(null), []);
+  // 换页面或换对话就收起（打开、关闭任务弹窗不算）
+  useEffect(() => {
+    const page = () => routeHash({ ...parseHarborHash(window.location.hash), task: null });
+    let last = page();
+    const onHash = () => {
+      const now = page();
+      if (now !== last) setPreview(null);
+      last = now;
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
   const toggleSidebar = useCallback(() => {
     updatePref('sidebarFolded', !prefs.sidebarFolded);
   }, [prefs.sidebarFolded, updatePref]);
@@ -259,6 +293,9 @@ export function HarborShellProvider(props: HarborShellProviderProps) {
 
   const value = useMemo<HarborShellContextValue>(
     () => ({
+      preview,
+      openPreview,
+      closePreview,
       settingsOpen,
       settingsTab,
       openSettings,
@@ -283,6 +320,9 @@ export function HarborShellProvider(props: HarborShellProviderProps) {
       restoreFocus,
     }),
     [
+      preview,
+      openPreview,
+      closePreview,
       settingsOpen,
       settingsTab,
       openSettings,

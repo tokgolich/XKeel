@@ -1460,15 +1460,69 @@ dialog.xkharbor-modal.hb-modal.hb-task-modal[open] {
   white-space: nowrap;
 }
 
-.xkharbor-modal.file-preview {
-  width: min(1100px, 94vw);
-  max-width: none;
-  height: 88vh;
-  max-height: none;
+/* 右侧预览栏：宽屏并排，窄屏盖在内容上 */
+.file-preview {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 30;
+  width: min(100%, 560px);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--hb-panel);
+  border-left: 1px solid var(--hb-line);
+  box-shadow: var(--hb-shadow-lg);
 }
 
-.xkharbor-modal.file-preview:not([open]) {
-  display: none;
+@container (min-width: 1001px) {
+  .xkharbor .hb-shell.has-preview {
+    grid-template-columns: 208px minmax(0, 1fr) clamp(380px, 40cqw, 820px);
+  }
+
+  .xkharbor .hb-shell.is-folded.has-preview {
+    grid-template-columns: 62px minmax(0, 1fr) clamp(380px, 40cqw, 820px);
+  }
+
+  .hb-shell.has-preview .file-preview {
+    position: relative;
+    inset: auto;
+    width: auto;
+    box-shadow: none;
+  }
+
+  /* 主内容变窄后，页面按剩下的宽度排版 */
+  .hb-shell.has-preview .hb-main {
+    container-type: inline-size;
+  }
+}
+
+.file-preview-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: calc(10px + var(--hb-titlebar-inset, 0px)) 12px 4px 16px;
+}
+
+.file-preview-head h2 {
+  flex: 1;
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-preview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 0 16px 10px;
+  border-bottom: 1px solid var(--hb-line);
+  font-size: 12.5px;
+}
+
+.file-preview-actions a {
+  color: var(--hb-green);
 }
 
 .file-preview-body {

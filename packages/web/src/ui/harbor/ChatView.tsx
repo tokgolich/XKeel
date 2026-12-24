@@ -12,6 +12,7 @@ import { BotChatPane } from '../BotChatPane.tsx';
 import { EmployeeTabs } from '../EmployeeInspector.tsx';
 import { go, useStoredFlag } from '../hooks.tsx';
 import { ToolSetup } from '../ToolSetup.tsx';
+import { useOptionalHarborShell } from './shell-context.tsx';
 
 export interface ChatViewProps {
   readonly overview: Overview;
@@ -24,6 +25,9 @@ export function ChatView(props: ChatViewProps) {
   const effectiveEmployeeId = props.employeeId || defaultBotId(o) || '';
   const threadId = props.threadId ?? null;
   const [inspectorOpen, setInspectorOpen] = useStoredFlag('xkeel_harbor_chat_inspector', true);
+  // 右侧正在预览文件时先让位，关掉预览后恢复
+  const shell = useOptionalHarborShell();
+  const previewing = Boolean(shell?.preview);
   const employeeExists = o.employees.some((e) => e.id === effectiveEmployeeId);
 
   if (o.employees.length === 0) {
@@ -35,14 +39,17 @@ export function ChatView(props: ChatViewProps) {
   }
 
   return (
-    <div className={`hb-chat-view ${inspectorOpen && employeeExists ? 'with-aside' : ''}`.trim()} data-testid="harbor-chat-view">
+    <div className={`hb-chat-view ${inspectorOpen && employeeExists && !previewing ? 'with-aside' : ''}`.trim()} data-testid="harbor-chat-view">
       <div className="hb-chat-main">
         <BotChatPane
           overview={o}
           employeeId={effectiveEmployeeId}
           threadId={threadId}
-          inspectorOpen={inspectorOpen && employeeExists}
-          onToggleInspector={() => setInspectorOpen(!inspectorOpen)}
+          inspectorOpen={inspectorOpen && employeeExists && !previewing}
+          onToggleInspector={() => {
+            setInspectorOpen(previewing || !inspectorOpen);
+            shell?.closePreview();
+          }}
           sidebarCollapsed={false}
           onExpandSidebar={() => undefined}
           harborMode
@@ -51,7 +58,7 @@ export function ChatView(props: ChatViewProps) {
           }}
         />
       </div>
-      {inspectorOpen && employeeExists ? (
+      {inspectorOpen && employeeExists && !previewing ? (
         <aside className="hb-chat-aside inspector" aria-label="Bot 上下文信息栏" data-testid="harbor-chat-aside">
           <EmployeeTabs
             key={effectiveEmployeeId}

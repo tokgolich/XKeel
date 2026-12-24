@@ -69,14 +69,23 @@ it('对话里点开本机文件；网页隔离运行；任务成品在弹窗和�
     await img.waitFor();
     await page.waitForFunction(() => { const i = document.querySelector<HTMLImageElement>('[data-testid="file-preview"] img'); return i?.complete && i.naturalWidth > 0; });
     const box = await img.boundingBox();
-    assert.ok(box && box.width > 400, '图片铺开显示');
+    assert.ok(box && box.width > 330, '图片铺开显示');
   };
   const messages = page.getByTestId('chat-messages');
   await messages.getByRole('button', { name: 'pelican.svg', exact: true }).first().click();
   await loaded();
+  assert.equal(await page.locator('dialog[open]').count(), 0, '不弹窗');
+  const [left, right] = [await messages.boundingBox(), await preview.boundingBox()];
+  assert.ok(left && right && left.x + left.width <= right.x + 1 && right.x + right.width >= 1439, '预览在右侧，和对话并排');
+  assert.equal(await page.getByTestId('harbor-chat-aside').count(), 0, '信息栏先让位');
+  await page.getByLabel('发给员工 dev').fill('边看边写');
+  // 文件改了，刷新就能看到新内容
   await shot('svg');
-  await page.keyboard.press('Escape');
+  await preview.getByLabel('刷新预览').click();
+  await loaded();
+  await preview.getByLabel('关闭预览').press('Escape');
   await preview.waitFor({ state: 'detached' });
+  await page.getByTestId('harbor-chat-aside').waitFor();
 
   // 用命令生成的文件也列在回复下面，图片有缩略图
   const strip = messages.getByTestId('file-strip');
@@ -90,9 +99,10 @@ it('对话里点开本机文件；网页隔离运行；任务成品在弹窗和�
 
   await messages.getByRole('button', { name: 'demo.html', exact: true }).first().click();
   await preview.frameLocator('iframe').getByText('隔离|连不上').waitFor();
-  await page.mouse.click(5, 5);
+  // 点信息栏按钮：收起预览，换回信息栏
+  await page.getByTestId('inspector-toggle').click();
   await preview.waitFor({ state: 'detached' });
-
+  await page.getByTestId('harbor-chat-aside').waitFor();
   await messages.getByRole('button', { name: 'old.svg' }).click();
   await preview.getByText('文件不在了').waitFor();
   await preview.getByLabel('关闭预览').click();
@@ -102,21 +112,27 @@ it('对话里点开本机文件；网页隔离运行；任务成品在弹窗和�
   await page.goto(`${base}/#/review/${task.id}`);
   await page.getByTestId('file-strip').getByText('logo.svg').click();
   await loaded();
-  await preview.getByLabel('关闭预览').click();
+  const over0 = await page.locator('.hb-main').evaluate((el) => el.scrollWidth - el.clientWidth);
+  assert.ok(over0 <= 1, `审阅页横向溢出 ${over0}px`);
+  await page.getByRole('button', { name: /^(验收并合并到|通过这一项)/ }).scrollIntoViewIfNeeded();
   await shot('review');
   await page.goto(`${base}/#/inbox?task=${task.id}`);
   await page.getByTestId('task-drawer').getByTestId('file-strip').getByText('logo.svg').click();
   await loaded();
-  await page.keyboard.press('Escape');
+  await page.getByTestId('task-modal').waitFor({ state: 'hidden' });
+  await preview.getByRole('button', { name: '返回任务' }).click();
+  await page.getByTestId('task-drawer').waitFor();
   await preview.waitFor({ state: 'detached' });
-  assert.ok(await page.getByTestId('task-modal').isVisible(), '只关预览，任务弹窗还在');
 
-  // 窄屏不溢出
+  // 窄屏：盖在内容上，不溢出
   await page.setViewportSize({ width: 375, height: 700 });
   await page.getByTestId('task-drawer').getByTestId('file-strip').getByText('logo.svg').click();
   await preview.locator('img').waitFor();
-  const over = await preview.evaluate((el) => el.scrollWidth - el.clientWidth);
+  const over = await preview.evaluate((el) => Math.max(el.scrollWidth - el.clientWidth, document.documentElement.scrollWidth - innerWidth));
   assert.ok(over <= 1, `预览横向溢出 ${over}px`);
   await shot('narrow');
+  // 换页面就收起
+  await page.goto(`${base}/#/home`);
+  await preview.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
 });
