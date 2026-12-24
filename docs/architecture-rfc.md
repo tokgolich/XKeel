@@ -140,7 +140,7 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
   6. `REPLAN_REQUESTED` 时，上一版提案中的未终结任务全部 `BOSS_CANCEL` 作废；
   7. 依赖任务被取消 → 下游 `PENDING` 任务随之取消（否则计划永远无法“全部终结”）；
   8. 员工交卷时如有未提交改动，由 Daemon 以 `XKeel Daemon` 身份代提交；
-  9. 最终合并永不改动老板工作区：目标分支被检出或已分叉时拒绝并给出 `git merge` 指令，否则用带旧值校验的 `update-ref` 快进（托管工作区例外，见判定 23）；
+  9. 最终合并只做快进（2026-12-24 用户确认，修订原“永不改动老板工作区”）：仅在老板于浏览器点击后执行。目标分支未检出时用带旧值校验的 `update-ref`；已检出时在该目录执行 `merge --ff-only --no-autostash --no-overwrite-ignore`（禁钩子）。本地未提交、未跟踪或已忽略的文件与交付重叠、有没做完的 Git 操作、或有 Bot 正在该目录对话时一律不合并并说明原因。目标分支有新提交时，先在 XKeel 自己的 Worktree 里合好并重跑 `verify_cmd`，通过后再快进；不推送、不强制、不 stash、不替用户提交；
   10. 并发公平性 v0.1 仅实现“主管优先 + 全局 FIFO”，“按项目轮转 + 老板置顶”待控制台落地后补充。
 - **第 3 批实现期判定（2026-12-02，`packages/daemon/src/adapters/`，实测依据见[摸底报告 §6](./20261201-本机Agent适配能力摸底.md)）**：
   11. **Claude 员工改为单层 Hook 拦截**：`PreToolUse` Hook 把每次工具调用（含只读）转交 Daemon 的 `RiskPolicyEngine`，需要老板拍板时 Hook 挂起等待（实测挂起 75 秒正常放行；Hook 超时设为审批等待上限 + 120 秒，保证先由 Daemon 答复）；Hook 异常一律拒绝；`--permission-mode dontAsk --permission-prompts none` 兜底拒绝一切未经 Hook 放行的授权请求；`--setting-sources ""` 不加载用户 / 项目 settings。§7.3-2 原定的 Guard MCP（`--permission-prompt-tool`）不再需要：单一判定入口更简单，且两者都属意图层，硬隔离仍靠 §6.4。
@@ -156,7 +156,7 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
   20. **提议两次校验**：提交时校验（尽早告诉总控），老板批准时再校验一次（期间配置可能已变）；批准失败时提议保持待处理并返回原因。外部仓库必须是 Git 仓库根目录，且不能包含运行态目录或公司目录。
   21. **升级链的“已升级”标记**：主管统筹任务的澄清问题先唤醒主管；主管本轮看到的问题（按问题版本区分，轮次中途新冒出的问题不算）结束时仍未代答，或主管不可用 / 唤醒达上限 / 计划暂停中，由 Daemon 标记 `escalated_at` 并推老板收件箱。收件箱只显示已升级的问题和直派任务的问题。Daemon 重启后未升级的问题重新唤醒主管。
   22. **老板答复默认存入知识库**（`saveToKb`，默认开启，一次性问题可取消；范围默认本项目，可选全公司）：写 `knowledge/YYYYMMDD-<来源>-<随机>.md` 并自动提交；写入失败不影响答复本身，接口如实返回错误。
-  23. **托管工作区的最终合并（2026-12-02 老板确认，第 5 批浏览器端到端测试发现）**：托管工作区（`kind: managed`，XKeel 自己 `git init` 的 `workspaces/<id>`）里检出的就是目标分支，按判定 9 永远无法从控制台确认合并。改为：目标分支恰好检出在托管工作区本身、工作区完全干净（`git status --porcelain` 为空，含未跟踪文件）且可快进时，Daemon 在工作区内执行 `merge --ff-only`（禁钩子）；有任何改动、已分叉、检出在其他 Worktree 或快进失败，一律拒绝并说明原因，不做合并提交、不覆盖任何文件。关联的老板仓库（`external`）仍严格适用判定 9。
+  23. **托管工作区的最终合并（2026-12-02 老板确认，第 5 批浏览器端到端测试发现）**：托管工作区（`kind: managed`，XKeel 自己 `git init` 的 `workspaces/<id>`）里检出的就是目标分支，按判定 9 永远无法从控制台确认合并。改为：目标分支恰好检出在托管工作区本身、工作区完全干净（`git status --porcelain` 为空，含未跟踪文件）且可快进时，Daemon 在工作区内执行 `merge --ff-only`（禁钩子）；有任何改动、已分叉、检出在其他 Worktree 或快进失败，一律拒绝并说明原因，不做合并提交、不覆盖任何文件。关联的老板仓库（`external`）仍严格适用判定 9。 **2026-12-24 起被判定 9 的新规则覆盖**：托管工作区与外部仓库采用同一套规则，不再要求工作区完全干净，只要求与交付不重叠。
   24. **CodexAdapter 走 `codex app-server` 路线**（第 6 批，详见 §7.3-4）。
   25. **主管 / 总控轮次放行仓库内只读命令（2026-12-02 老板确认，第 6 批主管评测发现）**：Codex（以及 agy）没有独立的读文件工具，只能用 shell 读仓库。原规则拒绝主管的一切命令，导致 Codex 主管读不了仓库（首次评测每条用例都有命令被拒）。改为由 `managerToolVerdict` 放行严格白名单内的只读命令（`packages/daemon/src/runtime/readonly-shell.ts`）：
      - 白名单：`ls`、`cat`、`head`、`sed -n '<行号>p'`、`rg`、`grep`、`find`（不带执行 / 删除参数）、`git status/log/diff/show/ls-files/…` 等；
@@ -240,11 +240,11 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 - **升级链（公司模型修订，第 4 批已落地）**：规则 `task.running.needs_input` 的副作用按审核人区分（主管 → `WAKE_MANAGER`，老板 → `PUSH_QUESTION_CARD`）；新增规则 `task.needs_input.manager_answered`（守卫：`reviewer=manager`）。主管答不了时的升级由 Daemon 执行（§3.4 判定 21），不新增状态。回归用例：`samples/fsm-golden/task/needs-input-*.json`。
 - **计时规则**：墙钟超时只计 `RUNNING` 的实际执行时间；`APPROVAL_PENDING` 期间暂停墙钟，另计审批等待上限。审批等待上限必须小于适配器审批回调自身的超时，确保先由 Daemon 主动 deny。第 3 批落地时，Claude 改为 `PreToolUse` Hook 审批（§3.4 判定 11），Hook 超时设为“审批等待上限 + 120 秒”，实测挂起 75 秒仍正常放行；agy 的 ACP 回调和 Codex app-server 的审批请求都由 XKeel 自己答复，没有对端超时。
 
-### 4.3 集成分支与依赖合并模型（永不碰用户主工作区）
+### 4.3 集成分支与依赖合并模型（不覆盖用户本地内容）
 - **Plan 级集成分支**：Plan 批准进入 `EXECUTING` 时，Daemon 基于仓库目标分支最新 HEAD 创建独立集成分支 `xkeel/plan-<id>`（及其专用集成 Worktree）。
 - **多依赖自然收敛**：无依赖与多依赖（如 B 同时依赖 A 和 C）任务，在所有前置任务 `COMPLETED` 并合入 `xkeel/plan-<id>` 后，统一从 `xkeel/plan-<id>` 最新提交切出任务 Worktree `xkeel/task-<id>`。
 - **返工与基线过期**：若上游任务被打回返工并重新合入集成分支，Daemon 自动将已基于旧基线开工的下游任务标记为 `STALE`，通知主管决定是 rebase 续做还是重建。
-- **最终合并铁律**：全部子任务合入 `xkeel/plan-<id>` 并验货通过后，由老板审阅总 Diff 并点击确认将 `xkeel/plan-<id>` 合并或 fast-forward 进目标分支（遇冲突生成冲突解决任务或一键 `Open in IDE`）；**Daemon 永远不直接修改、checkout 或覆写用户主工作区**，且**永不自动 `--force`**（XKeel 自建的托管工作区在干净且可快进时由 Daemon 快进，见 §3.4 判定 23）。
+- **最终合并铁律**：全部子任务合入 `xkeel/plan-<id>` 并验货通过后，由老板审阅总 Diff 并点击确认将 `xkeel/plan-<id>` 合并或 fast-forward 进目标分支（遇冲突生成冲突解决任务或一键 `Open in IDE`）；**除老板点击后的这一次快进外，Daemon 不修改、不 checkout 用户主工作区，任何情况下都不覆盖用户本地内容**，且**永不自动 `--force`**（规则见 §3.4 判定 9）。
 
 ### 4.4 Profile D 防暴走护栏与双轨 Eval 回归门禁
 
@@ -425,7 +425,7 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
   1. 单公司 + **极简多项目切换** + 全局并发上限（计入主管）+ **单适配器并发上限** + 老板手动置顶；
   2. 事件驱动短轮次主管（Per-Plan 互斥锁 + `PlanState` SSOT + 优先 Resume）+ 5 个非阻塞控制原语（HTTP API + MCP Server）+ Control Plane 按 DAG 确定性派发；
   3. Plan Gate + 老板单兵直派 + 降级版打断插嘴（`cancel + resume` + `boss_overrides`）+ `NEEDS_INPUT` 澄清续跑；
-  4. **集成分支 `xkeel/plan-<id>`** + Worktree 隔离（`setup`/`copy`/`XKEEL_PORT_BASE`）+ 机制性禁推 + **Daemon Git 操作禁用仓库钩子** + **OS 级沙箱（`sandbox-exec`）包裹员工 / `verify_cmd` / `worktree.setup`**（来不及则作为显式已知风险提示）+ 确定性 `verify_cmd` 门禁 + 老板确认本地合并（永不碰主工作区）；
+  4. **集成分支 `xkeel/plan-<id>`** + Worktree 隔离（`setup`/`copy`/`XKEEL_PORT_BASE`）+ 机制性禁推 + **Daemon Git 操作禁用仓库钩子** + **OS 级沙箱（`sandbox-exec`）包裹员工 / `verify_cmd` / `worktree.setup`**（来不及则作为显式已知风险提示）+ 确定性 `verify_cmd` 门禁 + 老板确认本地合并（只快进，不覆盖本地内容）；
   5. 首批适配器：**`ClaudeAdapter` + `AgyAcpAdapter` + `StubAdapter`**，以及复测通过后的 **`CodexAdapter`**（公司模型修订）；
   6. **内存 `HttpOnly` Cookie 审批鉴权** + `risk-policy` 引擎 + 完整 Profile D 护栏 + 双轨 `samples/` 回归门禁（`fsm-golden/` + `manager-eval/`）+ `node:sqlite` 运行态 + JSONL 日志归档；
   7. 极简 Web 控制台；
@@ -450,7 +450,7 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 | **Q1 技术栈与存储** | 锁定 **TypeScript / Node.js v26 + 原生 `node:sqlite` + Hono + Zod + 官方 MCP SDK + React/Vite**；`detached: true` 进程组回收与启动孤儿扫描；v0.2 打包再评估 Node SEA / Bun compile。 |
 | **Q2 主管执行模型** | **事件驱动短轮次 + Per-Plan 互斥锁 + Control Plane 按 DAG 派发**；5 个全非阻塞原语（`ask_boss` 去 `blocking`，正式纳入 `task_review_decision`）；`PlanState` 为 SSOT，同 Plan 优先 `resume` 且随时可冷切。 |
 | **Q3 直连干预一致性** | 直派与 `cancel + resume` 打断插嘴均记 `source=boss`；`task_inspect` 固定高亮 `boss_overrides[]` 且老板指示优先于原计划；已实测 Claude SIGTERM 后 `--resume` 安全可用。 |
-| **Q4 Worktree 与合并模型** | 每个 Plan 建**集成分支 `xkeel/plan-<id>`** 承接多依赖与验收合并，上游返工标下游 `STALE`，Daemon 永不碰用户主工作区；`worktree.setup/copy` 显式声明 + `XKEEL_PORT_BASE` 注入员工与 `verify_cmd`。 |
+| **Q4 Worktree 与合并模型** | 每个 Plan 建**集成分支 `xkeel/plan-<id>`** 承接多依赖与验收合并，上游返工标下游 `STALE`，最终合并只在老板点击后快进、不覆盖本地内容；`worktree.setup/copy` 显式声明 + `XKEEL_PORT_BASE` 注入员工与 `verify_cmd`。 |
 | **Q5 调度与限流** | v0.1 采全局并发上限（计主管）+ 单适配器并发上限 + 按项目轮转/FIFO + 老板置顶；限流标记通知老板一键改派；v0.2 落地自动接力 `HandoffBrief`。 |
 | **Q6 双轨配置一致性** | `.xkeel/` YAML 为配置唯一真相（位于公司目录而非业务 Worktree 内），SQLite 仅存运行态与 `tasks.employee_snapshot` 快照；热改 Zod 校验失败保旧配置；员工删除走软删除字符串引用。 |
 | **二审安全闭环（3 🔴）** | ① 高危审批与 `daemon.token` 彻底分离，只认纯内存浏览器 `HttpOnly` Cookie；② 实测闭环 Claude 双层拦截（`PreToolUse` Hook + Guard MCP `--permission-prompt-tool`）与 Agy ACP `session/request_permission`，统一归口 Daemon `risk-policy` 三档规则表；③ `verify_cmd` 强制复用员工同款清洗 `env` 与沙箱隔离。 |

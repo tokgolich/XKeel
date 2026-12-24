@@ -118,7 +118,7 @@ export function PlanDetailView(props: { id: string; overview: Overview }) {
                     ) : null}
                   </h1>
                   <p>
-                    {plan.ctx.reviewer === 'boss' ? '直接派活' : `协调 Agent ${project?.manager ?? ''} 统筹 · 唤醒 ${plan.managerWakes} 次`} · 创建于 {fmtTime(plan.createdAt)}
+                    {plan.ctx.reviewer === 'boss' ? '直接派活' : `主控 Bot ${project?.manager ?? ''} 统筹 · 唤醒 ${plan.managerWakes} 次`} · 创建于 {fmtTime(plan.createdAt)}
                   </p>
                 </div>
                 <div className="hb-wrap" style={{ gap: 8 }}>
@@ -198,11 +198,11 @@ export function PlanDetailView(props: { id: string; overview: Overview }) {
               <div className="hb-card hb-pad hb-stack" style={{ gap: 10 }}>
                 {plan.state === 'READY_FOR_BOSS' ? (
                   <div>
-                    <strong>所有可执行任务已就绪，等待你确认本地合并</strong>
+                    <strong>任务都已验收，还没有合并</strong>
                     <small style={{ display: 'block', marginTop: 3 }}>
                       {cancelledCount > 0
                         ? `本计划含 ${cancelledCount} 项已取消任务，合并预览将明确排除已取消任务的改动。`
-                        : '点击确认本地合并可预览集成分支 Diff、验证状态与快进检查。'}
+                        : '最后一步：把全部改动一次合进目标分支。'}
                     </small>
                   </div>
                 ) : null}
@@ -211,7 +211,7 @@ export function PlanDetailView(props: { id: string; overview: Overview }) {
                   {...(plan.state === 'READY_FOR_BOSS'
                     ? {
                         onRequestMerge: () => setMergeOpen(true),
-                        mergeLabel: '确认本地合并',
+                        mergeLabel: '查看并合并',
                         mergeTestId: 'plan-open-merge-btn',
                       }
                     : {})}
@@ -285,7 +285,7 @@ export function PlanDetailView(props: { id: string; overview: Overview }) {
 
                 {tasks.length === 0 ? (
                   <div className="hb-card hb-empty">
-                    <p>{plan.state === 'PLANNING' ? '协调 Agent 正在拆解任务…' : '该计划还没有任务。'}</p>
+                    <p>{plan.state === 'PLANNING' ? '主控 Bot 正在拆解任务…' : '该计划还没有任务。'}</p>
                   </div>
                 ) : (
                   <div className="hb-table-wrap">
@@ -690,7 +690,7 @@ function AddPlanTaskForm(props: {
             disabled={pending}
             onChange={(e) => setEmployeeId(e.target.value)}
           >
-            <option value="">暂不指派（由协调 Agent 安排）</option>
+            <option value="">暂不指派（由主控 Bot 安排）</option>
             {o.employees.map((e) => (
               <option key={e.id} value={e.id}>
                 {e.name}（{e.roleName}）

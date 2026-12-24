@@ -15,15 +15,15 @@ const HINTS: Record<string, { install: string; login: string }> = {
   codex: { install: 'npm install -g @openai/codex', login: 'codex login（或在 ~/.codex/config.toml 配置自定义上游渠道）' },
 };
 
-const TOOL_META: Record<string, { label: string; vendor: string; region: 'domestic' | 'global'; protocol: string }> = {
-  madao: { label: '华为云 码道 CLI', vendor: '华为云', region: 'domestic', protocol: 'ACP' },
-  codebuddy: { label: '腾讯 CodeBuddy (WorkBuddy CLI)', vendor: '腾讯云', region: 'domestic', protocol: 'ACP' },
-  qoder: { label: '阿里 Qoder CLI', vendor: '阿里巴巴', region: 'domestic', protocol: 'ACP' },
-  qwen: { label: '通义 Qwen Code', vendor: '阿里云通义', region: 'domestic', protocol: 'ACP' },
-  kimi: { label: '月之暗面 Kimi CLI', vendor: '月之暗面', region: 'domestic', protocol: 'ACP' },
-  claude: { label: 'Claude Code', vendor: 'Anthropic', region: 'global', protocol: 'CLI+Hook' },
-  agy: { label: 'Antigravity', vendor: 'Google', region: 'global', protocol: 'ACP' },
-  codex: { label: 'Codex CLI', vendor: 'OpenAI', region: 'global', protocol: 'AppServer' },
+const TOOL_META: Record<string, { label: string; vendor: string; protocol: string }> = {
+  madao: { label: '华为云 码道 CLI', vendor: '华为云', protocol: 'ACP' },
+  codebuddy: { label: '腾讯 CodeBuddy (WorkBuddy CLI)', vendor: '腾讯云', protocol: 'ACP' },
+  qoder: { label: '阿里 Qoder CLI', vendor: '阿里巴巴', protocol: 'ACP' },
+  qwen: { label: '通义 Qwen Code', vendor: '阿里云通义', protocol: 'ACP' },
+  kimi: { label: '月之暗面 Kimi CLI', vendor: '月之暗面', protocol: 'ACP' },
+  claude: { label: 'Claude Code', vendor: 'Anthropic', protocol: 'CLI+Hook' },
+  agy: { label: 'Antigravity', vendor: 'Google', protocol: 'ACP' },
+  codex: { label: 'Codex', vendor: 'OpenAI', protocol: 'AppServer' },
 };
 
 /** 自动创建 Bot 时用的短名字 */
@@ -51,7 +51,6 @@ export interface ToolView {
   readonly unusable?: string;
   readonly label?: string;
   readonly vendor?: string;
-  readonly region?: 'domestic' | 'global';
   readonly protocol?: string;
   readonly hint?: { readonly install: string; readonly login: string };
 }

@@ -75,7 +75,7 @@ describe('AC-1 首次打开', () => {
     assert.equal(pickFirstBot([]), null);
   });
 
-  it('没有工作区 → 自动准备好并直接进入正常模式；只有一个普通 Bot，没有协调 Agent；重启后沿用', async () => {
+  it('没有工作区 → 自动准备好并直接进入正常模式；只有一个普通 Bot，没有主控 Bot；重启后沿用', async () => {
     const s = sandbox();
     // claude 未登录、nomcp 不支持 MCP：都要跳过
     const tools = [tool('claude', { loggedIn: false }), tool('nomcp', { mcp: false }), tool('agy'), tool('codex')];

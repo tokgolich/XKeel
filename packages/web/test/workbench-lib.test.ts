@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { parseInline, parseMarkdown, safeHref, type Block, type Inline } from '../src/lib/markdown.ts';
+import { localFile, parseInline, parseMarkdown, safeHref, type Block, type Inline } from '../src/lib/markdown.ts';
 import { defaultBotId, quickChatTarget, suggestDir } from '../src/lib/bots.ts';
 import type { OverviewEmployee } from '../src/lib/types.ts';
 import { botOf, parseHash, routeHash } from '../src/lib/route.ts';
@@ -69,9 +69,10 @@ describe('安全 Markdown 解析', () => {
     ] satisfies Block[]);
   });
 
-  it('未闭合的围栏吃到文末；#### 不是标题', () => {
+  it('未闭合的围栏吃到文末；四级及以下标题按三级显示', () => {
     assert.deepEqual(parseMarkdown('```\nx'), [{ t: 'code', lang: '', v: 'x' }]);
-    assert.equal(parseMarkdown('#### 四级')[0]?.t, 'p');
+    assert.deepEqual(parseMarkdown('#### 四级'), [{ t: 'h', level: 3, c: [text('四级')] }]);
+    assert.equal(parseMarkdown('#标签')[0]?.t, 'p');
   });
 
   it('行内：代码（文件引用打标）、粗体、链接只认 http(s)', () => {
@@ -82,6 +83,39 @@ describe('安全 Markdown 解析', () => {
       { t: 'code', v: 'npm test', file: false },
     ]);
     assert.deepEqual(parseInline('[文档](https://example.com/x)'), [{ t: 'link', href: 'https://example.com/x', c: [text('文档')] }]);
+  });
+
+  it('本机文件链接：file://、绝对与相对路径可预览，保留原文；其他协议不认', () => {
+    assert.deepEqual(parseInline('[a.svg](file:///x/a.svg)'), [{ t: 'file', path: '/x/a.svg', raw: '[a.svg](file:///x/a.svg)', c: [text('a.svg')] }]);
+    assert.equal(localFile('./out/%E5%9B%BE.png'), './out/图.png');
+    assert.equal(localFile('src/a.ts:12'), 'src/a.ts');
+    assert.equal(localFile('file:///C:/a/b.png'), 'C:/a/b.png');
+    for (const bad of ['javascript:x.js', 'file://evil.com/a.png', '//evil.com/a.png', 'data:image/a.png', '#a.b', 'a.php?x=1.png']) assert.equal(localFile(bad), null, bad);
+  });
+
+  it('表格：对齐、缺格补空、转义的竖线、紧跟在段落后；只有竖线不算表格', () => {
+    const [p, t, after] = parseMarkdown('说明\n| 变量 | 值 |\n| :--- | ---: |\n| `A` | a\\|b |\n| 只有一格 |\n\n后文') as [Block, Extract<Block, { t: 'table' }>, Block];
+    assert.equal(p.t, 'p');
+    assert.deepEqual(t.align, ['left', 'right']);
+    assert.deepEqual(t.head, [[text('变量')], [text('值')]]);
+    assert.deepEqual(t.rows, [[[{ t: 'code', v: 'A', file: false }], [text('a|b')]], [[text('只有一格')], []]]);
+    assert.equal(after.t, 'p');
+    assert.deepEqual(parseMarkdown('a | b\n---|:-:\n1 | 2').map((b) => b.t), ['table']);
+    assert.deepEqual(parseMarkdown('a | b\n普通文字').map((b) => b.t), ['p']);
+    assert.deepEqual(parseMarkdown('| a | b |\n| --- |').map((b) => b.t), ['p']);
+  });
+
+  it('列表：缩进的子列表归到上一项，编号不断；待办勾选', () => {
+    assert.deepEqual(parseMarkdown('1. 甲\n   - 子一\n   - 子二\n\n2. 乙'), [{ t: 'ol', items: [[text('甲')], [text('乙')]], subs: { 0: [{ t: 'ul', items: [[text('子一')], [text('子二')]] }] } }]);
+    assert.deepEqual(parseMarkdown('3. 从三开始'), [{ t: 'ol', items: [[text('从三开始')]], start: 3 }]);
+    assert.deepEqual(parseMarkdown('- [x] 好了\n- [ ] 没好'), [{ t: 'ul', items: [[text('☑ 好了')], [text('☐ 没好')]] }]);
+    assert.deepEqual(parseMarkdown('- 一\n\n正文').map((b) => b.t), ['ul', 'p']);
+  });
+
+  it('斜体与删除线；乘号、下划线命名和版本号不误判', () => {
+    assert.deepEqual(parseInline('*斜* _体_ ~~删~~'), [{ t: 'em', c: [text('斜')] }, text(' '), { t: 'em', c: [text('体')] }, text(' '), { t: 'del', c: [text('删')] }]);
+    for (const s of ['2*3*4', 'snake_case_name', 'a * b * c', '~5 ~~ 6']) assert.deepEqual(parseInline(s), [text(s)]);
+    assert.deepEqual(parseInline('`0.10`'), [{ t: 'code', v: '0.10', file: false }]);
   });
 
   it('XSS：HTML 与危险链接一律按原文文本保留，不产生任何可执行节点', () => {
@@ -97,21 +131,24 @@ describe('安全 Markdown 解析', () => {
   it('深层嵌套有上限，不会栈溢出', () => {
     assert.ok(parseMarkdown('>'.repeat(5000) + ' x').length >= 1);
     assert.ok(parseInline('**'.repeat(5000)).length >= 1);
+    const t0 = Date.now();
+    for (const s of ['- a\n' + '\n'.repeat(20_000), Array.from({ length: 300 }, (_, i) => ' '.repeat(i * 2) + '- x').join('\n'), '*a '.repeat(5000), '|'.repeat(5000) + '\n' + '|-'.repeat(5000)]) parseMarkdown(s);
+    assert.ok(Date.now() - t0 < 2000, '异常内容不会卡住页面');
   });
 });
 
-describe('没有协调 Agent 时的默认对话对象', () => {
+describe('没有主控 Bot 时的默认对话对象', () => {
   const bot = (id: string, adapter = 'claude', lastActivityAt: string | null = null) => ({ id, adapter, lastActivityAt }) as unknown as OverviewEmployee;
   const bots = [bot('ide', 'mcp-cursor', '2026-12-23T09:00:00Z'), bot('a'), bot('b', 'codex', '2026-12-22T09:00:00Z')];
 
-  it('#/chat：协调 Agent 优先，其次第一个能在这里对话的 Bot，没有 Bot 时为空', () => {
+  it('#/chat：主控 Bot 优先，其次第一个能在这里对话的 Bot，没有 Bot 时为空', () => {
     assert.equal(defaultBotId({ chief: { id: 'chief', name: '总控' }, employees: bots }), 'chief');
     assert.equal(defaultBotId({ chief: null, employees: bots }), 'a');
     assert.equal(defaultBotId({ chief: null, employees: [bots[0]!] }), 'ide');
     assert.equal(defaultBotId({ chief: null, employees: [] }), null);
   });
 
-  it('首页输入框：没有协调 Agent 时发给最近聊过的 Bot，不发给 IDE 挂载的 Bot', () => {
+  it('首页输入框：没有主控 Bot 时发给最近聊过的 Bot，不发给 IDE 挂载的 Bot', () => {
     assert.equal(quickChatTarget({ chief: null, employees: bots })?.id, 'b');
     assert.equal(quickChatTarget({ chief: { id: 'a', name: 'A' }, employees: bots })?.id, 'a');
     assert.equal(quickChatTarget({ chief: null, employees: [bots[0]!] }), null);

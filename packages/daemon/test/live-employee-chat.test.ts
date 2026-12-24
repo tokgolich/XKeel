@@ -1,4 +1,5 @@
 /**
+ * 【已停用】对应旧规格「对话只读」；普通 Bot 的对话现在直接干活，这里的断言不再成立，改用 live-native-chat.test.ts。
  * 员工自由咨询的真实工具验收（多 Bot 聊天工作台设计 §5；会消耗真实额度，默认跳过）：
  *   XKEEL_LIVE_CHAT=claude node --test packages/daemon/test/live-employee-chat.test.ts
  *

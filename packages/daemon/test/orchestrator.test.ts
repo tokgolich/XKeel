@@ -259,13 +259,15 @@ describe('主管统筹全链路（Plan Gate → DAG 派发 → 沙箱 Verify →
     assert.ok(tasks.every((t: { state: string }) => t.state === 'COMPLETED'));
     await b.d.orchestrator.idle();
 
-    // 主工作区正检出 main：Daemon 不碰老板工作区，要求手动合并
+    // 主工作区正检出 main，但有重叠的本地文件：不合并，文件不动（ADR-0005）
+    writeFileSync(path.join(b.fixture.repo, 'b.txt'), '我的\n');
     const blocked = await b.post(`/api/plans/${planId}/events`, { type: 'BOSS_MERGE_CONFIRMED' });
     assert.equal(blocked.status, 409);
-    assert.match(blocked.json.message, /git merge xkeel\/plan-/);
+    assert.deepEqual([blocked.json.code, blocked.json.files], ['local_changes_overlap', ['b.txt']]);
     assert.equal((await b.plan(planId)).state, 'READY_FOR_BOSS');
+    assert.equal(readFileSync(path.join(b.fixture.repo, 'b.txt'), 'utf8'), '我的\n');
+    rmSync(path.join(b.fixture.repo, 'b.txt'));
 
-    git(b.fixture.repo, 'merge', '-q', '--no-edit', `xkeel/plan-${planId}`);
     const merged = await b.post(`/api/plans/${planId}/events`, { type: 'BOSS_MERGE_CONFIRMED' });
     assert.equal(merged.status, 200, JSON.stringify(merged.json));
     assert.equal(merged.json.plan.state, 'MERGED');

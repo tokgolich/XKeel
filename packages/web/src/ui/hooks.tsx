@@ -1,6 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 
 import type { Entry, QueryCache } from '../lib/cache.ts';
+import { getHarborPrefs } from '../lib/harbor-prefs.ts';
+import { comboOf } from '../lib/shortcuts.ts';
 import { parseHash, routeHash, type Route, type View } from '../lib/route.ts';
 import { getMode, setMode, subscribeTheme, type ThemeMode } from '../lib/theme.ts';
 
@@ -100,11 +102,11 @@ export function useStoredFlag(key: string, initial: boolean): [boolean, (v: bool
   return [v, set];
 }
 
-/** 全局快捷键 ⌘K / Ctrl+K */
+/** 命令面板的全局快捷键（默认 ⌘K / Ctrl+K，可在设置里改） */
 export function useCommandHotkey(onTrigger: () => void): void {
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (!e.isComposing && comboOf(e) === getHarborPrefs().paletteKey) {
         e.preventDefault();
         onTrigger();
       }

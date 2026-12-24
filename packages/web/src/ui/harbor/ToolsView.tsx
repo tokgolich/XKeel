@@ -2,14 +2,12 @@
  * Harbor 工具与模型页（T019 / AC-7）：
  * - 展示本机已探测适配器实时状态（在线/熔断、连续失败次数、按引擎槽位占用）；
  * - 支持一键恢复熔断（POST /api/adapters/:type/reset）与点击实时探测可用模型（GET /api/adapters/:type/models）；
- * - 如实说明 5 款国产 ACP 工具在 guarded 受控沙箱的运行边界；
- * - 提供「配置外部 MCP 接入」按钮，直接复用真实 McpBridgeModal（含 mcp.json 复制与凭据轮换）。
  */
 import '../../styles/harbor-chat-settings.css';
 
 import { useContext, useState } from 'react';
 
-import { adapterLabel, CLI_ADAPTER_OPTIONS, IDE_MCP_OPTIONS, isMcpAdapter } from '../../lib/adapters.ts';
+import { adapterLabel } from '../../lib/adapters.ts';
 import { apiGet, apiPost } from '../../lib/api.ts';
 import type { AdapterModelOption, Overview } from '../../lib/types.ts';
 import { CanWrite, ErrorBox } from '../common.tsx';
@@ -17,17 +15,16 @@ import { useAction } from '../hooks.tsx';
 import {
   IconActivity,
   IconCpu,
-  IconPlug,
   IconRefresh,
-  IconShieldCheck,
   IconTerminal,
 } from '../Icons.tsx';
 import { RedetectButton } from '../ToolSetup.tsx';
-import { McpBridgeModal } from '../McpBridgeModal.tsx';
 import { DIAGNOSTICS_SETTINGS_TAB, useOptionalHarborShell } from './shell-context.tsx';
 
 export interface ToolsViewProps {
   readonly overview: Overview;
+  /** 嵌在设置里：标题与「连接与诊断」入口由设置提供 */
+  readonly embedded?: boolean;
 }
 
 interface AdapterModelsResponse {
@@ -49,15 +46,11 @@ export function ToolsView(props: ToolsViewProps) {
   const harborShell = useOptionalHarborShell();
   const resetAction = useAction();
 
-  const [mcpOpen, setMcpOpen] = useState(false);
   const [expandedAdapter, setExpandedAdapter] = useState<string | null>(null);
   const [modelsMap, setModelsMap] = useState<Record<string, ModelsEntry>>({});
   const [resetTarget, setResetTarget] = useState<string | null>(null);
   const [resetNote, setResetNote] = useState<string | null>(null);
 
-  const adapterByType = new Map(o.adapters.map((a) => [a.type, a]));
-  const domesticTools = CLI_ADAPTER_OPTIONS.filter((x) => x.group === 'domestic');
-  const mcpEmployees = o.employees.filter((e) => isMcpAdapter(e.adapter));
 
   const fetchModels = (adapterType: string, refresh = false) => {
     setModelsMap((prev) => ({
@@ -116,11 +109,11 @@ export function ToolsView(props: ToolsViewProps) {
     <div className="hb-tools-view" data-testid="harbor-tools-view">
       <div className="hb-title hb-spread">
         <div>
-          <h1>工具与模型</h1>
-          <p>本机 CLI / ACP 引擎实时探测状态、可用模型目录与外部 IDE / 桌面客户端 MCP 零命令行接入。</p>
+          {props.embedded ? null : <h1>工具与模型</h1>}
+          <p>查看本机 Claude Code、Codex 和 Antigravity 的状态与可用模型。</p>
         </div>
         <div className="hb-wrap" style={{ gap: 8 }}>
-          {harborShell ? (
+          {harborShell && !props.embedded ? (
             <button
               type="button"
               className="hb-btn hb-btn-outline"
@@ -133,15 +126,6 @@ export function ToolsView(props: ToolsViewProps) {
           <RedetectButton
             onDone={(added) => setResetNote(added.length ? `新接入：${added.map(adapterLabel).join('、')}` : '检测完成，没有新增可用的工具。')}
           />
-          <button
-            type="button"
-            className="hb-btn hb-btn-primary"
-            data-testid="tools-open-mcp"
-            onClick={() => setMcpOpen(true)}
-          >
-            <IconPlug size={14} />
-            配置外部 MCP 接入
-          </button>
         </div>
       </div>
 
@@ -159,7 +143,7 @@ export function ToolsView(props: ToolsViewProps) {
           <div className="hb-card hb-empty">
             <IconTerminal size={26} />
             <h3>尚未探测到已注册的本机适配器</h3>
-            <p>请确认已在终端安装并登录支持的 CLI 工具，或通过右侧「配置外部 MCP 接入」连接桌面端 IDE。</p>
+            <p>请确认已在终端安装并登录Claude Code、Codex 或 Antigravity，再点「重新检测」。</p>
           </div>
         ) : (
           <div className="hb-card" data-testid="tools-adapter-list">
@@ -169,7 +153,6 @@ export function ToolsView(props: ToolsViewProps) {
               const isExpanded = expandedAdapter === a.type;
               const entry = modelsMap[a.type];
               const isResetting = resetTarget === a.type && resetAction.pending;
-              const meta = CLI_ADAPTER_OPTIONS.find((x) => x.id === a.type);
               return (
                 <div key={a.type} className="hb-adapter-block" data-testid={`adapter-row-${a.type}`}>
                   <div className="hb-rule">
@@ -197,7 +180,6 @@ export function ToolsView(props: ToolsViewProps) {
                           ) : null}
                         </div>
                         <small>
-                          {meta ? `${meta.hint} · ` : ''}
                           {boundEmps.length > 0 ? `绑定 Bot：${boundEmps.map((e) => e.name).join('、')}` : '当前暂无 Bot 绑定此引擎'}
                         </small>
                       </div>
@@ -283,65 +265,6 @@ export function ToolsView(props: ToolsViewProps) {
           </div>
         )}
       </section>
-
-      {/* 2. 5 款国产 ACP 工具与 guarded 沙箱边界说明 */}
-      <section className="hb-section">
-        <h2>国产 CLI / ACP 工具与受控沙箱边界（5 款）</h2>
-        <div className="hb-info" style={{ marginBottom: 12 }}>
-          <div className="hb-row" style={{ gap: 8, alignItems: 'flex-start' }}>
-            <IconShieldCheck size={16} style={{ color: 'var(--hb-green)', flex: 'none', marginTop: 2 }} />
-            <div>
-              以下 5 款国产 ACP 工具在 XKeel 中运行于 <code>guarded</code> 受控沙箱边界：所有代码任务均隔离在独立 Git Worktree 内执行并套用本机 OS 进程沙箱，禁止越界写盘；涉及删除、发布或跨目录的高危操作仍由你逐次审批；工具登录凭据完全由各自本机 CLI 保管，XKeel 绝不读取或上传。
-            </div>
-          </div>
-        </div>
-        <div className="hb-card" data-testid="tools-domestic-acp">
-          {domesticTools.map((tool) => {
-            const live = adapterByType.get(tool.id);
-            return (
-              <div key={tool.id} className="hb-rule">
-                <div className="hb-fill">
-                  <div className="hb-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                    <strong>{tool.label}</strong>
-                    <code className="hb-fine">{tool.id}</code>
-                    <span className="hb-badge tone-dim">guarded 沙箱</span>
-                  </div>
-                  <small>{tool.hint}</small>
-                </div>
-                {live ? (
-                  <span className={`hb-pill ${live.online ? 'tone-green' : 'tone-hot'}`}>
-                    {live.online ? '本机已探测在线' : `离线 / 失败 ${live.consecutiveFailures} 次`}
-                  </span>
-                ) : (
-                  <span className="hb-badge tone-dim">当前工作区未探测启用</span>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* 3. 外部 IDE / 桌面端 MCP 客户端 */}
-      <section className="hb-section">
-        <h2>外部 IDE / 桌面客户端（MCP 零命令行接入）</h2>
-        <div className="hb-card">
-          <div className="hb-rule">
-            <div className="hb-fill">
-              <strong>本机 Streamable HTTP MCP 网关（/mcp/client）</strong>
-              <small>
-                支持 {IDE_MCP_OPTIONS.map((x) => x.shortLabel).join('、')} 等客户端直接接入；当前已有 {mcpEmployees.length} 个 Bot 使用 MCP 载体。
-                凭据仅存内存且随时可轮换，高危审批与合入主分支仅限你在控制台确认。
-              </small>
-            </div>
-            <button type="button" className="hb-btn hb-btn-outline" onClick={() => setMcpOpen(true)}>
-              <IconPlug size={14} />
-              查看配置与轮换凭据
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <McpBridgeModal open={mcpOpen} onClose={() => setMcpOpen(false)} />
     </div>
   );
 }

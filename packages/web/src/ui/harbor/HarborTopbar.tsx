@@ -55,7 +55,7 @@ function resolvePageTitle(route: Route, overview: Overview, override?: string): 
     if (emp) return route.view === 'profile' ? `${emp.name} · Bot 档案` : emp.name;
   }
   if (route.view === 'chat' && overview.chief) {
-    return `${overview.chief.name} · 协调 Agent 对话`;
+    return `${overview.chief.name} · 主控 Bot 对话`;
   }
   if (route.view === 'chat') {
     const bot = overview.employees.find((e) => e.id === defaultBotId(overview));
@@ -252,7 +252,7 @@ export function HarborTopbar(props: HarborTopbarProps) {
               <IconWorkflow size={15} />
               <span>
                 <strong>新建计划</strong>
-                <small>交由协调 Agent 拆解并编排多任务</small>
+                <small>交由主控 Bot 拆解并编排多任务</small>
               </span>
             </button>
             <button

@@ -1,7 +1,7 @@
 /**
  * 集成分支与任务 Worktree 的 Git 操作（RFC §4.3、§6.1、§6.2-2，M1 AC-4.4 & AC-8.1）。
  * - 全部经过 runSafeGit（在 core.hooksPath=/dev/null 基础上叠加 core.fsmonitor=，防止恶意仓配置在 Daemon 侧执行）；
- * - 永不修改、检出或覆写用户主工作区，永不 --force（除专用只读临时探活 Worktree 清理外）；
+ * - 本文件不碰用户主工作区（唯一例外是用户点击后的快进，见 final-merge.ts），永不 --force（除专用只读临时探活 Worktree 清理外）；
  * - 每次 Daemon 写入集成分支 / 任务分支 / 目标分支后调用 store.recordDaemonGitWrite 登记合法写入，
  *   防止并行任务推进 refs/heads/xkeel/* 触发无沙箱事后核对误冻结。
  */
@@ -9,7 +9,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { GitError, disablePushForWorktree, normalizePathForComparison, runGit, splitGitLines, stripWindowsVerbatimPrefix, type GitResult, type RunGitOptions } from '@xkeel/core';
+import { GitError, disablePushForWorktree, runGit, splitGitLines, stripWindowsVerbatimPrefix, type GitResult, type RunGitOptions } from '@xkeel/core';
 
 export const planBranch = (planId: string): string => `xkeel/plan-${planId}`;
 export const taskBranch = (taskId: string): string => `xkeel/task-${taskId}`;
@@ -49,7 +49,7 @@ async function currentFullRef(cwd: string): Promise<string | null> {
   }
 }
 
-function recordRefWrite(writeCtx: GitWriteContext | undefined, refName: string, newOid: string): void {
+export function recordRefWrite(writeCtx: GitWriteContext | undefined, refName: string, newOid: string): void {
   if (!writeCtx?.recorder || !writeCtx.projectId || !refName || !newOid) return;
   const fullRef = refName.startsWith('refs/') ? refName : `refs/heads/${refName}`;
   writeCtx.recorder.recordDaemonGitWrite({ projectId: writeCtx.projectId, refName: fullRef, newOid });
@@ -280,17 +280,6 @@ export async function integrationContainsTask(integrationPath: string, taskId: s
   );
 }
 
-function samePath(a: string, b: string): boolean {
-  const real = (p: string): string => {
-    try {
-      return stripWindowsVerbatimPrefix(realpathSync.native(p));
-    } catch {
-      return path.resolve(p);
-    }
-  };
-  return normalizePathForComparison(real(a)) === normalizePathForComparison(real(b));
-}
-
 /** 解析 `git worktree list --porcelain` 输出，查找指定分支所在 Worktree 路径（自动剥离 Windows CRLF） */
 export function parseWorktreeBranchPath(porcelainOutput: string, branch: string): string | null {
   let current: string | null = null;
@@ -304,69 +293,6 @@ export function parseWorktreeBranchPath(porcelainOutput: string, branch: string)
 /** 解析 `git diff --name-only --diff-filter=U` 冲突文件列表（自动剥离 Windows CRLF） */
 export function parseConflictFiles(stdout: string): string[] {
   return splitGitLines(stdout);
-}
-
-async function branchCheckedOutSomewhere(repo: string, branch: string): Promise<string | null> {
-  const out = (await runSafeGit(['worktree', 'list', '--porcelain'], { cwd: repo })).stdout;
-  return parseWorktreeBranchPath(out, branch);
-}
-
-export type FinalMergeOutcome =
-  | { status: 'already_merged' }
-  | { status: 'fast_forwarded'; commit: string }
-  | { status: 'manual_merge_required'; reason: string };
-
-/**
- * 最终合并（RFC §4.3）：Daemon 永不碰用户主工作区。
- * - 目标分支已包含集成分支 → 视为老板已手动合并；
- * - 目标分支未被任何 Worktree 检出、且可快进 → update-ref 快进（带旧值校验，防并发覆盖）；
- * - 托管工作区（XKeel 自己建的，RFC §3.4 判定 23）：目标分支检出在工作区本身、工作区完全干净（含未跟踪文件）且可快进
- *   → 在工作区里 `merge --ff-only`（禁钩子）；有任何改动或已分叉一律拒绝，不做合并提交、不覆盖；
- * - 其余情况（目标分支正被检出 / 已分叉）→ 要求老板在自己的工作区手动合并。
- */
-export async function finalizeIntoTarget(
-  repo: string,
-  targetBranch: string,
-  planId: string,
-  opts: { managed?: boolean; writeCtx?: GitWriteContext } = {},
-): Promise<FinalMergeOutcome> {
-  const plan = await revParse(repo, planBranch(planId));
-  const target = await revParse(repo, targetBranch);
-  const isAncestor = (a: string, b: string): Promise<boolean> =>
-    runSafeGit(['merge-base', '--is-ancestor', a, b], { cwd: repo }).then(
-      () => true,
-      () => false,
-    );
-  if (await isAncestor(plan, target)) return { status: 'already_merged' };
-
-  const checkedOutAt = await branchCheckedOutSomewhere(repo, targetBranch);
-  if (checkedOutAt && opts.managed && samePath(checkedOutAt, repo)) {
-    if (!(await isAncestor(target, plan))) {
-      return { status: 'manual_merge_required', reason: `托管工作区的 ${targetBranch} 已有新的提交，无法快进；请在 ${repo} 中手动合并 ${planBranch(planId)} 后再确认。` };
-    }
-    if (!(await isCleanSafe(repo))) {
-      return { status: 'manual_merge_required', reason: `托管工作区 ${repo} 有未提交的改动，XKeel 不会覆盖。请先提交或清理后再确认。` };
-    }
-    try {
-      await runSafeGit(['merge', '--ff-only', '--no-edit', plan], { cwd: repo });
-    } catch (e) {
-      return { status: 'manual_merge_required', reason: `托管工作区快进失败：${e instanceof Error ? e.message : String(e)}` };
-    }
-    recordRefWrite(opts.writeCtx, targetBranch, plan);
-    return { status: 'fast_forwarded', commit: plan };
-  }
-  if (checkedOutAt) {
-    return {
-      status: 'manual_merge_required',
-      reason: `目标分支 ${targetBranch} 正在 ${checkedOutAt} 中检出，XKeel 不会改动你的工作区。请在那里执行 \`git merge ${planBranch(planId)}\` 后再确认。`,
-    };
-  }
-  if (!(await isAncestor(target, plan))) {
-    return { status: 'manual_merge_required', reason: `目标分支 ${targetBranch} 已有新的提交，无法快进；请手动合并 ${planBranch(planId)} 后再确认。` };
-  }
-  await runSafeGit(['update-ref', `refs/heads/${targetBranch}`, plan, target], { cwd: repo });
-  recordRefWrite(opts.writeCtx, targetBranch, plan);
-  return { status: 'fast_forwarded', commit: plan };
 }
 
 /** 清理干净的 Worktree（不加 --force：有未提交改动的工作区一律保留） */

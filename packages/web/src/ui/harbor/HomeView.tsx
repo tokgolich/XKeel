@@ -4,7 +4,7 @@
  * - 「待你处理」Top3 卡片（真实 GET /api/inbox 排序，与下方协作图节点双向悬停/聚焦高亮联动）；
  * - 还没有项目和任务时只显示「和 Bot 对话」「选择仓库」；
  * - 「协作现场」嵌入 OrchestraCanvas（自动选用最活跃进行中计划，没有计划时不显示）；
- * - 下方真实「项目进度」「团队现场」「今日费用（不估价）」与「快速发消息」（发给协调 Agent，没有时发给最近聊过的 Bot）。
+ * - 下方真实「项目进度」「团队现场」「今日费用（不估价）」与「快速发消息」（发给主控 Bot，没有时发给最近聊过的 Bot）。
  */
 import '../../styles/harbor-flow.css';
 
@@ -12,7 +12,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { STATE_LABEL } from '../../lib/actions.ts';
 import { apiGet, apiPatch, apiPost } from '../../lib/api.ts';
-import { quickChatTarget } from '../../lib/bots.ts';
+import { quickChatTarget, isPersonalProject } from '../../lib/bots.ts';
 import { DEFAULT_HARBOR_PREFS } from '../../lib/harbor-prefs.ts';
 import { buildInbox, KIND_LABEL, type InboxItem, type TrippedAutomation } from '../../lib/inbox.ts';
 import { frozenPlansCountOf } from '../../lib/trust.ts';
@@ -504,7 +504,7 @@ export function HomeView({ overview: o }: { overview: Overview }) {
   // 选好仓库后关联到 Bot 的主聊天，接着就能让它看代码、改代码
   const repo = useRepoPicker((p) => {
     if (!chatBot) return go({ view: 'project', id: p.id });
-    // 协调 Agent 的对话面向整个工作区，不关联单个项目
+    // 主控 Bot 的对话面向整个工作区，不关联单个项目
     if (o.chief) return go({ view: 'chat' });
     void runChat(() => apiPatch(`/api/threads/${encodeURIComponent(chatBot.primaryThreadId)}`, { projectId: p.id }), ['overview', 'threads', 'thread']).then((r) => {
       if (r !== undefined) go({ view: 'bot', id: chatBot.id });
@@ -514,7 +514,7 @@ export function HomeView({ overview: o }: { overview: Overview }) {
   const pendingTotal = inboxQuery.status === 'ok' ? inboxItems.length : o.inboxCount.total;
 
   // 还没有项目和任务：只给两个开始的办法，不摆空的协作图和统计
-  if (o.projects.length === 0 && o.plans.length === 0 && pendingTotal === 0) {
+  if (o.projects.every(isPersonalProject) && o.plans.length === 0 && pendingTotal === 0) {
     return (
       <div className="hb-home" data-testid="harbor-home-view">
         <section className="hb-scene" data-testid="home-banner">
@@ -783,7 +783,7 @@ export function HomeView({ overview: o }: { overview: Overview }) {
                     <strong className="hb-clip">
                       {emp.name}
                       <span className="hb-fine" style={{ marginLeft: 6, fontWeight: 400 }}>
-                        {isChief ? '协调 Agent' : emp.roleName}
+                        {isChief ? '主控 Bot' : emp.roleName}
                       </span>
                     </strong>
                     <small className="hb-clip">{summary}</small>
@@ -826,14 +826,14 @@ export function HomeView({ overview: o }: { overview: Overview }) {
         }}
       >
         <textarea
-          aria-label={o.chief ? '快速向协调 Agent 发消息' : '快速向 Bot 发消息'}
+          aria-label={o.chief ? '快速向主控 Bot 发消息' : '快速向 Bot 发消息'}
           placeholder={
             !chatBot
               ? '还没有可用的 Bot，请先安装并登录一个工具…'
               : !canWrite || offline
                 ? '当前为只读或离线状态，暂时无法发送消息…'
                 : o.chief
-                  ? `告诉协调 Agent「${o.chief.name}」，你想让团队做什么…`
+                  ? `告诉主控 Bot「${o.chief.name}」，你想让团队做什么…`
                   : `和「${chatBot.name}」说点什么…`
           }
           value={quickText}
@@ -856,7 +856,7 @@ export function HomeView({ overview: o }: { overview: Overview }) {
           <div className="hb-row" style={{ gap: 8 }}>
             <IconInbox size={14} style={{ color: 'var(--hb-green)' }} />
             <small className="hb-fine">
-              {o.chief ? `发给协调 Agent · ${o.chief.name}` : chatBot ? `发给 ${chatBot.name}` : '还没有 Bot'}
+              {o.chief ? `发给主控 Bot · ${o.chief.name}` : chatBot ? `发给 ${chatBot.name}` : '还没有 Bot'}
               {prefs.sendKey === 'enter' ? ' · Enter 发送' : ' · ⌘/Ctrl+Enter 发送'}
             </small>
           </div>

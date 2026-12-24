@@ -25,7 +25,7 @@ const key = process.env.XKEEL_LIVE_WEB ?? '';
 const WEB_DIST = fileURLToPath(new URL('../dist', import.meta.url));
 
 describe('真实工具 + 真实浏览器（XKEEL_LIVE_WEB）', () => {
-  it(`${key || '未指定'}：启用协调 Agent → 对话 → 提议 → 计划审批 → Bot 执行 → 协调 Agent 验收 → 确认合并`, { skip: !key && '未设置 XKEEL_LIVE_WEB', timeout: 25 * 60_000 }, async () => {
+  it(`${key || '未指定'}：启用主控 Bot → 对话 → 提议 → 计划审批 → Bot 执行 → 主控 Bot 验收 → 确认合并`, { skip: !key && '未设置 XKEEL_LIVE_WEB', timeout: 25 * 60_000 }, async () => {
     assert.ok(existsSync(path.join(WEB_DIST, 'index.html')), '先运行 npm run build');
     const budget = Number(process.env.XKEEL_LIVE_BUDGET_USD ?? '2');
     const root = mkdtempSync(path.join(tmpdir(), 'xkeel-live-web-'));
@@ -61,18 +61,18 @@ describe('真实工具 + 真实浏览器（XKEEL_LIVE_WEB）', () => {
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
     try {
-      // 1) 首次打开直接进 Bot 对话，再启用协调 Agent（登录链接只在进程内使用，不打印）
+      // 1) 首次打开直接进 Bot 对话，再启用主控 Bot（登录链接只在进程内使用，不打印）
       await page.goto(d.loginUrl);
       await page.getByText('还没有对话').waitFor({ timeout: 30_000 });
       await snap('first-chat');
       await page.getByTestId('nav-team').click();
       await page.getByTestId('coordinator-toggle').click();
-      await page.getByLabel('协调 Agent 使用的工具').selectOption(key);
+      await page.getByLabel('主控 Bot 使用的工具').selectOption(key);
       await page.getByTestId('coordinator-enable').click();
       await page.getByTestId('coordinator-toggle').filter({ hasText: '停用' }).waitFor({ timeout: 30_000 });
       await page.getByTestId('bot-chief').click();
       await page.getByText('还没有对话').waitFor({ timeout: 30_000 });
-      log('协调 Agent 已启用，进入对话');
+      log('主控 Bot 已启用，进入对话');
 
       // 2) 对话：提需求，最多追问 2 次，直到收件箱里有招聘 + 立项两个提议
       const asks = [
@@ -81,7 +81,7 @@ describe('真实工具 + 真实浏览器（XKEEL_LIVE_WEB）', () => {
         '请现在就提交，两个提议都要。',
       ];
       for (const text of asks) {
-        await page.getByLabel('发给协调 Agent').fill(text);
+        await page.getByLabel('发给主控 Bot').fill(text);
         await page.getByRole('button', { name: '发送' }).click();
         await page.getByTestId('chief-busy').waitFor({ timeout: 30_000 }).catch(() => undefined);
         await page.getByTestId('chief-busy').waitFor({ state: 'detached', timeout: 8 * 60_000 });
@@ -91,8 +91,8 @@ describe('真实工具 + 真实浏览器（XKEEL_LIVE_WEB）', () => {
       }
       await snap('chat');
       const pending = d.store.listProposals('pending');
-      assert.ok(pending.some((p) => p.kind === 'hire') && pending.some((p) => p.kind === 'project'), `协调 Agent 没有提交两个提议：${JSON.stringify(pending.map((p) => p.kind))}`);
-      log(`协调 Agent 提交了 ${pending.length} 个提议，折算 $${cost().toFixed(3)}`);
+      assert.ok(pending.some((p) => p.kind === 'hire') && pending.some((p) => p.kind === 'project'), `主控 Bot 没有提交两个提议：${JSON.stringify(pending.map((p) => p.kind))}`);
+      log(`主控 Bot 提交了 ${pending.length} 个提议，折算 $${cost().toFixed(3)}`);
 
       // 3) 收件箱：先批招聘，再批立项
       await page.getByTestId('inbox-count').click();
@@ -131,9 +131,9 @@ describe('真实工具 + 真实浏览器（XKEEL_LIVE_WEB）', () => {
           log(`已批准计划：${d.store.listTasks((plan() as { id: string }).id).map((t) => `${t.title}→${t.employeeId}`).join('；')}`);
         } else if (await question.isVisible()) {
           if (++answered > 3) throw new Error('问题超过 3 个，停止');
-          log(`Bot / 协调 Agent 提问：${(await question.innerText()).slice(0, 300).replaceAll('\n', ' ')}`);
+          log(`Bot / 主控 Bot 提问：${(await question.innerText()).slice(0, 300).replaceAll('\n', ' ')}`);
           await snap('question');
-          await question.getByRole('button', { name: /^回答|^答复协调 Agent/ }).first().click();
+          await question.getByRole('button', { name: /^回答|^答复主控 Bot/ }).first().click();
           await question.getByRole('textbox').first().fill('按你的理解做最简单的实现即可，不需要额外依赖。');
           await question.getByRole('button', { name: /^确认/ }).click();
           await question.waitFor({ state: 'detached', timeout: 30_000 }).catch(() => undefined);
@@ -171,7 +171,7 @@ describe('真实工具 + 真实浏览器（XKEEL_LIVE_WEB）', () => {
       const usage = events.filter((e) => e.type === 'agent.usage').map((e) => e.payload as { inputTokens: number; outputTokens: number; costUsd?: number });
       const sum = usage.reduce((a, u) => ({ i: a.i + u.inputTokens, o: a.o + u.outputTokens }), { i: 0, o: 0 });
       log(
-        `完成：${Math.round((Date.now() - started) / 1000)} 秒；协调 Agent 轮次 ${events.filter((e) => e.type === 'chief.turn_started').length}，协调 Agent 轮次 ${events.filter((e) => e.type === 'plan.manager_turn_started').length}，Bot 轮次 ${events.filter((e) => e.type === 'task.turn_started').length}；` +
+        `完成：${Math.round((Date.now() - started) / 1000)} 秒；主控 Bot 轮次 ${events.filter((e) => e.type === 'chief.turn_started').length}，主控 Bot 轮次 ${events.filter((e) => e.type === 'plan.manager_turn_started').length}，Bot 轮次 ${events.filter((e) => e.type === 'task.turn_started').length}；` +
           `用量 输入 ${sum.i} / 输出 ${sum.o} Token；折算 $${cost().toFixed(4)}；回答 ${answered} 个问题，拒绝 ${denied} 次审批；` +
           `被拒工具 ${JSON.stringify(events.filter((e) => /tool_denied/.test(e.type)).map((e) => (e.payload as { toolName?: string }).toolName))}`,
       );

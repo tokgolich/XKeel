@@ -9,20 +9,17 @@
  */
 import { execFile, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
 import {
   MAX_REWORK,
-  normalizePathForComparison,
   PLAN_TERMINAL_STATES,
   RiskPolicyEngine,
   runVerifyCmd,
   runWorktreeSetup,
-  splitGitLines,
-  stripWindowsVerbatimPrefix,
   TASK_TERMINAL_STATES,
   type AdapterModelOption,
   type AgentEvent,
@@ -79,7 +76,6 @@ import {
   DIFF_FILES_MAX,
   diffFiles,
   diffStat,
-  finalizeIntoTarget,
   getWorktreeChangeSummary,
   hasUncommittedChanges,
   integrationContainsTask,
@@ -93,6 +89,7 @@ import {
   withTempVerifyWorktree,
   type GitWriteContext,
 } from './git-ops.ts';
+import { commitOf, finalizeIntoTarget, inspectTarget, mergeCommitInto, uncommittedFiles, type DirectoryBusy, type MergeBlock, type MergeBlockCode, type UncommittedFiles } from './final-merge.ts';
 import {
   inferTaskKind,
   resolveAuditStatus,
@@ -163,10 +160,29 @@ export class CommandRejectedError extends Error {
   }
 }
 
+/** 合并没有进行：目标分支与用户目录都没变，处理后可以重试 */
+export class MergeBlockedError extends CommandRejectedError {
+  readonly block: MergeBlock;
+  constructor(block: MergeBlock) {
+    super(block.reason);
+    this.name = 'MergeBlockedError';
+    this.block = block;
+  }
+}
+
+const blockMerge = (code: MergeBlockCode, reason: string, files: readonly string[] = []): never => {
+  throw new MergeBlockedError({ code, reason, files });
+};
+
+export type AcceptAndMergeResult =
+  | { readonly status: 'merged'; readonly targetBranch: string; readonly before: string | null; readonly after: string | null }
+  | { readonly status: 'conflict' }
+  | { readonly status: 'accepted_not_merged'; readonly code: MergeBlockCode | null; readonly message: string; readonly files: readonly string[] };
+
 /** 项目没有主管，不能新建需要拆解的计划（映射为 HTTP 409 coordinator_required） */
 export class CoordinatorRequiredError extends CommandRejectedError {
   constructor() {
-    super('这个项目没有协调 Agent，不能拆解计划。请先启用协调 Agent，或者直接把任务派给某个 Bot。');
+    super('这个项目没有主控 Bot，不能拆解计划。请先启用主控 Bot，或者直接把任务派给某个 Bot。');
     this.name = 'CoordinatorRequiredError';
   }
 }
@@ -650,6 +666,12 @@ export interface PlanMergePreview {
   readonly integrationBranch: string | null;
   readonly canFastForward: boolean;
   readonly fastForwardReason: string | null;
+  /** 现在不能合并的原因；null 表示可以 */
+  readonly block: MergeBlock | null;
+  /** 目标分支有新提交：合并时会先在 XKeel 自己的目录里合好 */
+  readonly targetMoved: boolean;
+  /** 项目没配置测试：如实说明，不算风险 */
+  readonly testsNotRun: boolean;
   readonly includedTasks: readonly MergePreviewIncludedTask[];
   readonly excludedCancelledTasks: readonly MergePreviewExcludedTask[];
   readonly totalFiles: readonly DiffFile[];
@@ -675,17 +697,6 @@ export function extractVerifyOk(verify: unknown): boolean | null {
   return typeof v.passed === 'boolean' ? v.passed : null;
 }
 
-function sameRealPath(a: string, b: string): boolean {
-  const real = (p: string): string => {
-    try {
-      return stripWindowsVerbatimPrefix(realpathSync.native(p));
-    } catch {
-      return path.resolve(p);
-    }
-  };
-  return normalizePathForComparison(real(a)) === normalizePathForComparison(real(b));
-}
-
 async function revParseCommitOrNull(repo: string, ref: string): Promise<string | null> {
   try {
     const out = (await runSafeGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { cwd: repo })).stdout.trim();
@@ -695,26 +706,8 @@ async function revParseCommitOrNull(repo: string, ref: string): Promise<string |
   }
 }
 
-async function isGitAncestor(repo: string, ancestor: string, descendant: string): Promise<boolean> {
-  return runSafeGit(['merge-base', '--is-ancestor', ancestor, descendant], { cwd: repo }).then(
-    () => true,
-    () => false,
-  );
-}
-
-async function checkedOutBranchPath(repo: string, branch: string): Promise<string | null> {
-  try {
-    const out = (await runSafeGit(['worktree', 'list', '--porcelain'], { cwd: repo })).stdout;
-    let current: string | null = null;
-    for (const line of splitGitLines(out)) {
-      if (line.startsWith('worktree ')) current = line.slice(9).trim();
-      if (line === `branch refs/heads/${branch}`) return current;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
+/** 合并途中目标分支又有新提交时，最多重新合几次 */
+const MERGE_SYNC_ROUNDS = 3;
 
 const isTerminal = (s: TaskState): boolean => TASK_TERMINAL_STATES.includes(s);
 const isExternalMcpAdapter = (adapter: string): boolean => adapter.startsWith('mcp-');
@@ -773,6 +766,8 @@ export class Orchestrator {
   private chain: Promise<unknown> = Promise.resolve();
   private readonly background = new Set<Promise<unknown>>();
   private closed = false;
+  private directoryBusy: DirectoryBusy = () => null;
+  private readonly merging = new Map<string, Promise<unknown>>();
 
   private readonly employeeTurns = new Map<string, EmployeeTurn>();
   /** taskId → 占用的适配器槽位 */
@@ -1758,9 +1753,6 @@ export class Orchestrator {
       pendingCount += 1;
     }
 
-    if (!project.verify_cmd && includedTasks.length > 0) {
-      unverifiedReasons.unshift('项目未配置 verify_cmd，本次交付未经自动化基线验证');
-    }
     if (pendingCount > 0) {
       unverifiedReasons.push(`仍有 ${pendingCount} 个子任务尚未完成合入集成分支`);
     }
@@ -1776,6 +1768,8 @@ export class Orchestrator {
     let canFastForward = false;
     let fastForwardReason: string | null = null;
     let totalFiles: DiffFile[] = [];
+    let block: MergeBlock | null = null;
+    let targetMoved = false;
 
     if (!planOid) {
       if (plan.state === 'MERGED') {
@@ -1799,32 +1793,12 @@ export class Orchestrator {
         if (plan.frozenReason !== null) {
           canFastForward = false;
           fastForwardReason = `计划已因安全核对异常冻结：${plan.frozenReason}`;
-        } else if (await isGitAncestor(project.repo, planOid, targetOid)) {
-          canFastForward = true;
-          fastForwardReason = null;
         } else {
-          const checkedOutAt = await checkedOutBranchPath(project.repo, project.targetBranch);
-          if (checkedOutAt && project.kind === 'managed' && sameRealPath(checkedOutAt, project.repo)) {
-            if (!(await isGitAncestor(project.repo, targetOid, planOid))) {
-              canFastForward = false;
-              fastForwardReason = `托管工作区的 ${project.targetBranch} 已有新的提交，无法快进；请在 ${project.repo} 中手动合并 ${intBranchName} 后再确认。`;
-            } else if (await hasUncommittedChanges(project.repo)) {
-              canFastForward = false;
-              fastForwardReason = `托管工作区 ${project.repo} 有未提交的改动，XKeel 不会覆盖。请先提交或清理后再确认。`;
-            } else {
-              canFastForward = true;
-              fastForwardReason = null;
-            }
-          } else if (checkedOutAt) {
-            canFastForward = false;
-            fastForwardReason = `目标分支 ${project.targetBranch} 正在 ${checkedOutAt} 中检出，XKeel 不会改动你的工作区。请在那里执行 \`git merge ${intBranchName}\` 后再确认。`;
-          } else if (!(await isGitAncestor(project.repo, targetOid, planOid))) {
-            canFastForward = false;
-            fastForwardReason = `目标分支 ${project.targetBranch} 已有新的提交，无法快进；请手动合并 ${intBranchName} 后再确认。`;
-          } else {
-            canFastForward = true;
-            fastForwardReason = null;
-          }
+          const seen = await inspectTarget(project.repo, project.targetBranch, planOid, this.directoryBusy);
+          canFastForward = seen.block === null;
+          fastForwardReason = seen.block?.reason ?? null;
+          block = seen.block;
+          targetMoved = seen.targetMoved;
         }
       }
     }
@@ -1839,6 +1813,9 @@ export class Orchestrator {
       integrationBranch,
       canFastForward,
       fastForwardReason,
+      block,
+      targetMoved,
+      testsNotRun: !project.verify_cmd && includedTasks.length > 0,
       includedTasks,
       excludedCancelledTasks,
       totalFiles,
@@ -2186,7 +2163,7 @@ export class Orchestrator {
         // 以下为“由调用方或天然机制保证”的标签，显式列出以保证穷举：
         case 'RELEASE_MANAGER_SLOT': // 主管调用原语后结束本轮，轮次退出时释放槽位
         case 'PAUSE_AUTO_DISPATCH': // pump 只派发 EXECUTING 计划的任务，AWAITING_BOSS 天然暂停
-        case 'MERGE_INTEGRATION_INTO_TARGET': // 老板确认前已由 confirmMerge 预检并完成（快进或确认已手动合并）
+        case 'MERGE_INTEGRATION_INTO_TARGET': // 老板确认前已由 confirmPlanMerge 预检并完成（快进或确认已手动合并）
           break;
         default: {
           const never: never = effect;
@@ -2444,27 +2421,231 @@ export class Orchestrator {
     });
   }
 
+  // ───────────────────────── 验收并合并（规格 20261224-accept-and-merge） ─────────────────────────
+
+  /** 由对话模块注入：某个目录里是否有 Bot 正在干活 */
+  setDirectoryBusy(fn: DirectoryBusy): void {
+    this.directoryBusy = fn;
+  }
+
+  /** 同一计划同时只跑一次合并；重复点击拿到同一个结果 */
+  private mergeOnce<T>(key: string, run: () => Promise<T>): Promise<T> {
+    const current = this.merging.get(key) as Promise<T> | undefined;
+    if (current) return current;
+    const p = run().finally(() => {
+      this.merging.delete(key);
+      this.background.delete(settled);
+    });
+    const settled = p.then(() => undefined, () => undefined);
+    this.merging.set(key, p);
+    this.background.add(settled);
+    return p;
+  }
+
+  private assertMergeable(plan: PlanRow): void {
+    if (this.closed) throw new CommandRejectedError('XKeel 正在关闭，请重新打开后再合并');
+    if (plan.frozenReason !== null) throw new CommandRejectedError(`计划已因安全事后核对异常冻结，禁止执行 BOSS_MERGE_CONFIRMED：${plan.frozenReason}`);
+  }
+
+  /** 单任务计划：唯一没取消的任务由用户验收，才能一步合并 */
+  acceptAndMergeTarget(taskId: string): { single: boolean; targetBranch: string } {
+    const task = this.task(taskId);
+    const plan = this.plan(task.planId);
+    const live = this.store.listTasks(plan.id).filter((t) => t.state !== 'CANCELLED');
+    return { single: live.length === 1 && task.ctx.reviewer === 'boss', targetBranch: this.project(plan).targetBranch };
+  }
+
+  uncommitted(projectId: string): Promise<UncommittedFiles & { targetBranch: string }> {
+    const project = this.config.snapshot.projects.get(projectId);
+    if (!project) throw new NotFoundError('项目', projectId);
+    return uncommittedFiles(project.repo).then((u) => ({ ...u, targetBranch: project.targetBranch }));
+  }
+
+  private acceptRisks(task: TaskRow, verifyCmd: string | undefined): boolean {
+    const ok = extractVerifyOk(task.verify);
+    return ok === false || (ok === null && !!verifyCmd) || evidenceSuspicions(task).length > 0 || task.sandboxDenials.length > 0;
+  }
+
+  /**
+   * 验收并合并：能预见的阻碍都在验收之前检查，失败时任务仍是待验收，再点一次即可。
+   * 验收之后才出现的问题（合并瞬间文件又变等）返回 accepted_not_merged，之后只需重试合并。
+   */
+  acceptAndMerge(taskId: string, input: { head: string; acknowledgeRisks: boolean }): Promise<AcceptAndMergeResult> {
+    const planId = this.task(taskId).planId;
+    return this.mergeOnce(`accept:${taskId}`, async () => {
+      if (!this.acceptAndMergeTarget(taskId).single) throw new CommandRejectedError('这个计划有多个任务：请逐个验收，全部完成后再一次合并');
+      let head = input.head;
+      for (let round = 0; this.task(taskId).state !== 'COMPLETED'; round++) {
+        const step = await this.lock(() => this.acceptStepLocked(taskId, head, input.acknowledgeRisks, round));
+        if (step.kind === 'conflict') return { status: 'conflict' };
+        if (step.kind === 'accepted') break;
+        head = step.head;
+        if (step.kind === 'verify') await this.verifySyncedTask(taskId, head);
+      }
+      if (this.plan(planId).state !== 'READY_FOR_BOSS' && this.plan(planId).state !== 'MERGED') {
+        return { status: 'accepted_not_merged', code: null, message: '任务已验收，计划还在收尾，完成后再合并。', files: [] };
+      }
+      try {
+        if (this.plan(planId).state !== 'MERGED') await this.confirmPlanMerge(planId);
+      } catch (e) {
+        if (e instanceof MergeBlockedError) return { status: 'accepted_not_merged', code: e.block.code, message: e.block.reason, files: e.block.files };
+        throw e;
+      }
+      const done = this.store.listEntityEventsOfType('plan', planId, 'plan.final_merge').at(-1)?.payload as { commit?: string; previous?: string } | undefined;
+      return { status: 'merged', targetBranch: this.acceptAndMergeTarget(taskId).targetBranch, before: done?.previous ?? null, after: done?.commit ?? null };
+    });
+  }
+
+  private async acceptStepLocked(
+    taskId: string,
+    head: string,
+    acknowledged: boolean,
+    round: number,
+  ): Promise<{ kind: 'accepted' } | { kind: 'conflict' } | { kind: 'synced' | 'verify'; head: string }> {
+    const task = this.task(taskId);
+    const plan = this.plan(task.planId);
+    const project = this.project(plan);
+    if (task.state !== 'REVIEWING') throw new CommandRejectedError(`任务当前状态为 ${task.state}，不在待验收状态`);
+    this.assertMergeable(plan);
+    if (!plan.integrationPath || !task.worktreePath) throw new CommandRejectedError('任务的工作目录不在了，无法合并');
+    const current = await commitOf(project.repo, taskBranch(taskId));
+    if (current !== head) blockMerge('delivery_changed', '交付在你打开之后又变了。请刷新，看过新的改动再验收。');
+    const pending = (task.verify as { pending?: boolean } | null)?.pending === true;
+    if (!pending && !acknowledged && this.acceptRisks(task, project.verify_cmd)) blockMerge('risks_unacknowledged', '这次交付有需要你确认的风险，请先查看并勾选。');
+
+    const seen = await inspectTarget(project.repo, project.targetBranch, current, this.directoryBusy);
+    if (seen.block) throw new MergeBlockedError(seen.block);
+    if (seen.targetMoved) {
+      if (round >= MERGE_SYNC_ROUNDS) blockMerge('target_kept_moving', `${project.targetBranch} 一直有新提交，请稍后再点一次。`);
+      const ctx = this.gitWriteCtx(plan.projectId);
+      const message = `merge ${project.targetBranch}`;
+      const base = await mergeCommitInto(plan.integrationPath, seen.targetOid, message, ctx);
+      const synced = base.ok ? await mergeCommitInto(task.worktreePath, seen.targetOid, message, ctx) : base;
+      if (synced.ok) {
+        this.store.appendEvent({ entityType: 'task', entityId: taskId, type: 'task.target_synced', payload: { target: seen.targetOid, commit: synced.commit } });
+        if (!project.verify_cmd) return { kind: 'synced', head: synced.commit };
+        // 先记成「还没重跑」：中途退出时，下次会接着跑，不会拿旧结果放行
+        this.store.patchTask(taskId, { verify: { passed: false, pending: true, command: project.verify_cmd, error: `已合入 ${project.targetBranch} 的新提交，测试还没有重跑` } });
+        return { kind: 'verify', head: synced.commit };
+      }
+      // 有冲突：照常验收，由现有的「合并冲突」流程接手（可以让 Bot 继续改）
+    } else if (pending) {
+      return { kind: 'verify', head };
+    }
+    const merged = await mergeTaskIntoIntegration(plan.integrationPath, task.id, task.title, this.gitWriteCtx(plan.projectId));
+    this.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.merge', payload: { by: 'boss', ...merged } });
+    await this.taskEventLocked(task.id, { type: merged.ok ? 'REVIEW_APPROVED_MERGED' : 'REVIEW_APPROVED_CONFLICT' });
+    if (!merged.ok) return { kind: 'conflict' };
+    await this.checkOvernightPlanClosureLocked(plan.id);
+    return { kind: 'accepted' };
+  }
+
+  /** 合入目标分支的新提交后重跑测试（锁外）；没通过就停在待验收 */
+  private async verifySyncedTask(taskId: string, head: string): Promise<void> {
+    const task = this.task(taskId);
+    const project = this.project(this.plan(task.planId));
+    const verify = project.verify_cmd ? await this.runProjectVerify(project.verify_cmd, task.worktreePath as string) : { passed: true, skipped: true };
+    await this.lock(async () => {
+      if (this.closed) throw new CommandRejectedError('XKeel 正在关闭，请重新打开后再合并');
+      if (this.task(taskId).state !== 'REVIEWING' || (await commitOf(project.repo, taskBranch(taskId))) !== head) {
+        blockMerge('delivery_changed', '重跑测试期间交付又变了。请刷新后再验收。');
+      }
+      this.store.patchTask(taskId, { verify });
+      this.store.appendEvent({ entityType: 'task', entityId: taskId, type: 'task.target_verified', payload: { commit: head, passed: verify.passed } });
+    });
+    if (!verify.passed) blockMerge('verify_failed', `合入 ${project.targetBranch} 的新提交后，测试没有通过，所以没有合并。刷新后可以看到输出，也可以点「要求修改」让 Bot 继续。`);
+  }
+
+  private async runProjectVerify(command: string, worktree: string): Promise<{ passed: boolean } & Record<string, unknown>> {
+    try {
+      const r = await runVerifyCmd({
+        command,
+        worktree,
+        homeDir: this.homeDir,
+        timeoutMs: this.limits.verifyTimeoutMs,
+        extraDeniedReadDirs: [path.join(this.config.companyDir, '.xkeel')],
+      });
+      return { passed: r.exitCode === 0 && !r.timedOut, command, exitCode: r.exitCode, timedOut: r.timedOut, durationMs: r.durationMs, output: tail(r.stdout + r.stderr) };
+    } catch (e) {
+      return { passed: false, command, error: String(e) };
+    }
+  }
+
+  /** 把已全部验收的计划合进目标分支；目标分支有新提交时先在集成目录合好并重跑测试 */
+  confirmPlanMerge(planId: string, note?: string): Promise<PlanRow> {
+    return this.mergeOnce(`plan:${planId}`, async () => {
+      for (let round = 0; ; round++) {
+        const step = await this.lock(async (): Promise<PlanRow | { verify: string } | null> => {
+          const plan = this.plan(planId);
+          this.assertMergeable(plan);
+          if (plan.state === 'READY_FOR_BOSS') {
+            const project = this.project(plan);
+            const commit = await commitOf(project.repo, planBranch(planId));
+            const synced = this.store.listEntityEventsOfType('plan', planId, 'plan.target_synced').at(-1)?.payload as { commit?: string } | undefined;
+            const verified = this.store.listEntityEventsOfType('plan', planId, 'plan.target_verified').at(-1)?.payload as { commit?: string; passed?: boolean } | undefined;
+            const pending = !!project.verify_cmd && synced?.commit === commit && !(verified?.commit === commit && verified.passed);
+            const ctx = this.gitWriteCtx(plan.projectId);
+            const outcome = pending
+              ? await inspectTarget(project.repo, project.targetBranch, commit, this.directoryBusy).then((seen) => {
+                  if (seen.alreadyMerged) return { status: 'already_merged' } as const;
+                  if (seen.block) return { status: 'blocked', block: seen.block } as const;
+                  // 目标分支又有新提交（可能正是修好测试的那个）：先合进来再测
+                  return seen.targetMoved ? ({ status: 'target_moved', targetOid: seen.targetOid } as const) : ({ status: 'verify' } as const);
+                })
+              : await finalizeIntoTarget(project.repo, project.targetBranch, planId, { writeCtx: ctx, busy: this.directoryBusy });
+            if (outcome.status === 'blocked') throw new MergeBlockedError(outcome.block);
+            if (outcome.status === 'verify') return { verify: commit };
+            if (outcome.status === 'target_moved') {
+              if (round >= MERGE_SYNC_ROUNDS) blockMerge('target_kept_moving', `${project.targetBranch} 一直有新提交，请稍后再点一次。`);
+              if (!plan.integrationPath) throw new CommandRejectedError('集成目录不在了，无法合并');
+              const merged = await mergeCommitInto(plan.integrationPath, outcome.targetOid, `merge ${project.targetBranch}`, ctx);
+              if (!merged.ok) blockMerge('conflict', `这次交付和 ${project.targetBranch} 的新提交改到了同样的地方，没有合并。可以打回让 Bot 继续改，或自己执行 \`git merge ${planBranch(planId)}\` 解决后再点一次。`, merged.conflictFiles);
+              else this.store.appendEvent({ entityType: 'plan', entityId: planId, type: 'plan.target_synced', payload: { target: outcome.targetOid, commit: merged.commit } });
+              return null;
+            }
+            this.store.appendEvent({ entityType: 'plan', entityId: planId, type: 'plan.final_merge', payload: outcome });
+          }
+          await this.planEventLocked(planId, { type: 'BOSS_MERGE_CONFIRMED' }, note);
+          return this.plan(planId);
+        });
+        if (step && 'verify' in step) await this.verifySyncedPlan(planId, step.verify);
+        else if (step) return step;
+      }
+    });
+  }
+
+  /** 在最后完成的任务目录里重跑测试（依赖已装好）；没有可用目录时用集成目录 */
+  private async verifySyncedPlan(planId: string, commit: string): Promise<void> {
+    const plan = this.plan(planId);
+    const project = this.project(plan);
+    let dir = plan.integrationPath as string;
+    let restore: string | null = null;
+    for (const t of this.store.listTasks(planId).reverse()) {
+      if (t.state !== 'COMPLETED' || !t.worktreePath || !existsSync(t.worktreePath) || (await hasUncommittedChanges(t.worktreePath))) continue;
+      await runSafeGit(['checkout', '-q', '--detach', commit], { cwd: t.worktreePath });
+      dir = t.worktreePath;
+      restore = taskBranch(t.id);
+      break;
+    }
+    const verify = await this.runProjectVerify(project.verify_cmd as string, dir);
+    if (restore) await runSafeGit(['checkout', '-q', restore], { cwd: dir }).catch(() => undefined);
+    this.store.appendEvent({ entityType: 'plan', entityId: planId, type: 'plan.target_verified', payload: { commit, ...verify } });
+    if (!verify.passed) blockMerge('verify_failed', `合入 ${project.targetBranch} 的新提交后，测试没有通过，所以没有合并。\n${String(verify.output ?? verify.error ?? '')}`.trim());
+  }
+
   /** answers：结构化答复主管 ask_boss 的问题（只有一个问题，index 为 0），注入文字由服务端生成 */
   bossPlanEvent(planId: string, type: PlanEvent['type'], note?: string, answers?: Answers, reasonCode?: ReasonCode): Promise<PlanRow> {
+    if (type === 'BOSS_MERGE_CONFIRMED') return this.confirmPlanMerge(planId, note);
     return this.lock(async () => {
       const plan = this.plan(planId);
       if (type === 'BOSS_REQUEST' && !this.project(plan).manager) throw new CoordinatorRequiredError();
-      // 冻结检查点（mergePlan / PLAN_APPROVED）：严禁对已冻结计划执行最终合并或批准开工
-      if (plan.frozenReason !== null && (type === 'BOSS_MERGE_CONFIRMED' || type === 'PLAN_APPROVED')) {
+      // 冻结检查点（PLAN_APPROVED；最终合并的检查在 confirmPlanMerge）：严禁批准已冻结计划开工
+      if (plan.frozenReason !== null && type === 'PLAN_APPROVED') {
         throw new CommandRejectedError(`计划已因安全事后核对异常冻结，禁止执行 ${type}：${plan.frozenReason}`);
       }
       if (answers) {
         if (type !== 'BOSS_ANSWERED' || plan.state !== 'AWAITING_BOSS') throw new CommandRejectedError('只有待你答复的问题才能结构化作答');
         note = this.formatOrReject(questionOfBossAsk(plan.bossQuestion), answers, '老板', note);
-      }
-      if (type === 'BOSS_MERGE_CONFIRMED' && plan.state === 'READY_FOR_BOSS') {
-        const project = this.project(plan);
-        const outcome = await finalizeIntoTarget(project.repo, project.targetBranch, plan.id, {
-          managed: project.kind === 'managed',
-          writeCtx: this.gitWriteCtx(plan.projectId),
-        });
-        if (outcome.status === 'manual_merge_required') throw new CommandRejectedError(outcome.reason);
-        this.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'plan.final_merge', payload: outcome });
       }
       if (type === 'BOSS_ANSWERED') {
         // 老板介入后重置主管唤醒计数（唤醒上限只约束无人值守的自动唤醒）
@@ -2546,7 +2727,7 @@ export class Orchestrator {
         if (task.planId !== by.planId) throw new CommandRejectedError('只能审核本计划内的任务');
         if (task.ctx.reviewer !== 'manager') throw new CommandRejectedError('该任务由老板亲自验收，主管无权审核');
       } else if (task.ctx.reviewer !== 'boss') {
-        throw new CommandRejectedError('该任务由协调 Agent 验收；如需介入，请对计划下达指示');
+        throw new CommandRejectedError('该任务由主控 Bot 验收；如需介入，请对计划下达指示');
       }
       if (task.state !== 'REVIEWING') throw new CommandRejectedError(`任务当前状态为 ${task.state}，不在待验收状态`);
 
@@ -4064,34 +4245,17 @@ export class Orchestrator {
     this.spawn(`verify ${taskId}`, async () => {
       const task = this.task(taskId);
       const project = this.project(this.plan(task.planId));
-      let outcome: { passed: boolean; detail: Record<string, unknown> };
-      if (!project.verify_cmd) {
-        outcome = { passed: true, detail: { skipped: true, note: '项目未配置 verify_cmd，跳过确定性门禁' } };
-      } else {
-        try {
-          const r = await runVerifyCmd({
-            command: project.verify_cmd,
-            worktree: task.worktreePath as string,
-            homeDir: this.homeDir,
-            timeoutMs: this.limits.verifyTimeoutMs,
-            extraDeniedReadDirs: [path.join(this.config.companyDir, '.xkeel')],
-          });
-          outcome = {
-            passed: r.exitCode === 0 && !r.timedOut,
-            detail: { command: project.verify_cmd, exitCode: r.exitCode, timedOut: r.timedOut, durationMs: r.durationMs, output: tail(r.stdout + r.stderr) },
-          };
-        } catch (e) {
-          outcome = { passed: false, detail: { command: project.verify_cmd, error: String(e) } };
-        }
-      }
+      const verify: { passed: boolean } & Record<string, unknown> = project.verify_cmd
+        ? await this.runProjectVerify(project.verify_cmd, task.worktreePath as string)
+        : { passed: true, skipped: true, note: '项目没有配置测试，未运行' };
       await this.lock(async () => {
         if (this.task(taskId).state !== 'VERIFYING') return; // 期间被取消 / 打断
-        this.store.patchTask(taskId, { verify: { passed: outcome.passed, ...outcome.detail } });
-        if (outcome.passed) {
+        this.store.patchTask(taskId, { verify });
+        if (verify.passed) {
           await this.taskEventLocked(taskId, { type: 'VERIFY_PASSED' });
         } else {
-          this.captureSandboxDenials(taskId, String(outcome.detail.output ?? outcome.detail.error ?? ''));
-          this.appendNote(taskId, `verify_cmd 未通过，请修复后重新提交：\n${String(outcome.detail.output ?? outcome.detail.error)}`);
+          this.captureSandboxDenials(taskId, String(verify.output ?? verify.error ?? ''));
+          this.appendNote(taskId, `verify_cmd 未通过，请修复后重新提交：\n${String(verify.output ?? verify.error)}`);
           await this.taskEventLocked(taskId, { type: 'VERIFY_FAILED' });
           if (this.task(taskId).state === 'FAILED') {
             await this.checkOvernightPlanClosureLocked(this.task(taskId).planId);
@@ -4158,7 +4322,7 @@ export class Orchestrator {
         m.summary = false;
         drop();
         // 计划暂停中（如等老板答复）主管不会被唤醒：等答复的任务问题直接转给老板
-        if (plan) this.escalateQuestions(planId, null, `计划处于 ${plan.state}，协调 Agent 暂不处理`);
+        if (plan) this.escalateQuestions(planId, null, `计划处于 ${plan.state}，主控 Bot 暂不处理`);
         continue;
       }
       const project = this.config.snapshot.projects.get(plan.projectId);
@@ -4166,7 +4330,7 @@ export class Orchestrator {
       const adapter = manager ? this.adapters.get(manager.adapter) : undefined;
       if (!project || !manager || !adapter || this.offlineAdapters.has(manager.adapter)) {
         drop();
-        const reason = !project ? '项目不在配置中' : !project.manager ? '项目没有协调 Agent' : !manager ? '协调 Agent 不在花名册中' : `协调 Agent 适配器 ${manager.adapter} 未接入或已熔断`;
+        const reason = !project ? '项目不在配置中' : !project.manager ? '项目没有主控 Bot' : !manager ? '主控 Bot 不在花名册中' : `主控 Bot 适配器 ${manager.adapter} 未接入或已熔断`;
         this.store.appendEvent({ entityType: 'plan', entityId: planId, type: 'plan.manager_unavailable', payload: { reason } });
         // pump 是同步的；需要 await 的转移放到下一个锁周期执行
         void this.lock(() => this.handleManagerUnavailable(planId, reason));
@@ -4183,8 +4347,8 @@ export class Orchestrator {
         m.summary = false;
         void this.lock(async () => {
           if (this.plan(planId).state !== 'EXECUTING') return;
-          this.escalateQuestions(planId, null, '协调 Agent 唤醒次数已达上限');
-          this.store.patchPlan(planId, { bossQuestion: { question: `协调 Agent 唤醒次数已达上限（${this.limits.maxManagerWakes} 次），自动唤醒已暂停。请检查进展后答复以继续。`, options: [] } });
+          this.escalateQuestions(planId, null, '主控 Bot 唤醒次数已达上限');
+          this.store.patchPlan(planId, { bossQuestion: { question: `主控 Bot 唤醒次数已达上限（${this.limits.maxManagerWakes} 次），自动唤醒已暂停。请检查进展后答复以继续。`, options: [] } });
           await this.planEventLocked(planId, { type: 'WAKE_LIMIT_REACHED' });
         });
         continue;
@@ -4210,12 +4374,12 @@ export class Orchestrator {
   }
 
   private async handleManagerUnavailable(planId: string, reason: string): Promise<void> {
-    this.escalateQuestions(planId, null, `协调 Agent 无法启动：${reason}`);
+    this.escalateQuestions(planId, null, `主控 Bot 无法启动：${reason}`);
     const plan = this.plan(planId);
     if (plan.state === 'PLANNING') {
       await this.planEventLocked(planId, { type: 'MANAGER_FAILED' });
     } else if (plan.state === 'EXECUTING') {
-      this.store.patchPlan(planId, { bossQuestion: { question: `协调 Agent 无法启动：${reason}`, options: [] } });
+      this.store.patchPlan(planId, { bossQuestion: { question: `主控 Bot 无法启动：${reason}`, options: [] } });
       await this.planEventLocked(planId, { type: 'ASK_BOSS' });
     }
   }
@@ -4295,7 +4459,7 @@ export class Orchestrator {
           turn.meter.mark('timeout');
           this.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'plan.manager_timeout', payload: { turnId } });
           await this.detachManagerTurn(turn);
-          await this.afterManagerTurn(turn, { ok: false, error: '协调 Agent 轮次超时' });
+          await this.afterManagerTurn(turn, { ok: false, error: '主控 Bot 轮次超时' });
         });
       }),
     };
@@ -4334,7 +4498,7 @@ export class Orchestrator {
           if (ev.type === 'rate_limited') {
             turn.meter.mark('failed');
             await this.lock(() => void this.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'agent.rate_limited', payload: ev }));
-            outcome = { ok: false, error: '协调 Agent 触发限流', rateLimited: { retryAfterMs: ev.retryAfterMs } };
+            outcome = { ok: false, error: '主控 Bot 触发限流', rateLimited: { retryAfterMs: ev.retryAfterMs } };
             await adapter.cancel(turnId).catch(() => undefined);
             break;
           }
@@ -4402,7 +4566,7 @@ export class Orchestrator {
     if (turn.detached) return;
     turn.meter.mark('cancelled');
     this.finishManagerTurn(turn);
-    await turn.adapter.cancel(turn.turnId).catch((e: unknown) => console.error('[xkeel] 取消协调 Agent 轮次失败：', e));
+    await turn.adapter.cancel(turn.turnId).catch((e: unknown) => console.error('[xkeel] 取消主控 Bot 轮次失败：', e));
   }
 
   private async afterManagerTurn(
@@ -4501,11 +4665,11 @@ export class Orchestrator {
     }
 
     // 升级链：主管本轮看到了却没有代答的问题，转给老板
-    this.escalateQuestions(plan.id, turn.questions, outcome.ok ? '协调 Agent 无法依据知识库代答' : `协调 Agent 轮次失败：${outcome.error}`);
+    this.escalateQuestions(plan.id, turn.questions, outcome.ok ? '主控 Bot 无法依据知识库代答' : `主控 Bot 轮次失败：${outcome.error}`);
     if (!outcome.ok) {
       if (plan.state === 'PLANNING') await this.planEventLocked(plan.id, { type: 'MANAGER_FAILED' });
       else if (plan.state === 'EXECUTING') {
-        this.store.patchPlan(plan.id, { bossQuestion: { question: `协调 Agent 轮次失败：${outcome.error}。请检查后答复以继续。`, options: [] } });
+        this.store.patchPlan(plan.id, { bossQuestion: { question: `主控 Bot 轮次失败：${outcome.error}。请检查后答复以继续。`, options: [] } });
         await this.planEventLocked(plan.id, { type: 'ASK_BOSS' });
       }
     } else if (plan.state === 'PLANNING') {

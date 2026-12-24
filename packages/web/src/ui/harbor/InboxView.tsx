@@ -610,7 +610,7 @@ function HarborPlanCard(props: {
             onClick={() => onRequestMerge(plan)}
           >
             <IconGitMerge size={14} />
-            确认合并
+            查看并合并
           </button>
           <button
             type="button"
@@ -659,7 +659,7 @@ function HarborTaskCard(props: { task: TaskRow; onOpenTask: (taskId: string) => 
         >
           查看任务详情
         </button>
-        {isBossReview || t.diffFiles?.length || t.diffStat ? (
+        {isBossReview !== Boolean(t.diffFiles?.length || t.diffStat) ? (
           <button
             type="button"
             className="hb-btn hb-btn-outline"

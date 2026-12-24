@@ -5,8 +5,11 @@
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
-  constructor(status: number, code: string, message: string) {
+  /** 合并没有进行时的原因代码与相关文件 */
+  readonly block: { readonly code: string; readonly files: readonly string[] } | null;
+  constructor(status: number, code: string, message: string, block: ApiError['block'] = null) {
     super(message);
+    this.block = block;
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
@@ -30,10 +33,10 @@ async function parse<T>(res: Response): Promise<T> {
     body = null;
   }
   if (!res.ok) {
-    const b = (body ?? {}) as { error?: string; message?: string; issues?: Array<{ path?: unknown[]; message?: string }> };
+    const b = (body ?? {}) as { error?: string; message?: string; code?: string; files?: string[]; issues?: Array<{ path?: unknown[]; message?: string }> };
     const code = b.error ?? `http_${res.status}`;
     const detail = b.message ?? (b.issues?.length ? b.issues.map((i) => `${(i.path ?? []).join('.')} ${i.message ?? ''}`.trim()).join('；') : undefined);
-    throw new ApiError(res.status, code, detail ?? MESSAGES[code] ?? `请求失败（HTTP ${res.status}）`);
+    throw new ApiError(res.status, code, detail ?? MESSAGES[code] ?? `请求失败（HTTP ${res.status}）`, code === 'merge_blocked' ? { code: b.code ?? '', files: b.files ?? [] } : null);
   }
   return body as T;
 }

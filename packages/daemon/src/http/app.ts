@@ -24,6 +24,7 @@ import type { Toolbox } from '../adapters/toolbox.ts';
 import { allocateBotId, assistantRoleFiles } from '../company/bots.ts';
 import { allocateProjectId, detectDefaultBranch, findProjectByRepo, resolveProjectRepo, slugifyId } from '../company/project-registry.ts';
 import { threadTaskDrafts } from '../company/task-drafts.ts';
+import { mountFileRoutes } from './file-routes.ts';
 import { mountWorkspaceRoutes } from './workspace-routes.ts';
 import { PERSONA_CATEGORIES, PERSONA_PRESETS } from '../config/persona-presets.ts';
 import { COMPANY_READ_TOOLS, handleCompanyMcp } from '../mcp/company-mcp.ts';
@@ -35,7 +36,7 @@ import { loadKnowledge } from '../company/knowledge.ts';
 import { permissionsOf } from '../config/company-config.ts';
 import { mountStatic } from './static.ts';
 import { evidenceSuspicions } from '../company/evidence.ts';
-import { CommandInvalidError, CommandRejectedError, CoordinatorRequiredError, type Orchestrator } from '../runtime/orchestrator.ts';
+import { CommandInvalidError, CommandRejectedError, CoordinatorRequiredError, MergeBlockedError, type Orchestrator } from '../runtime/orchestrator.ts';
 import { FREEZE_VERDICTS, REASON_CODES, type FreezeVerdict } from '../runtime/audit.ts';
 import { createUnsandboxedGrant, evaluateUnsandboxedGrant, type TrustGrantEvaluation } from '../runtime/trust-grants.ts';
 import type { AutomationScheduler } from '../runtime/automations.ts';
@@ -251,6 +252,7 @@ const ReviewBody = z
     reasonCode: ReasonCodeParam.optional(),
   })
   .strict();
+const AcceptAndMergeBody = z.object({ head: z.string().regex(/^[0-9a-f]{40,64}$/), acknowledgeRisks: z.boolean().default(false) }).strict();
 const IdParam = z.uuid();
 const UPLOAD_FILE_RE = /^[0-9]{8}-[a-f0-9]{12}\.(png|jpg|webp|gif)$/;
 const UPLOAD_MIME_TO_EXT = {
@@ -298,7 +300,11 @@ function validImageMagic(buf: Buffer, ext: 'png' | 'jpg' | 'webp' | 'gif'): bool
 const EmployeeId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
 const ThreadTitle = z.string().trim().min(1).max(120);
 const CreateThreadBody = z.object({ title: ThreadTitle.optional(), projectId: ProjectId.nullable().optional() }).strict();
-const PatchThreadBody = z.object({ title: ThreadTitle.optional(), projectId: ProjectId.nullable().optional(), resetSession: z.boolean().optional() }).strict();
+const PatchThreadBody = z.object({ title: ThreadTitle.optional(), projectId: ProjectId.nullable().optional(), resetSession: z.boolean().optional(), permission: z.enum(['ask', 'full']).optional() }).strict();
+const ChatRequestAnswerBody = z.union([
+  z.object({ decision: z.enum(['allow', 'allow_session', 'deny']), message: z.string().trim().max(2000).optional() }).strict(),
+  z.object({ answers: z.record(z.string().max(200), z.array(z.string().max(10_000)).max(50)).nullable() }).strict(),
+]);
 const KnowledgeBody = z
   .object({
     question: z.string().trim().min(1).max(500),
@@ -387,6 +393,7 @@ export function securedApp(port: number, sessions: Sessions): { app: Hono<Env>; 
     if (err instanceof NotFoundError) return c.json({ error: 'not_found', message: err.message }, 404);
     if (err instanceof IllegalTransitionError) return c.json({ error: 'illegal_transition', message: err.message }, 409);
     if (err instanceof ConcurrentUpdateError) return c.json({ error: 'conflict', message: err.message }, 409);
+    if (err instanceof MergeBlockedError) return c.json({ error: 'merge_blocked', message: err.message, code: err.block.code, files: err.block.files }, 409);
     if (err instanceof CoordinatorRequiredError) return c.json({ error: 'coordinator_required', message: err.message }, 409);
     if (err instanceof NoAvailableToolError) return c.json({ error: 'no_available_tool', message: err.message }, 409);
     if (err instanceof CommandRejectedError || err instanceof PrimaryThreadError) return c.json({ error: 'rejected', message: err.message }, 409);
@@ -475,6 +482,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
         };
       });
     };
+    const chatRequests = deps.store.pendingChatRequestCounts();
     return c.json({
       // 先取序号再读数据：之后发生的变化一定会经 SSE 推到（可能重复刷新一次，但不会漏）
       seq,
@@ -505,7 +513,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
           status: !isExternalMcpAdapter(e.adapter) && !adapters.some((a) => a.type === e.adapter && a.online) ? 'offline' : busy.has(e.id) ? 'busy' : 'idle',
           chatBusy: deps.chief.employeeBusy(e.id),
           activeTasks: tasks.filter((t) => t.employeeId === e.id && !TASK_TERMINAL_STATES.includes(t.state)).length,
-          attentionCount: attentionOf(inbox.tasks, e.id).length,
+          attentionCount: attentionOf(inbox.tasks, e.id).length + (chatRequests.get(e.id) ?? 0),
           lastPreview: last.get(e.id)?.preview ?? null,
           lastActivityAt: last.get(e.id)?.createdAt ?? null,
           primaryThreadId: deps.chief.primaryThread(e.id).id,
@@ -566,6 +574,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
       bossOverrides: deps.store.listBossOverrides(task.planId, task.id),
       // Daemon 客观核对（公司模型修订 §7.2），与主管 task_inspect 同源
       suspicions: evidenceSuspicions(task),
+      acceptAndMerge: deps.orchestrator.acceptAndMergeTarget(task.id),
       events: deps.store.listEntityEvents('task', task.id),
     });
   });
@@ -608,6 +617,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
       thread,
       employee: emp ? { id: emp.id, name: emp.name, role: emp.role, roleName: snap.roles.get(emp.role)?.name ?? emp.role, adapter: emp.adapter, model: emp.model ?? null, archived: Boolean(emp.archived) } : null,
       busy: deps.chief.threadBusy(thread.id),
+      ...deps.chief.activity(thread.id),
+      requests: deps.store.listChatRequests(thread.id),
       messages: deps.store.listThreadMessages(thread.id, after),
       drafts: await threadTaskDrafts(deps, thread.id),
       activeTasks: deps.store.listTasks().filter((t) => t.employeeId === thread.employeeId && !TASK_TERMINAL_STATES.includes(t.state)),
@@ -615,6 +626,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
   });
   // 内置员工岗位身份模板库（供一键招募弹窗与右栏人设编辑套用）
   mountWorkspaceRoutes(app, deps, need);
+  mountFileRoutes(app, deps, need);
   app.get('/api/persona-presets', need('read'), (c) => {
     const roles = [...deps.config.snapshot.roles.values()]
       .filter((r) => !r.permissions.includes('boss_chat'))
@@ -647,7 +659,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
         throw new CommandInvalidError(`岗位「${role}」不存在，可用岗位：${[...snap.roles.keys()].join('、')}`);
       }
       if (snap.roles.get(role)?.permissions.includes('boss_chat')) {
-        throw new CommandInvalidError('一个工作区只能有一个协调 Agent，不能重复添加');
+        throw new CommandInvalidError('一个工作区只能有一个主控 Bot，不能重复添加');
       }
       const model = body.model?.trim() || undefined;
       const files: Record<string, string> = {
@@ -681,9 +693,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
     return deps.config.exclusive(async () => {
       const emp = employeeOf(c);
       const isChief = deps.chief.chief()?.id === emp.id;
-      if (body.archived && isChief) throw new CommandInvalidError('请先停用协调 Agent');
+      if (body.archived && isChief) throw new CommandInvalidError('请先停用主控 Bot');
       if (isChief && body.adapter && isExternalMcpAdapter(body.adapter)) {
-        throw new CommandInvalidError('协调 Agent 需绑定本机 CLI / ACP 引擎以支持主动统筹对话');
+        throw new CommandInvalidError('主控 Bot 需绑定本机 CLI / ACP 引擎以支持主动统筹对话');
       }
       const nextName = body.name ?? emp.name;
       const nextAdapter = body.adapter ?? emp.adapter;
@@ -825,8 +837,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
       sandboxSummary: isMcp
         ? '外部 IDE / 桌面端通过 Streamable HTTP MCP (/mcp/client) 接入：开放 6 项只读查询、1 项立项提议与 2 项隔离 Worktree 任务认领/交卷工具（仍须走 Daemon 客观验证）；高危审批与合入主分支仅限你在控制台操作，绝不对外开放。'
         : isChief
-          ? '协调 Agent 对话物理只读：工作目录为工作区目录，只有读文件工具与工作区 MCP；OS 沙箱禁写、禁读凭据目录。'
-          : '自由咨询物理只读：工作目录为关联项目仓库（未关联时为工作区目录），只有读文件工具、只读 kb_search 和起草任务卡的 task_draft（点「开始」后才执行）；OS 沙箱禁写、禁读凭据目录。派发任务时在独立 Worktree 中按风控规则写入。',
+          ? '主控 Bot 对话物理只读：工作目录为工作区目录，只有读文件工具与工作区 MCP；OS 沙箱禁写、禁读凭据目录。'
+          : '对话和直接使用这个工具一样：在关联项目的目录里运行（未关联时为个人工作区），使用你自己的配置，按你选的档位询问或全部允许。放到后台跑的任务在独立 Worktree 中按风控规则写入。',
       attention: {
         approvals: mine.filter((t) => t.state === 'APPROVAL_PENDING').map((t) => deps.store.pendingApprovalForTask(t.id)).filter((a) => a !== null),
         questions: mine.filter((t) => t.state === 'NEEDS_INPUT'),
@@ -1026,6 +1038,20 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const thread = threadOf(c);
     const body = ChatBody.parse(await c.req.json());
     return c.json({ message: deps.chief.sendToThread(thread.id, body.text, resolveChatImages(body.images)) }, 202);
+  });
+  app.post('/api/threads/:threadId/stop', need('boss'), async (c) => {
+    await deps.chief.stopThread(threadOf(c).id);
+    return c.json({ stopped: true });
+  });
+  app.post('/api/threads/:threadId/start-now', need('boss'), (c) => {
+    deps.chief.startNow(threadOf(c).id);
+    return c.json({ started: true });
+  });
+  // 处理对话中的授权或提问：只有浏览器里的用户本人可以，且只能处理一次
+  app.post('/api/chat-requests/:id/answer', need('boss'), async (c) => {
+    const requestId = IdParam.parse(c.req.param('id'));
+    if (!deps.store.getChatRequest(requestId)) throw new NotFoundError('ChatRequest', requestId);
+    return c.json({ request: await deps.chief.answerRequest(requestId, ChatRequestAnswerBody.parse(await c.req.json())) });
   });
   // 老板手动把一条回复 / 结论存入知识库（只有老板能写知识库：公司模型修订 §7.3）
   app.post('/api/knowledge', need('boss'), async (c) => {
@@ -1457,6 +1483,15 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const task = await deps.orchestrator.reviewDecision(id(c), body.decision, body.feedback, { kind: 'boss' }, lines, body.reasonCode);
     return c.json({ task });
   });
+
+  // 看过改动后一步验收并合并（只有浏览器会话；单任务计划）
+  app.post('/api/tasks/:id/accept-and-merge', need('boss'), async (c) => {
+    const body = AcceptAndMergeBody.parse(await c.req.json());
+    const result = await deps.orchestrator.acceptAndMerge(id(c), body);
+    return c.json({ ...result, task: deps.store.getTask(id(c)) });
+  });
+  // 放到后台前的提醒：没提交的改动后台看不到
+  app.get('/api/projects/:id/uncommitted', need('read'), async (c) => c.json(await deps.orchestrator.uncommitted(ProjectId.parse(c.req.param('id')))));
 
   // Diff 审阅（只读）：文件列表；?path= 时另带该文件的 hunk。员工写的代码按不可信数据由前端纯文本渲染
   app.get('/api/tasks/:id/diff', need('read'), async (c) => {

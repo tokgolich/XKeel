@@ -1,6 +1,6 @@
 /**
- * 没有协调 Agent 也能用（规格 20261223-bot-first-workspace AC-6 ~ AC-9）：
- * 直派、过夜、自动化、验收、合并全部可用；需要拆解的计划在创建前就拒绝；协调 Agent 可启停；老工作区原样。
+ * 没有主控 Bot 也能用（规格 20261223-bot-first-workspace AC-6 ~ AC-9）：
+ * 直派、过夜、自动化、验收、合并全部可用；需要拆解的计划在创建前就拒绝；主控 Bot 可启停；老工作区原样。
  */
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -58,7 +58,7 @@ async function boot(o: { scripts?: StubScript[]; prepare?: (companyDir: string, 
 
 const project = (repo: string) => ({ id: 'demo', name: '演示', kind: 'external', repo, targetBranch: 'main' });
 
-describe('AC-6 没有协调 Agent', () => {
+describe('AC-6 没有主控 Bot', () => {
   it('建项目 → 直派 → 验收 → 合并，全程可用；概览与只读接口的主管为 null', async () => {
     const t = await boot({ scripts: [writes('a.txt'), writes('b.txt')] });
     const created = await t.call('POST', '/api/projects', project(t.repo));
@@ -115,7 +115,14 @@ describe('AC-6 没有协调 Agent', () => {
   });
 });
 
-describe('AC-7 启用与停用协调 Agent', () => {
+describe('AC-7 启用与停用主控 Bot', () => {
+  it('停用前用的是旧默认名「协调 Agent」：再启用时换成「主控 Bot」', async () => {
+    const t = await boot({});
+    await t.call('POST', '/api/coordinator', { adapter: 'codex', name: '协调 Agent' });
+    assert.equal((await t.call('DELETE', '/api/coordinator')).status, 200);
+    assert.equal((await t.call('POST', '/api/coordinator', { adapter: 'codex' })).json.coordinator.name, '主控 Bot');
+  });
+
   it('启用后可建计划；有未结束计划时拒绝停用并列出；停用后其他 Bot、项目、对话不受影响；再次启用恢复原 Bot', async () => {
     const t = await boot();
     await t.call('POST', '/api/projects', project(t.repo));
@@ -130,7 +137,7 @@ describe('AC-7 启用与停用协调 Agent', () => {
 
     const archived = await t.call('PATCH', `/api/employees/${id}`, { archived: true });
     assert.equal(archived.status, 400);
-    assert.match(archived.json.message, /请先停用协调 Agent/);
+    assert.match(archived.json.message, /请先停用主控 Bot/);
 
     const plan = await t.call('POST', '/api/plans', { projectId: 'demo', title: '大活', goal: '拆解' });
     assert.equal(plan.status, 201);

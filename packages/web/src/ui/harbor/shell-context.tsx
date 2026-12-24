@@ -4,7 +4,9 @@
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
+import type { FileOwner } from '../../lib/files.ts';
 import { useHarborPrefs, type HarborPrefs } from '../../lib/harbor-prefs.ts';
+import { comboOf } from '../../lib/shortcuts.ts';
 import { parseHarborHash, routeHash } from '../../lib/route.ts';
 
 export type CreateModalKind = 'plan' | 'dispatch' | 'project' | 'hire' | 'night';
@@ -21,14 +23,18 @@ export const SETTINGS_TABS: readonly SettingsTabMeta[] = [
   { index: 0, key: 'appearance', label: '外观与交互', group: '通用' },
   { index: 1, key: 'company', label: '工作区', group: '通用' },
   { index: 2, key: 'trust', label: '权限与审批', group: '团队与安全' },
-  { index: 3, key: 'concurrency', label: '并发与自动化', group: '团队与安全' },
+  { index: 3, key: 'concurrency', label: '用量与并发', group: '团队与安全' },
   { index: 4, key: 'audit', label: '审计与留存', group: '运行与诊断' },
   { index: 5, key: 'shortcuts', label: '快捷键', group: '通用' },
   { index: 6, key: 'diagnostics', label: '连接与诊断', group: '运行与诊断' },
+  { index: 7, key: 'tools', label: '工具与模型', group: '团队与安全' },
 ] as const;
 
 export const COMPANY_SETTINGS_TAB = 1;
+export const TRUST_SETTINGS_TAB = 2;
+export const USAGE_SETTINGS_TAB = 3;
 export const DIAGNOSTICS_SETTINGS_TAB = 6;
+export const TOOLS_SETTINGS_TAB = 7;
 
 export interface CapturedFocus {
   readonly element: HTMLElement | null;
@@ -88,7 +94,17 @@ export function restoreFocus(captured: CapturedFocus | null | undefined): boolea
   }
 }
 
+/** 右侧预览里的文件；backTask 是从哪个任务弹窗点开的 */
+export interface FilePreviewTarget {
+  readonly owner: FileOwner;
+  readonly path: string;
+  readonly backTask: string | null;
+}
+
 export interface HarborShellContextValue {
+  readonly preview: FilePreviewTarget | null;
+  readonly openPreview: (owner: FileOwner, path: string) => void;
+  readonly closePreview: () => void;
   readonly settingsOpen: boolean;
   readonly settingsTab: number;
   readonly openSettings: (tab?: number) => void;
@@ -225,6 +241,29 @@ export function HarborShellProvider(props: HarborShellProviderProps) {
     scheduleRestore(saved);
   }, [props.onCloseTask]);
 
+  const [preview, setPreview] = useState<FilePreviewTarget | null>(null);
+  const openPreview = useCallback(
+    (owner: FileOwner, path: string) => {
+      // 任务弹窗会盖住右侧栏：先关掉，预览里留「返回任务」
+      setPreview((prev) => ({ owner, path, backTask: taskModalId ?? (prev && 'task' in owner && prev.backTask === owner.task ? prev.backTask : null) }));
+      if (taskModalId) closeTask();
+    },
+    [taskModalId, closeTask],
+  );
+  const closePreview = useCallback(() => setPreview(null), []);
+  // 换页面或换对话就收起（打开、关闭任务弹窗不算）
+  useEffect(() => {
+    const page = () => routeHash({ ...parseHarborHash(window.location.hash), task: null });
+    let last = page();
+    const onHash = () => {
+      const now = page();
+      if (now !== last) setPreview(null);
+      last = now;
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
   const toggleSidebar = useCallback(() => {
     updatePref('sidebarFolded', !prefs.sidebarFolded);
   }, [prefs.sidebarFolded, updatePref]);
@@ -234,11 +273,11 @@ export function HarborShellProvider(props: HarborShellProviderProps) {
     props.onOpenPalette?.();
   }, [props.onOpenPalette]);
 
-  // 全局快捷键：⌘, / Ctrl+, 打开或关闭设置弹窗；Esc 关闭移动端抽屉
+  // 全局快捷键（默认 ⌘, / Ctrl+,，可在设置里改）：打开或关闭设置弹窗；Esc 关闭移动端抽屉
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing) return;
-      if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+      if (comboOf(e) === prefs.settingsKey) {
         e.preventDefault();
         if (settingsOpen) closeSettings();
         else openSettings(0);
@@ -251,10 +290,13 @@ export function HarborShellProvider(props: HarborShellProviderProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsOpen, openSettings, closeSettings, mobileNavOpen]);
+  }, [settingsOpen, openSettings, closeSettings, mobileNavOpen, prefs.settingsKey]);
 
   const value = useMemo<HarborShellContextValue>(
     () => ({
+      preview,
+      openPreview,
+      closePreview,
       settingsOpen,
       settingsTab,
       openSettings,
@@ -279,6 +321,9 @@ export function HarborShellProvider(props: HarborShellProviderProps) {
       restoreFocus,
     }),
     [
+      preview,
+      openPreview,
+      closePreview,
       settingsOpen,
       settingsTab,
       openSettings,

@@ -81,7 +81,7 @@ export const ASSISTANT_ROLE: RoleConfig = {
   permissions: [],
 };
 
-/** 自动初始化的工作区预置的岗位：不含协调 Agent（启用时才补上 `chief`） */
+/** 自动初始化的工作区预置的岗位：不含主控 Bot（启用时才补上 `chief`） */
 export const WORKSPACE_ROLE_TEMPLATES: readonly RoleConfig[] = [
   ASSISTANT_ROLE,
   ...ROLE_TEMPLATES.filter((r) => ['developer', 'researcher'].includes(r.id)),

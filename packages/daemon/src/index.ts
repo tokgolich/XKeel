@@ -68,6 +68,7 @@ export type {
   ChatImageAttachment,
   ChatMessage,
   ChatMessageMeta,
+  ChatRequestRow,
   ChatStepSummary,
   DeliverableStatusFilter,
   DeliverableTaskRecord,
@@ -279,7 +280,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   let initialized = false;
   let problem: WorkspaceInitError | null = null;
 
-  /** 准备工作区：没有就建一个（首个 Bot 用第一个可用工具，没有协调 Agent），已有的原样使用 */
+  /** 准备工作区：没有就建一个（首个 Bot 用第一个可用工具，没有主控 Bot），已有的原样使用 */
   const prepareWorkspace = async (dir: string): Promise<void> => {
     if (isValidCompanyDir(dir)) return;
     const { created } = await createWorkspace({ dir, firstBot: pickFirstBot(toolbox.availableKeys()) });
@@ -322,7 +323,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       ...(options.buildAnchor ? { buildAnchor: options.buildAnchor } : {}),
     });
     const proposals = new ProposalDesk({ store, config, orchestrator, dataDir });
-    const chief = new BotChatDesk({ store, bus, config, orchestrator, proposals, mcpUrl: () => `http://127.0.0.1:${port}/mcp` });
+    const chief = new BotChatDesk({ store, bus, config, orchestrator, proposals, mcpUrl: () => `http://127.0.0.1:${port}/mcp`, dataDir });
     const automations = new AutomationScheduler({ store, bus, config, orchestrator, ...(options.automationClock ? { now: options.automationClock, autoTick: false } : {}) });
     running = { config, orchestrator, chief, automations };
     if (!options.buildAnchor && resolveEffectiveAudit(effectiveAuditEnv, config.snapshot.company.audit).level !== 'off') {

@@ -254,7 +254,7 @@ export function PlanActionBar(props: { plan: PlanRow; onRequestMerge?: () => voi
   return (
     <>
       {questions.length ? (
-        <QuestionForm key={plan.updatedAt} questions={questions} asker="协调 Agent" submit={(body) => apiPost(`/api/plans/${plan.id}/events`, body)} invalidate={invalidate} />
+        <QuestionForm key={plan.updatedAt} questions={questions} asker="主控 Bot" submit={(body) => apiPost(`/api/plans/${plan.id}/events`, body)} invalidate={invalidate} />
       ) : null}
       {hasMergeIntercept ? (
         <div className="row" style={{ marginBottom: barActions.length ? 8 : 0 }}>
@@ -333,10 +333,21 @@ export function TaskActionBar(props: { task: TaskRow; onDone?: () => void }) {
   const t = props.task;
   const invalidate = ['inbox', 'overview', `task:${t.id}`, `plan:${t.planId}`];
   if (t.state === 'REVIEWING' && t.ctx.reviewer === 'boss') {
+    // 有代码改动时先看改动，验收只在审阅页进行
+    const hasDiff = Boolean(t.diffFiles?.length || t.diffStat);
     return (
       <ActionBar
+        {...(hasDiff
+          ? {
+              lead: (
+                <button type="button" className="primary" data-testid="open-review" onClick={() => go({ view: 'review', id: t.id })}>
+                  审阅改动
+                </button>
+              ),
+            }
+          : {})}
         actions={[
-          { event: 'approve', label: '验收通过', primary: true },
+          ...(hasDiff ? [] : [{ event: 'approve', label: '验收通过', primary: true }]),
           { event: 'request_changes', label: '要求修改', note: 'required' },
           ...taskActions(t.state, t.ctx.reviewer),
         ]}

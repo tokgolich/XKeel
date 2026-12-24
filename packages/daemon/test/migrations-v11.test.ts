@@ -28,7 +28,7 @@ const dump = (db: DatabaseSync): Record<string, unknown[]> =>
   );
 
 describe('迁移 v11', () => {
-  it('v10 → v11：计划、任务、对话、消息与键值逐行不变，并留下可用的 v10 备份', () => {
+  it('v10 → 最新版：计划、任务、对话、消息与键值逐行不变（v12 只给对话加两列默认值），并留下可用的 v10 备份', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'xkeel-migv11-'));
     roots.push(dir);
     const file = path.join(dir, 'xkeel.db');
@@ -48,7 +48,8 @@ describe('迁移 v11', () => {
 
     const store = new Store(file, new EventBus());
     try {
-      assert.deepEqual(dump(store.db), before);
+      const threads = (before.bot_threads as object[]).map((t) => ({ ...t, permission: 'ask', runtime: 'readonly' }));
+      assert.deepEqual(JSON.parse(JSON.stringify(dump(store.db))), JSON.parse(JSON.stringify({ ...before, bot_threads: threads, chat_requests: [] })));
       const backups = readdirSync(path.join(dir, 'backups')).filter((f) => f.startsWith('xkeel-v10-'));
       assert.equal(backups.length, 1);
       const backup = new DatabaseSync(path.join(dir, 'backups', backups[0] as string));

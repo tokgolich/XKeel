@@ -10,8 +10,12 @@ import { fileURLToPath } from 'node:url';
 
 import { parseSync } from 'vite';
 
+import { adapterLabel, CLI_ADAPTER_OPTIONS } from '../src/lib/adapters.ts';
+
 const PACKAGES = fileURLToPath(new URL('../..', import.meta.url));
 const OLD = /公司|员工|总控|主管|老板|招募|招聘|创始人/;
+/** 工具不按地区分类，也不再提供 IDE / 桌面端接入入口（McpBridgeModal 已无入口，保留待恢复） */
+const RETIRED = /国产|国际|IDE \/ 桌面端|桌面客户端/;
 
 /** 整个文件都是给模型看的 */
 const MODEL_FILES = new Set([
@@ -33,14 +37,14 @@ const MODEL_FRAGMENTS: Readonly<Record<string, number>> = {
   'daemon/src/runtime/readonly-shell.ts': 1,
 };
 
-function strings(file: string): Array<{ line: number; text: string }> {
+function strings(file: string, re = OLD): Array<{ line: number; text: string }> {
   const code = readFileSync(file, 'utf8');
   const out: Array<{ line: number; text: string }> = [];
   const walk = (n: any): void => {
     if (!n || typeof n !== 'object') return;
     if (Array.isArray(n)) return n.forEach(walk);
     const text = n.type === 'TemplateElement' ? n.value.raw : (n.type === 'Literal' || n.type === 'JSXText') && typeof n.value === 'string' ? n.value : null;
-    if (text !== null && OLD.test(text)) out.push({ line: code.slice(0, n.start).split('\n').length, text: text.trim() });
+    if (text !== null && re.test(text)) out.push({ line: code.slice(0, n.start).split('\n').length, text: text.trim() });
     for (const k of Object.keys(n)) if (k !== 'type') walk(n[k]);
   };
   const parsed = parseSync(file, code, { lang: file.endsWith('x') ? 'tsx' : 'ts' });
@@ -48,13 +52,20 @@ function strings(file: string): Array<{ line: number; text: string }> {
   walk(parsed.program);
   return out;
 }
-const scan = (glob: string) =>
-  globSync(glob, { cwd: PACKAGES }).map((f) => ({ file: f.split(path.sep).join('/'), found: strings(path.join(PACKAGES, f)) }));
+const scan = (glob: string, re = OLD) =>
+  globSync(glob, { cwd: PACKAGES }).map((f) => ({ file: f.split(path.sep).join('/'), found: strings(path.join(PACKAGES, f), re) }));
 
 describe('界面用词', () => {
   it('网页里没有旧词', () => {
     const files = scan('web/src/**/*.{ts,tsx}');
     assert.ok(files.length > 50);
+    assert.deepEqual(files.flatMap((f) => f.found.map((x) => `${f.file}:${x.line} ${x.text}`)), []);
+  });
+
+  it('网页只提供三款工具，不按地区分类，没有 IDE 接入入口', () => {
+    assert.deepEqual(CLI_ADAPTER_OPTIONS.map((o) => o.id), ['claude', 'codex', 'agy']);
+    assert.equal(adapterLabel('qwen'), '通义 Qwen Code', '老数据仍显示原来的名称');
+    const files = scan('web/src/**/*.{ts,tsx}', RETIRED).filter((f) => !f.file.endsWith('/McpBridgeModal.tsx'));
     assert.deepEqual(files.flatMap((f) => f.found.map((x) => `${f.file}:${x.line} ${x.text}`)), []);
   });
 

@@ -6,10 +6,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { STATE_LABEL } from '../lib/actions.ts';
+import { DEFAULT_SHORTCUTS, formatShortcut, isMac } from '../lib/shortcuts.ts';
 import { THEME_LABEL, THEME_MODES } from '../lib/theme.ts';
 import type { Overview } from '../lib/types.ts';
 import { go, useTheme } from './hooks.tsx';
-import { COMPANY_SETTINGS_TAB, DIAGNOSTICS_SETTINGS_TAB, useOptionalHarborShell } from './harbor/shell-context.tsx';
+import { COMPANY_SETTINGS_TAB, DIAGNOSTICS_SETTINGS_TAB, TOOLS_SETTINGS_TAB, TRUST_SETTINGS_TAB, USAGE_SETTINGS_TAB, useOptionalHarborShell } from './harbor/shell-context.tsx';
 
 interface Command {
   readonly id: string;
@@ -35,6 +36,7 @@ export function CommandPalette(props: CommandPaletteProps) {
   const [, setMode] = useTheme();
   const harborShell = useOptionalHarborShell();
   const openSettings = props.onOpenSettings ?? harborShell?.openSettings;
+  const settingsKey = harborShell?.prefs.settingsKey ?? DEFAULT_SHORTCUTS.settingsKey;
   const o = props.overview;
 
   const commands = useMemo<Command[]>(() => {
@@ -51,13 +53,13 @@ export function CommandPalette(props: CommandPaletteProps) {
       { id: 'team', label: '团队', hint: '跳转 · Bot 与档案', run: () => go({ view: 'team' }) },
       { id: 'kb', label: '知识库', hint: '跳转', run: () => go({ view: 'kb' }) },
       { id: 'automations', label: '自动化', hint: '跳转 · 定时任务', run: () => go({ view: 'automations' }) },
-      { id: 'usage', label: '用量', hint: '跳转 · Token 与费用', run: () => go({ view: 'usage' }) },
-      { id: 'tools', label: '工具与模型', hint: '跳转 · 引擎与 MCP', run: () => go({ view: 'tools' }) },
-      { id: 'trust', label: '执行权限', hint: '跳转 · 沙箱与安全治理', run: () => go({ view: 'trust' }) },
+      { id: 'usage', label: '用量', hint: '设置 · Token 与费用', run: () => (openSettings ? openSettings(USAGE_SETTINGS_TAB) : go({ view: 'usage' })) },
+      { id: 'tools', label: '工具与模型', hint: '设置 · 引擎状态与模型', run: () => (openSettings ? openSettings(TOOLS_SETTINGS_TAB) : go({ view: 'tools' })) },
+      { id: 'trust', label: '执行权限', hint: '设置 · 沙箱与安全治理', run: () => (openSettings ? openSettings(TRUST_SETTINGS_TAB) : go({ view: 'trust' })) },
       { id: 'activity', label: '活动记录', hint: '跳转 · 事件流', run: () => go({ view: 'activity' }) },
       ...(openSettings
         ? [
-            { id: 'settings:0', label: '设置', hint: '弹窗 · ⌘,', run: () => openSettings(0) },
+            { id: 'settings:0', label: '设置', hint: `弹窗 · ${formatShortcut(settingsKey, isMac())}`, run: () => openSettings(0) },
             { id: 'settings:company', label: '设置：工作区', hint: '弹窗', run: () => openSettings(COMPANY_SETTINGS_TAB) },
             { id: 'settings:diagnostics', label: '设置：连接与诊断', hint: '弹窗', run: () => openSettings(DIAGNOSTICS_SETTINGS_TAB) },
           ]
@@ -65,7 +67,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       ...o.employees.map((e) => ({
         id: `bot:${e.id}`,
         label: e.name,
-        hint: e.id === o.chief?.id ? '协调 Agent' : `Bot · ${e.roleName}`,
+        hint: e.id === o.chief?.id ? '主控 Bot' : `Bot · ${e.roleName}`,
         run: () => go({ view: 'bot', id: e.id }),
       })),
       ...o.projects.map((p) => ({

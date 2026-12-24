@@ -455,15 +455,14 @@ describe('AC-1：Harbor 只读观测、时间线回放、合并预览、知识�
     const mainHeadBefore = git(h.repo, 'rev-parse', 'main');
     const statusBefore = git(h.repo, 'status', '--porcelain');
 
-    // 1) 主工作区正检出 main → canFastForward=false 并提示 git merge 命令，且主工作区零改动
+    // 1) 主工作区正检出 main、本地没有重叠的改动 → 可以合并（ADR-0005），且预览不改动主工作区
     const pv1 = await h.req('GET', `/api/plans/${planId}/merge-preview`, { as: 'read' });
     assert.equal(pv1.status, 200);
     assert.equal(pv1.json.planId, planId);
     assert.equal(pv1.json.projectId, 'demo');
     assert.equal(pv1.json.targetBranch, 'main');
     assert.equal(pv1.json.integrationBranch, planBranch(planId));
-    assert.equal(pv1.json.canFastForward, false);
-    assert.match(pv1.json.fastForwardReason, new RegExp(`git merge ${planBranch(planId).replace('/', '\\/')}`));
+    assert.deepEqual([pv1.json.canFastForward, pv1.json.fastForwardReason, pv1.json.block, pv1.json.targetMoved, pv1.json.testsNotRun], [true, null, null, false, true]);
 
     assert.equal(pv1.json.includedTasks.length, 1);
     assert.equal(pv1.json.includedTasks[0].id, doneTaskId);
@@ -488,6 +487,15 @@ describe('AC-1：Harbor 只读观测、时间线回放、合并预览、知识�
     assert.equal(git(h.repo, 'rev-parse', 'main'), mainHeadBefore);
     assert.equal(git(h.repo, 'status', '--porcelain'), statusBefore);
     assert.equal(existsSync(path.join(h.repo, 'src/included.ts')), false);
+
+    // 本地有同名文件 → 如实说明不能合并，文件不动
+    mkdirSync(path.join(h.repo, 'src'), { recursive: true });
+    writeFileSync(path.join(h.repo, 'src/included.ts'), '我的\n');
+    const pvBlocked = await h.req('GET', `/api/plans/${planId}/merge-preview`, { as: 'read' });
+    assert.equal(pvBlocked.json.canFastForward, false);
+    assert.deepEqual([pvBlocked.json.block.code, pvBlocked.json.block.files], ['local_changes_overlap', ['src/included.ts']]);
+    assert.equal(readFileSync(path.join(h.repo, 'src/included.ts'), 'utf8'), '我的\n');
+    rmSync(path.join(h.repo, 'src/included.ts'));
 
     // 2) 主工作区切到 detached HEAD 后，main 未被检出且可快进 → canFastForward=true
     git(h.repo, 'checkout', '-q', '--detach');

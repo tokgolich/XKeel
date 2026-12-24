@@ -490,6 +490,13 @@ describe('无 OS 沙箱环境强制拒绝 auto_in_sandbox（AC-3.1）', () => {
     }
   });
 
+  it('默认只探测 claude / agy / codex，其余适配器须在 XKEEL_ADAPTERS 里显式列出', async () => {
+    const keys = async (only?: string[]) =>
+      (await detectAdapters({ approvalWaitMs: 30_000, osSandbox: null, ...(only ? { only } : {}) })).tools.map((t) => t.key).sort();
+    assert.deepEqual(await keys(), ['agy', 'claude', 'codex']);
+    assert.deepEqual(await keys(['kimi']), ['kimi']);
+  });
+
   it('适配器未配置 osSandbox（null）时，收到 auto_in_sandbox 同样显式报错拒绝', async () => {
     const root = makeTempRoot('xkeel-sbx-null-');
     for (const key of ['claude', 'codex', 'agy'] as const) {

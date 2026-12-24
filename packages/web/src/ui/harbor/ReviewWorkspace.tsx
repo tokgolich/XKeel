@@ -13,9 +13,10 @@ import '../../styles/harbor-review.css';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { STATE_LABEL } from '../../lib/actions.ts';
-import { apiGet, apiPost } from '../../lib/api.ts';
+import { ApiError, apiGet, apiPost } from '../../lib/api.ts';
+import { viewable } from '../../lib/files.ts';
 import { parseHarborHash, routeHash } from '../../lib/route.ts';
-import type { ApprovalRow, BossOverride, DiffFileStat, Overview, StoredEvent, TaskRow } from '../../lib/types.ts';
+import type { AcceptAndMergeResponse, ApprovalRow, BossOverride, DiffFileStat, Overview, StoredEvent, TaskRow } from '../../lib/types.ts';
 import { CanWrite, ErrorBox, Loadable, StateBadge } from '../common.tsx';
 import {
   collectSensitivePathHints,
@@ -24,6 +25,7 @@ import {
   isPathInOwnedPaths,
 } from '../DiffFiles.tsx';
 import { go, useCache, useQuery } from '../hooks.tsx';
+import { FileStrip } from '../FilePreview.tsx';
 import { WorktreeActions } from '../HostActions.tsx';
 import {
   IconAlertTriangle,
@@ -62,6 +64,7 @@ interface TaskDetailPayload {
   readonly bossOverrides: readonly BossOverride[];
   readonly suspicions: readonly string[];
   readonly events: readonly StoredEvent[];
+  readonly acceptAndMerge: { readonly single: boolean; readonly targetBranch: string };
 }
 
 interface EmployeeSelfReport {
@@ -145,6 +148,8 @@ interface ConsentModalProps {
   readonly pending: boolean;
   readonly error: string | null;
   readonly canWrite: boolean;
+  /** 一步合并时的目标分支；多任务计划为 null */
+  readonly mergeTarget: string | null;
   readonly onClose: () => void;
   readonly onConfirm: () => void;
 }
@@ -199,7 +204,7 @@ function RiskConsentApproveModal(props: ConsentModalProps) {
           <div className="hb-modal-head">
             <div className="hb-row" style={{ gap: 8 }}>
               <IconAlertTriangle size={16} style={{ color: 'var(--hb-hot)' }} />
-              <strong>核对未验证项与疑点后确认验收</strong>
+              <strong>验收前请确认这几项</strong>
             </div>
             <button type="button" className="hb-btn hb-btn-quiet" disabled={props.pending} onClick={handleClose}>
               关闭
@@ -213,7 +218,7 @@ function RiskConsentApproveModal(props: ConsentModalProps) {
               </div>
               <div className="hb-fine" style={{ marginTop: 4 }}>
                 {props.projectName ? `项目 ${props.projectName}` : '任务交付'}
-                {props.head ? ` · 提交 ${props.head.slice(0, 7)}` : ''} · 仅验收本次任务交付，计划最终合并需另行确认。
+                {props.head ? ` · 提交 ${props.head.slice(0, 7)}` : ''} · {props.mergeTarget ? `确认后直接合并到 ${props.mergeTarget}。` : '只通过这一项，全部任务完成后再一次合并。'}
               </div>
             </div>
 
@@ -224,7 +229,7 @@ function RiskConsentApproveModal(props: ConsentModalProps) {
             ) : null}
 
             <div className="hb-stack" style={{ gap: 6 }}>
-              <span className="hb-fine">以下为 Daemon 实测未验证项、客观疑点或沙箱拦截记录：</span>
+              <span className="hb-fine">XKeel 检查到：</span>
               <ul className="hb-consent-list" data-testid="review-consent-reasons">
                 {props.reasons.map((r, i) => (
                   <li
@@ -244,7 +249,7 @@ function RiskConsentApproveModal(props: ConsentModalProps) {
                 disabled={props.pending}
                 onChange={(e) => setChecked(e.target.checked)}
               />
-              <span>我已知悉上述未验证项或疑点</span>
+              <span>我已了解，仍然通过</span>
             </label>
 
             {props.error ? <ErrorBox message={props.error} /> : null}
@@ -261,7 +266,7 @@ function RiskConsentApproveModal(props: ConsentModalProps) {
               disabled={!props.canWrite || !checked || props.pending}
               onClick={props.onConfirm}
             >
-              {props.pending ? '提交中…' : '确认验收通过'}
+              {props.pending ? '处理中…' : props.mergeTarget ? `验收并合并到 ${props.mergeTarget}` : '通过这一项'}
             </button>
           </div>
         </>
@@ -269,6 +274,11 @@ function RiskConsentApproveModal(props: ConsentModalProps) {
     </dialog>
   );
 }
+
+/** 操作按钮在长改动的下面，结果显示在页面上方：出现时滚到眼前 */
+const intoView = (el: HTMLElement | null): void => el?.scrollIntoView({ block: 'center' });
+
+const PASSED_ONE = '这一项已通过。全部任务完成后，再到计划里一次合并。';
 
 export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
   const cache = useCache();
@@ -288,6 +298,8 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
   const [consentPending, setConsentPending] = useState(false);
   const [consentError, setConsentError] = useState<string | null>(null);
   const [flashMessage, setFlashMessage] = useState<string | null>(null);
+  const [mergeIssue, setMergeIssue] = useState<{ message: string; files: readonly string[] } | null>(null);
+  const [merging, setMerging] = useState(false);
 
   const head = diffQuery.status === 'ok' ? diffQuery.data.head : null;
   const [draft, saveDraft, clearDraft] = useReviewDraft(taskId, head);
@@ -298,6 +310,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
     setConsentOpen(false);
     setConsentError(null);
     setFlashMessage(null);
+    setMergeIssue(null);
   }, [taskId]);
 
   const openTaskDetail = (id: string) => {
@@ -339,7 +352,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
           const readonlyReason = !canWrite
             ? '当前处于只读或断线状态，仅可查看代码改动与实测证据。'
             : task.ctx.reviewer !== 'boss'
-              ? '该任务由协调 Agent 验收，此处仅提供改动与实测证据只读查看。'
+              ? '该任务由主控 Bot 验收，此处仅提供改动与实测证据只读查看。'
               : task.state !== 'REVIEWING'
                 ? `当前任务状态为「${STATE_LABEL[task.state] ?? task.state}」，下方保留历史改动与审阅批注（只读）。`
                 : null;
@@ -363,7 +376,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
           // 客观路径提示（非语义审计）
           const pathHints = collectSensitivePathHints(evidenceFiles);
 
-          // 知悉风险二次确认判定：存在疑点、verifyOk !== true（未配置/跳过/失败）、或存在沙箱拦截
+          // 风险确认：有疑点、测试失败或没有结果、有沙箱拦截。没配置测试只如实说明，不要求勾选（规格 AC-11）
           const riskReasons: Array<{ tone: 'hot' | 'gold'; text: string }> = [];
           if (parsedVerify.status === 'failed') {
             const detailParts: string[] = [];
@@ -372,17 +385,12 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
             else if (parsedVerify.exitCode !== null) detailParts.push(`退出码 ${parsedVerify.exitCode}`);
             riskReasons.push({
               tone: 'hot',
-              text: `基线验证失败${detailParts.length ? `（${detailParts.join('，')}）` : ''}`,
-            });
-          } else if (parsedVerify.status === 'skipped') {
-            riskReasons.push({
-              tone: 'gold',
-              text: `未运行基线验证：${parsedVerify.note ?? '项目未配置 verify_cmd，已跳过确定性门禁'}`,
+              text: `测试没有通过${detailParts.length ? `（${detailParts.join('，')}）` : ''}`,
             });
           } else if (parsedVerify.status === 'none') {
             riskReasons.push({
               tone: 'gold',
-              text: '未运行基线验证：当前任务尚无 Daemon 实测 verify 记录',
+              text: '还没有测试结果',
             });
           }
           for (const s of suspicions) {
@@ -398,7 +406,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
           }
 
           const needsRiskConsent =
-            suspicions.length > 0 || parsedVerify.ok !== true || sandboxDenials.length > 0;
+            suspicions.length > 0 || parsedVerify.status === 'failed' || parsedVerify.status === 'none' || sandboxDenials.length > 0;
 
           const invalidateKeys = [
             'inbox',
@@ -413,19 +421,56 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
             `timeline:${task.planId}`,
           ];
 
+          const { single, targetBranch } = detail.acceptAndMerge;
+          /** 一步验收并合并；能说明原因的阻碍显示在页面上并返回 false，其余错误照常抛出 */
+          const acceptAndMerge = async (acknowledgeRisks: boolean): Promise<boolean> => {
+            setMergeIssue(null);
+            setFlashMessage(null);
+            try {
+              const r = await apiPost<AcceptAndMergeResponse>(`/api/tasks/${task.id}/accept-and-merge`, { head, acknowledgeRisks });
+              if (r.status === 'merged') {
+                setFlashMessage(`已合并到 ${r.targetBranch}${r.before && r.after ? `（${r.before.slice(0, 7)} → ${r.after.slice(0, 7)}）` : ''}。`);
+              } else if (r.status === 'conflict') {
+                setMergeIssue({ message: `这次交付和 ${targetBranch} 的新提交改到了同样的地方，没有合并。在「任务详情」里可以让 Bot 继续解决。`, files: [] });
+              } else setMergeIssue({ message: r.message, files: r.files });
+              return true;
+            } catch (e: unknown) {
+              if (!(e instanceof ApiError) || !e.block) throw e;
+              if (e.block.code === 'delivery_changed') throw e;
+              if (e.block.code === 'risks_unacknowledged') refreshAll();
+              setMergeIssue({ message: e.message, files: e.block.files });
+              return false;
+            } finally {
+              for (const k of invalidateKeys) cache.invalidate(k);
+            }
+          };
+          const waitingMerge = single && task.state === 'COMPLETED' && plan?.state === 'READY_FOR_BOSS';
+          const retryMerge = async () => {
+            setMerging(true);
+            try {
+              await acceptAndMerge(false);
+            } catch (e: unknown) {
+              setMergeIssue({ message: e instanceof Error ? e.message : String(e), files: [] });
+            } finally {
+              setMerging(false);
+            }
+          };
+
           const submitRiskConsentApprove = async () => {
             if (!canWrite || consentPending) return;
             setConsentPending(true);
             setConsentError(null);
             try {
-              await apiPost(`/api/tasks/${task.id}/review`, {
-                decision: 'approve',
-                feedback: draft.feedback,
-              });
+              if (single && head) {
+                const done = await acceptAndMerge(true);
+                if (done) clearDraft();
+              } else {
+                await apiPost(`/api/tasks/${task.id}/review`, { decision: 'approve', feedback: draft.feedback });
+                clearDraft();
+                setFlashMessage(single ? '已验收通过。' : PASSED_ONE);
+              }
               for (const k of invalidateKeys) cache.invalidate(k);
-              clearDraft();
               setConsentOpen(false);
-              setFlashMessage('已确认知悉风险并完成验收通过。');
             } catch (e: unknown) {
               setConsentError(e instanceof Error ? e.message : String(e));
             } finally {
@@ -438,15 +483,17 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
               ? 'tone-hot'
               : parsedVerify.status === 'passed' && sandboxDenials.length === 0
                 ? 'tone-green'
-                : 'tone-gold';
+                : parsedVerify.status === 'skipped' && sandboxDenials.length === 0
+                  ? 'tone-dim'
+                  : 'tone-gold';
           const proofText =
             parsedVerify.status === 'passed'
-              ? '基线验证通过'
+              ? '测试通过'
               : parsedVerify.status === 'failed'
-                ? '基线验证失败'
+                ? '测试没有通过'
                 : parsedVerify.status === 'skipped'
-                  ? '未配置基线验证'
-                  : '未运行基线验证';
+                  ? '未运行测试'
+                  : '还没有测试结果';
           const durationLabel = formatDurationMs(parsedVerify.durationMs);
 
           const hasVerifyOutput = Boolean(parsedVerify.output || parsedVerify.error);
@@ -479,7 +526,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                       {employee?.adapter ? `（${employee.adapter}）` : ''}
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span>{task.ctx.reviewer === 'boss' ? '由你验收' : '协调 Agent 验收'}</span>
+                    <span>{task.ctx.reviewer === 'boss' ? '由你验收' : '主控 Bot 验收'}</span>
                     {task.ctx.reworkCount > 0 ? (
                       <>
                         <span aria-hidden="true">·</span>
@@ -528,6 +575,8 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                   <IconCircleCheck size={16} />
                 ) : parsedVerify.status === 'failed' ? (
                   <IconCircleAlert size={16} />
+                ) : parsedVerify.status === 'skipped' ? (
+                  <IconTerminal size={16} />
                 ) : (
                   <IconAlertTriangle size={16} />
                 )}
@@ -538,9 +587,9 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                     {durationLabel ? ` · ${durationLabel}` : ''}
                     {parsedVerify.timedOut ? ' · 超时' : parsedVerify.exitCode !== null && parsedVerify.exitCode !== 0 ? ` · 退出码 ${parsedVerify.exitCode}` : ''}
                   </code>
-                ) : parsedVerify.note ? (
+                ) : parsedVerify.status === 'skipped' ? (
                   <span className="hb-fine" style={{ color: 'inherit', opacity: 0.9 }}>
-                    {parsedVerify.note}
+                    项目没有配置测试命令
                   </span>
                 ) : null}
 
@@ -566,7 +615,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
               </div>
 
               {flashMessage ? (
-                <div className="hb-review-flash" role="status" data-testid="review-flash">
+                <div ref={intoView} className="hb-review-flash" role="status" data-testid="review-flash">
                   <span className="hb-row" style={{ gap: 7 }}>
                     <IconCheck size={15} />
                     <span>{flashMessage}</span>
@@ -586,7 +635,26 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                 </div>
               ) : null}
 
-              {readonlyReason ? (
+              <FileStrip owner={{ task: task.id }} files={viewable(evidenceFiles)} label="成品预览：点开看效果" />
+
+              {mergeIssue ? (
+                <div ref={intoView} className="merge-issue" role="alert" data-testid="merge-issue">
+                  <strong>还没有合并</strong>
+                  <span>{mergeIssue.message}</span>
+                  {mergeIssue.files.length ? <ul className="merge-block-files">{mergeIssue.files.map((f) => <li key={f}><code>{f}</code></li>)}</ul> : null}
+                </div>
+              ) : null}
+
+              {waitingMerge ? (
+                <div className="hb-review-flash" role="status" data-testid="accepted-not-merged">
+                  <span>已验收，尚未合并到 {targetBranch}。</span>
+                  <button type="button" className="hb-btn hb-btn-primary" disabled={!canWrite || merging} onClick={() => void retryMerge()}>
+                    {merging ? '合并中…' : `合并到 ${targetBranch}`}
+                  </button>
+                </div>
+              ) : null}
+
+              {readonlyReason && !waitingMerge ? (
                 <div className="hb-review-readonly-note" data-testid="review-readonly">
                   <IconAlertTriangle size={14} />
                   <span>{readonlyReason}</span>
@@ -655,7 +723,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                       onSubmitted={(decision) => {
                         setFlashMessage(
                           decision === 'approve'
-                            ? '验收已通过。'
+                            ? (single ? '已验收通过。' : PASSED_ONE)
                             : '修改要求已发出，任务已退回 Bot 继续处理。',
                         );
                       }}
@@ -669,7 +737,9 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                             },
                           }
                         : {})}
-                      approveLabel="核对并验收"
+                      approveBlocked={diffQuery.status !== 'ok'}
+                      approveLabel={single && diffQuery.status === 'ok' && !head ? '验收通过' : single ? `验收并合并到 ${targetBranch}` : '通过这一项'}
+                      {...(single && head ? { submitApprove: () => acceptAndMerge(false), pendingLabel: '处理中，有新提交时会重跑测试…' } : {})}
                       showReasonCode
                       sendFeedbackOnApprove
                       invalidateKeys={invalidateKeys}
@@ -687,7 +757,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                     <div className="hb-evidence-head">
                       <h2>
                         <IconTerminal size={14} />
-                        基线命令（verify）
+                        测试
                       </h2>
                       <span
                         className={`hb-badge ${
@@ -695,14 +765,16 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                             ? 'tone-green'
                             : parsedVerify.status === 'failed'
                               ? 'tone-hot'
-                              : 'tone-gold'
+                              : parsedVerify.status === 'skipped'
+                                ? 'tone-dim'
+                                : 'tone-gold'
                         }`}
                       >
                         {parsedVerify.status === 'passed'
                           ? '通过'
                           : parsedVerify.status === 'failed'
-                            ? '失败'
-                            : '未运行基线验证'}
+                            ? '没通过'
+                            : '未运行'}
                       </span>
                     </div>
                     <div className="hb-evidence-body">
@@ -747,11 +819,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                           )}
                         </>
                       ) : (
-                        <div className="hb-evidence-alert-item tone-gold">
-                          未运行基线验证：
-                          {parsedVerify.note ??
-                            '尚无本次任务的 verify 执行记录（若项目未配置 verify_cmd，验收前请人工核对改动）。'}
-                        </div>
+                        <div className="hb-fine">{parsedVerify.status === 'skipped' ? '项目没有配置测试命令，这次没有运行测试。' : '还没有测试结果。'}</div>
                       )}
                     </div>
                   </section>
@@ -995,6 +1063,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                 pending={consentPending}
                 error={consentError}
                 canWrite={canWrite}
+                mergeTarget={single && head ? targetBranch : null}
                 onClose={() => setConsentOpen(false)}
                 onConfirm={() => void submitRiskConsentApprove()}
               />

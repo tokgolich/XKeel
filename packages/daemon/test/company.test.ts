@@ -719,7 +719,7 @@ describe('结构化提问选项（docs/20261203-结构化提问选项设计.md�
     assert.equal((await b.post(`/api/plans/${planId}/events`, { type: 'BOSS_ANSWERED', answers: [{ index: 0, option: 2 }] })).status, 400);
     const r = await b.post(`/api/plans/${planId}/events`, { type: 'BOSS_ANSWERED', answers: [{ index: 0, option: 1 }], saveToKb: true });
     assert.equal(r.status, 200, JSON.stringify(r.json));
-    assert.match(readFileSync(path.join(b.companyDir, r.json.knowledge.saved), 'utf8'), /用户选择：小程序，与协调 Agent 推荐一致/);
+    assert.match(readFileSync(path.join(b.companyDir, r.json.knowledge.saved), 'utf8'), /用户选择：小程序，与主控 Bot 推荐一致/);
     await b.waitFor('计划完成', () => b.d.store.getPlan(planId)?.state === 'READY_FOR_BOSS', 30_000);
     assert.equal(b.dev.remainingScripts, 0);
   });

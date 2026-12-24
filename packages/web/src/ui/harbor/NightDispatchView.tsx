@@ -32,6 +32,7 @@ import {
 } from '../Icons.tsx';
 import { CoordinatorNotice, needsCoordinator } from './Coordinator.tsx';
 import { useOptionalHarborShell } from './shell-context.tsx';
+import { UncommittedNotice } from '../UncommittedNotice.tsx';
 
 type DispatchMode = 'plan' | 'direct';
 
@@ -426,7 +427,7 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
                   onClick={() => setMode('plan')}
                 >
                   <IconWorkflow size={14} />
-                  协调 Agent 拆解计划
+                  主控 Bot 拆解计划
                 </button>
                 <button
                   type="button"
@@ -659,6 +660,7 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
           </section>
 
           {blocked ? <CoordinatorNotice /> : null}
+          <UncommittedNotice projectId={projectId} />
           {validationError ? <ErrorBox message={validationError} /> : null}
           {dispatchAction.error ? <ErrorBox message={`派发失败：${dispatchAction.error}`} /> : null}
 
@@ -666,7 +668,7 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
           <div className="hb-spread">
             <small className="hb-fine">
               {mode === 'plan'
-                ? '提交后将创建计划、写入过夜设置并立即交由协调 Agent 拆解。'
+                ? '提交后将创建计划、写入过夜设置并立即交由主控 Bot 拆解。'
                 : `提交后将直接派发给「${selectedEmployee?.name ?? '所选 Bot'}」在独立 Worktree 执行。`}
             </small>
             <button
@@ -682,7 +684,7 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
                 : overnight
                   ? '确认发起过夜派发'
                   : mode === 'plan'
-                    ? '创建并交由协调 Agent 拆解'
+                    ? '创建并交由主控 Bot 拆解'
                     : '确认直派任务'}
             </button>
           </div>

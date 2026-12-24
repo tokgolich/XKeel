@@ -22,7 +22,7 @@ function buildServer(store: Store, config: ConfigStore, grant: EmployeeChatGrant
   server.registerTool(
     'kb_search',
     {
-      description: '按关键词检索公司知识库（老板回答过的问题）和公司章程条款，范围是当前关联项目与全公司。返回的 id 可作为依据引用。',
+      description: '检索用户保存在 XKeel 里的知识库和工作区说明，范围是当前项目与整个工作区。返回的 id 可作为依据引用。',
       inputSchema: { query: z.string().min(1).max(500) },
     },
     (args) => {
@@ -36,7 +36,7 @@ function buildServer(store: Store, config: ConfigStore, grant: EmployeeChatGrant
     'task_draft',
     {
       description:
-        '为用户起草一张任务卡，用于需要修改或产出文件的工作。只是草稿：用户看过并点「开始」后才会执行。每轮最多一张，重复调用以最后一次为准。执行的项目和模式由用户在卡上决定，不能在这里指定。',
+        '把一件事放到后台单独执行：起草一张任务卡。只在用户明确要求放到后台、稍后或过夜做时使用；平时直接在对话里完成。这只是草稿：用户看过并点「开始」后才会执行。每轮最多一张，重复调用以最后一次为准。执行的项目和模式由用户在卡上决定，不能在这里指定。',
       inputSchema: {
         title: DraftTitle.describe('一句话标题，不超过 200 字'),
         brief: DraftBrief.describe('完整的任务说明，不超过 8000 字：目标、范围、相关文件和验收方式。执行时看不到这段对话，必须写全'),

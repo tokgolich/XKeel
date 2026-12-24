@@ -73,7 +73,7 @@ export function MergeConfirmModal(props: MergeConfirmModalProps) {
       ref={dialogRef}
       className="xkharbor-modal hb-modal hb-merge-modal"
       data-testid="merge-confirm-modal"
-      aria-label={`确认本地合并：${planTitle}`}
+      aria-label={`合并：${planTitle}`}
       onCancel={(e) => {
         e.preventDefault();
         onClose();
@@ -123,7 +123,7 @@ function MergeConfirmBody(props: { planId: string; planTitle: string; onClose: (
     if (res !== undefined) {
       onMerged?.();
       onClose();
-    }
+    } else cache.invalidate(key);
   };
 
   const submitSendBack = async () => {
@@ -150,7 +150,7 @@ function MergeConfirmBody(props: { planId: string; planTitle: string; onClose: (
             <IconGitMerge size={17} />
           </span>
           <div>
-            <h2>确认本地合并</h2>
+            <h2>合并到 {preview?.targetBranch ?? '目标分支'}</h2>
             <small className="hb-clip">{planTitle}</small>
           </div>
         </div>
@@ -212,11 +212,11 @@ function MergeConfirmBody(props: { planId: string; planTitle: string; onClose: (
                     </span>
                     {p.canFastForward ? (
                       <span className="hb-badge tone-green" data-testid="merge-can-ff">
-                        <IconCircleCheck size={12} /> 可快进合并
+                        <IconCircleCheck size={12} /> 可以合并
                       </span>
                     ) : (
                       <span className="hb-badge tone-hot" data-testid="merge-cannot-ff-badge">
-                        <IconCircleAlert size={12} /> 无法自动快进
+                        <IconCircleAlert size={12} /> 暂时不能合并
                       </span>
                     )}
                   </div>
@@ -232,14 +232,19 @@ function MergeConfirmBody(props: { planId: string; planTitle: string; onClose: (
                     </dd>
                   </dl>
 
+                  {p.canFastForward && p.targetMoved ? (
+                    <div className="small" data-testid="merge-target-moved">{p.targetBranch} 有新的提交。会先在 XKeel 自己的目录里合好并重跑测试，通过后才更新 {p.targetBranch}。</div>
+                  ) : null}
+                  {p.testsNotRun ? <div className="small hb-dim" data-testid="merge-tests-not-run">未运行测试：项目没有配置测试命令。</div> : null}
                   {!p.canFastForward ? (
                     <div className="hb-notice" role="alert" data-testid="merge-cannot-ff">
                       <div className="hb-notice-title">
                         <IconAlertTriangle size={14} />
-                        <span>无法自动快进合并，请按指引手工合并后再确认</span>
+                        <span>暂时不能合并，你的文件没有改动</span>
                       </div>
                       {p.fastForwardReason ? <div className="hb-pre small">{p.fastForwardReason}</div> : null}
-                      {manualMergeCmd ? (
+                      {p.block?.files.length ? <ul className="merge-block-files">{p.block.files.map((f) => <li key={f}><code>{f}</code></li>)}</ul> : null}
+                      {manualMergeCmd && p.block?.code === 'git_refused' ? (
                         <div className="hb-spread" style={{ gap: 8 }}>
                           <code className="hb-fill">{manualMergeCmd}</code>
                           <CopyButton text={manualMergeCmd} label="复制命令" />
@@ -270,12 +275,12 @@ function MergeConfirmBody(props: { planId: string; planTitle: string; onClose: (
                         <div className="hb-wrap" style={{ gap: 6 }}>
                           {t.verifyOk === true ? (
                             <span className="hb-badge tone-green">
-                              <IconCheck size={11} /> verify 通过
+                              <IconCheck size={11} /> 测试通过
                             </span>
                           ) : t.verifyOk === false ? (
-                            <span className="hb-badge tone-hot">verify 未通过</span>
+                            <span className="hb-badge tone-hot">测试没通过</span>
                           ) : (
-                            <span className="hb-badge tone-gold">未验证</span>
+                            <span className="hb-badge tone-gold">未运行测试</span>
                           )}
                           {t.suspicionsCount > 0 ? (
                             <span className="hb-badge tone-hot">{t.suspicionsCount} 条疑点</span>
@@ -326,7 +331,7 @@ function MergeConfirmBody(props: { planId: string; planTitle: string; onClose: (
                     <div className="hb-danger-box" role="alert">
                       <div className="hb-danger-title">
                         <IconAlertTriangle size={15} />
-                        <span>存在未验证项或 Daemon 核对疑点（{p.unverifiedReasons.length} 项）</span>
+                        <span>合并前请确认这 {p.unverifiedReasons.length} 项</span>
                       </div>
                       <ul style={{ paddingLeft: 18, margin: 0 }} className="small">
                         {p.unverifiedReasons.map((reason, idx) => (
@@ -344,7 +349,7 @@ function MergeConfirmBody(props: { planId: string; planTitle: string; onClose: (
                         disabled={!canWrite || pending}
                         onChange={(e) => setRiskAcked(e.target.checked)}
                       />
-                      <span>我已知悉此集成版本仍有未验证项或疑点，仍确认执行本地合并</span>
+                      <span>我已了解，仍然合并</span>
                     </label>
                   </div>
                 ) : null}
@@ -440,7 +445,7 @@ function MergeConfirmBody(props: { planId: string; planTitle: string; onClose: (
             onClick={() => void confirmMerge()}
           >
             <IconGitMerge size={14} />
-            {pending ? '合并中…' : '确认本地合并'}
+            {pending ? '合并中…' : `合并到 ${preview?.targetBranch ?? '目标分支'}`}
           </button>
         </div>
       </div>

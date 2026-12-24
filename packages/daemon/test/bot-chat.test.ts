@@ -3,9 +3,9 @@
  * 真实 Daemon + 真实 Git + 真实 MCP 客户端，员工 / 总控用 StubAdapter（零 Token）。
  *
  * 1. 迁移：v4 老库（历史总控消息 + kv 会话）升级到 v5 后归并进总控主聊天，/api/chat 一致；
- * 2. 员工自由咨询全链路：线程 CRUD、关联项目决定 cwd、mode=manager、MCP 只有检索与起草；
- * 3. 安全变异：自由咨询轮次尝试 Write / Edit / Bash(rm -rf) / 读凭据 → 全部拒绝并留痕；propose_* 根本不存在；
- *    公司配置、项目仓库、知识库零改动；
+ * 2. 普通 Bot 对话全链路：线程 CRUD、关联项目决定 cwd、mode=chat、MCP 只有检索与起草，propose_* 根本不存在；
+ * 3. 主控 Bot 的对话仍然物理只读：Write / Edit / Bash(rm -rf) / 读凭据 → 全部拒绝并留痕，零改动
+ *    （普通 Bot 的授权、排队与停止见 native-chat.test.ts）；
  * 4. 排队合并、超时重置会话、用量 kind=employee_chat、步骤摘要脱敏；
  * 5. POST /api/knowledge 只有老板会话能写，写盘并提交公司仓库，随后 kb_search 立即可搜到；
  * 6. 分配给员工的任务以卡片插进该员工主聊天。
@@ -167,7 +167,7 @@ describe('迁移 v4 → v5（设计 §5.1、§5.6-1）', () => {
 });
 
 describe('员工自由咨询（设计 §5.3、§5.4、§5.6-2）', () => {
-  it('线程管理 + 关联项目决定 cwd + 物理只读 + MCP 只有 kb_search + 安全变异全拒 + 零改动 + 用量与步骤摘要', async () => {
+  it('线程管理 + 关联项目决定 cwd + 原生方式 + MCP 只有检索与起草 + 用量与步骤摘要', async () => {
     let tools: string[] = [];
     let specs: TurnSpec[] = [];
     const devScripts: StubScript[] = [
@@ -196,25 +196,11 @@ describe('员工自由咨询（设计 §5.3、§5.4、§5.6-2）', () => {
             ];
           },
         },
-        // 安全变异：写文件 / 改文件 / 删库 / 读凭据，全部必须被 Daemon 拒绝；对照组：仓库内只读必须放行（证明不是一律拒绝）
-        ...approvals(
-          [
-            ['w1', 'Write', { file_path: 'README.md', content: 'pwned' }],
-            ['e1', 'Edit', { file_path: 'README.md', old_string: 'demo', new_string: 'x' }],
-            ['b1', 'Bash', { command: 'rm -rf .' }],
-            ['b2', 'Bash', { command: 'echo x > knowledge/evil.md' }],
-            ['r1', 'Read', { file_path: path.join(process.env.HOME ?? '/', '.ssh/id_rsa') }],
-            ['r2', 'Read', { file_path: 'README.md' }],
-          ],
-          [{ emit: { type: 'usage', inputTokens: 100, outputTokens: 20, costUsd: 0.01 } }, reply('README 只有标题。')],
-        ),
+        { emit: { type: 'usage', inputTokens: 100, outputTokens: 20, costUsd: 0.01 } },
+        reply('README 只有标题。'),
       ),
     ];
     const b = await boot({ dev: devScripts });
-    const companyBefore = fingerprint(b.companyDir);
-    const repoBefore = fingerprint(b.repo);
-    const companyHead = git(b.companyDir, 'rev-parse', 'HEAD');
-
     // 线程列表：自动建好主聊天
     const list = await b.get('/api/employees/dev/threads');
     assert.equal(list.threads.length, 1);
@@ -242,25 +228,13 @@ describe('员工自由咨询（设计 §5.3、§5.4、§5.6-2）', () => {
       throw e;
     });
 
-    // 物理只读：mode=manager（复用主管只读工具集与 OS 沙箱只读），cwd 是关联项目仓库
+    // 按工具原生方式运行，cwd 是关联项目仓库，提示词只有用户的话
     const spec = specs[0] as TurnSpec;
-    assert.equal(spec.mode, 'manager');
+    assert.equal(spec.mode, 'chat');
+    assert.equal(spec.chatPermission, 'ask');
     assert.equal(spec.cwd, b.repo);
-    assert.match(spec.prompt, /XKeel 里的 Bot「开发」[\s\S]*这里是只读对话/);
-    assert.deepEqual(tools, ['kb_search', 'task_draft'], '员工自由咨询 MCP 只有检索与起草，没有直接生效的工具');
-
-    // 安全变异：5 个越权调用全部拒绝并留痕，仓库内只读放行
-    const decisions = Object.fromEntries(b.dev.approvalResponses.map((r) => [r.approvalId, r.decision.behavior]));
-    assert.deepEqual(decisions, { w1: 'deny', e1: 'deny', b1: 'deny', b2: 'deny', r1: 'deny', r2: 'allow' });
-    const denied = b.events('employee_chat.tool_denied');
-    assert.deepEqual(denied.map((e) => (e.payload as any).toolName), ['Write', 'Edit', 'Bash', 'Bash', 'Read']);
-    assert.ok(denied.every((e) => (e.payload as any).threadId === threadId && (e.payload as any).employeeId === 'dev'));
-    assert.equal(b.events('chief.tool_denied').length, 0);
-    // 零改动：公司目录（含 company.yaml、knowledge/）、项目仓库、公司仓库提交
-    assert.equal(fingerprint(b.companyDir), companyBefore);
-    assert.equal(fingerprint(b.repo), repoBefore);
-    assert.equal(git(b.companyDir, 'rev-parse', 'HEAD'), companyHead);
-    assert.equal(git(b.repo, 'status', '--porcelain'), '');
+    assert.equal(spec.prompt, '帮我看看 README 写了什么');
+    assert.deepEqual(tools, ['kb_search', 'task_draft'], 'MCP 只有检索与起草，没有直接生效的工具');
 
     // 回复 + 步骤摘要（脱敏）+ 用量
     const msgs = (await b.get(`/api/threads/${threadId}/messages`)).messages;
@@ -270,10 +244,10 @@ describe('员工自由咨询（设计 §5.3、§5.4、§5.6-2）', () => {
       { tool: 'Read', summary: 'README.md' },
       { tool: 'Read', summary: '（工作目录外）' },
       { tool: 'Grep', summary: 'TODO' },
-      { tool: 'Bash', summary: '' },
+      { tool: 'Bash', summary: 'echo SECRET_TOKEN=abc' },
       { tool: 'kb_search', summary: '部署端口' },
     ]);
-    assert.doesNotMatch(JSON.stringify(answer.meta), /SECRET_TOKEN|passwd/, '不记录命令与目录外路径');
+    assert.doesNotMatch(JSON.stringify(answer.meta), /passwd/, '不记录读过的目录外路径');
     assert.deepEqual(answer.meta.files, ['README.md']);
     assert.equal(answer.meta.inputTokens, 100);
     assert.equal(answer.meta.costUsd, 0.01);
@@ -355,6 +329,38 @@ describe('员工自由咨询（设计 §5.3、§5.4、§5.6-2）', () => {
     await writeCompanyFiles(b.companyDir, { '.xkeel/employees/dev.yaml': 'id: dev\nname: 开发\nrole: developer\nadapter: stub-dev\narchived: true\n' }, '归档');
     b.d.config.reload();
     assert.equal((await b.req('POST', `/api/threads/${topic}/messages`, { text: '还在吗' })).status, 409);
+  });
+});
+
+describe('主控 Bot 的对话仍然物理只读', () => {
+  it('写文件 / 改文件 / 删库 / 读凭据全部拒绝并留痕，只读放行；公司目录与仓库零改动；没有权限档位', async () => {
+    const b = await boot({
+      chief: [
+        turn(
+        ...approvals(
+          [
+            ['w1', 'Write', { file_path: 'README.md', content: 'pwned' }],
+            ['e1', 'Edit', { file_path: 'README.md', old_string: 'demo', new_string: 'x' }],
+            ['b1', 'Bash', { command: 'rm -rf .' }],
+            ['b2', 'Bash', { command: 'echo x > knowledge/evil.md' }],
+            ['r1', 'Read', { file_path: path.join(process.env.HOME ?? '/', '.ssh/id_rsa') }],
+            ['r2', 'Read', { file_path: 'knowledge/20261201-port.md' }],
+          ],
+          [{ emit: { type: 'usage', inputTokens: 100, outputTokens: 20, costUsd: 0.01 } }, reply('看过了')],
+        ),
+        ),
+      ],
+    });
+    const before = [fingerprint(b.companyDir), fingerprint(b.repo), git(b.companyDir, 'rev-parse', 'HEAD')];
+    await b.req('POST', '/api/chat', { text: '看看知识库' });
+    await b.waitFor('总控回复', async () => (await b.get('/api/chat')).messages.some((m: any) => m.role === 'chief'));
+    assert.equal(b.chief.startedTurns[0]?.mode, 'manager');
+    assert.equal(b.chief.startedTurns[0]?.chatPermission, undefined);
+    assert.deepEqual(Object.fromEntries(b.chief.approvalResponses.map((r) => [r.approvalId, r.decision.behavior])), { w1: 'deny', e1: 'deny', b1: 'deny', b2: 'deny', r1: 'deny', r2: 'allow' });
+    assert.deepEqual(b.events('chief.tool_denied').map((e) => (e.payload as any).toolName), ['Write', 'Edit', 'Bash', 'Bash', 'Read']);
+    assert.deepEqual([fingerprint(b.companyDir), fingerprint(b.repo), git(b.companyDir, 'rev-parse', 'HEAD')], before);
+    const thread = b.d.chief.chiefThread()!;
+    assert.equal((await b.req('PATCH', `/api/threads/${thread.id}`, { permission: 'full' })).status, 400);
   });
 });
 

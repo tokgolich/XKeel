@@ -12,9 +12,9 @@ import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from
 import { adapterLabel } from '../../lib/adapters.ts';
 import { apiGet, apiPatch, apiPost } from '../../lib/api.ts';
 import type { SendKeyMode, StartViewMode } from '../../lib/harbor-prefs.ts';
+import { comboOf, DEFAULT_SHORTCUTS, formatShortcut, isMac, isModifier, SHORTCUT_LABEL, shortcutProblem, type ShortcutAction } from '../../lib/shortcuts.ts';
 import { getHostPlatform, sleepGuardName } from '../../lib/host.ts';
 import { THEME_LABEL, type ThemeMode } from '../../lib/theme.ts';
-import { EXECUTION_MODE_LABEL } from '../../lib/trust.ts';
 import type {
   AuditLevel,
   AuditStatusResponse,
@@ -24,8 +24,7 @@ import type {
   ProjectConfigSummary,
 } from '../../lib/types.ts';
 import { CanWrite, ErrorBox, fmtTime, Loadable } from '../common.tsx';
-import { go, useAction, useCache, useQuery, useTheme } from '../hooks.tsx';
-import { useCachedProjectTrusts } from '../ProjectTrust.tsx';
+import { useAction, useCache, useQuery, useTheme } from '../hooks.tsx';
 import {
   IconActivity,
   IconAlertTriangle,
@@ -39,16 +38,17 @@ import {
   IconMonitor,
   IconMoon,
   IconPalette,
-  IconPlug,
   IconSettings,
   IconShieldCheck,
   IconSun,
   IconX,
 } from '../Icons.tsx';
-import { McpBridgeModal } from '../McpBridgeModal.tsx';
 import { CopyButton } from '../RichText.tsx';
+import { UsageView } from '../Usage.tsx';
 import { DesktopUpdate } from './DesktopUpdate.tsx';
 import { useHarborShell } from './shell-context.tsx';
+import { ToolsView } from './ToolsView.tsx';
+import { TrustView } from './TrustView.tsx';
 
 export interface SettingsModalProps {
   readonly overview: Overview;
@@ -85,7 +85,7 @@ const SETTINGS_NAV: readonly SettingsNavSpec[] = [
   { key: 'diagnostics', label: '连接与诊断', group: '审计、数据与诊断', icon: <IconActivity size={15} /> },
 ];
 
-/** 兼容 shell-context.tsx 的 0..6 索引契约（含 COMPANY_SETTINGS_TAB=1 与 DIAGNOSTICS_SETTINGS_TAB=6） */
+/** 兼容 shell-context.tsx 的 0..7 索引契约（含 COMPANY_SETTINGS_TAB=1 与 DIAGNOSTICS_SETTINGS_TAB=6） */
 const SHELL_TAB_TO_KEY: readonly SettingsKey[] = [
   'appearance',
   'company',
@@ -94,6 +94,7 @@ const SHELL_TAB_TO_KEY: readonly SettingsKey[] = [
   'audit',
   'shortcuts',
   'diagnostics',
+  'tools',
 ];
 
 interface CompanyApiResponse {
@@ -133,7 +134,6 @@ export function SettingsModal(props: SettingsModalProps) {
   const shell = useHarborShell();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [activeKey, setActiveKey] = useState<SettingsKey>('appearance');
-  const [mcpOpen, setMcpOpen] = useState(false);
 
   // 每次打开设置或外部传入新的 settingsTab 时对齐到对应分类
   useEffect(() => {
@@ -147,22 +147,23 @@ export function SettingsModal(props: SettingsModalProps) {
     if (!dlg) return;
     if (shell.settingsOpen && !dlg.open) {
       dlg.showModal();
-    } else if (!shell.settingsOpen) {
-      setMcpOpen(false);
-      if (dlg.open) dlg.close();
+    } else if (!shell.settingsOpen && dlg.open) {
+      dlg.close();
     }
   }, [shell.settingsOpen]);
 
   const handleClose = () => {
-    setMcpOpen(false);
     if (dialogRef.current?.open) dialogRef.current.close();
     shell.closeSettings();
   };
 
-  const navigateAndClose = (target: Parameters<typeof go>[0]) => {
-    handleClose();
-    go(target);
-  };
+  // 设置里的链接会跳到别的页面，跳转后收起设置
+  const closeSettings = shell.closeSettings;
+  useEffect(() => {
+    if (!shell.settingsOpen) return;
+    window.addEventListener('hashchange', closeSettings);
+    return () => window.removeEventListener('hashchange', closeSettings);
+  }, [shell.settingsOpen, closeSettings]);
 
   if (!shell.settingsOpen) {
     return <dialog ref={dialogRef} className="xkharbor-modal hb-modal hb-prefbox" data-testid="settings-modal" />;
@@ -176,6 +177,8 @@ export function SettingsModal(props: SettingsModalProps) {
         data-testid="settings-modal"
         aria-label="设置"
         onCancel={(e) => {
+          // 设置里的二次确认框按 Esc 时，事件会冒泡到这里：只关那个框
+          if (e.target !== dialogRef.current) return;
           e.preventDefault();
           handleClose();
         }}
@@ -189,11 +192,8 @@ export function SettingsModal(props: SettingsModalProps) {
           activeKey={activeKey}
           onSelectKey={setActiveKey}
           onClose={handleClose}
-          onNavigate={navigateAndClose}
-          onOpenMcp={() => setMcpOpen(true)}
         />
       </dialog>
-      <McpBridgeModal open={mcpOpen} onClose={() => setMcpOpen(false)} />
     </>
   );
 }
@@ -204,10 +204,8 @@ function SettingsModalBody(props: {
   readonly activeKey: SettingsKey;
   readonly onSelectKey: (k: SettingsKey) => void;
   readonly onClose: () => void;
-  readonly onNavigate: (target: Parameters<typeof go>[0]) => void;
-  readonly onOpenMcp: () => void;
 }) {
-  const { overview: o, activeKey, onSelectKey, onClose, onNavigate, onOpenMcp } = props;
+  const { overview: o, activeKey, onSelectKey, onClose } = props;
   const shell = useHarborShell();
   const canWrite = useContext(CanWrite) && !shell.offline && o.access === 'boss';
   const cache = useCache();
@@ -307,10 +305,10 @@ function SettingsModalBody(props: {
           {activeKey === 'appearance' ? <AppearanceSection /> : null}
           {activeKey === 'company' ? <CompanySection overview={o} canWrite={canWrite} /> : null}
           {activeKey === 'tools' ? (
-            <ToolsSection overview={o} onOpenTools={() => onNavigate({ view: 'tools' })} onOpenMcp={onOpenMcp} />
+            <div className="xkharbor hb-embed"><ToolsView overview={o} embedded /></div>
           ) : null}
           {activeKey === 'trust' ? (
-            <TrustSection overview={o} onOpenTrust={() => onNavigate({ view: 'trust' })} />
+            <TrustSection overview={o} />
           ) : null}
           {activeKey === 'concurrency' ? (
             <ConcurrencySection
@@ -318,8 +316,6 @@ function SettingsModalBody(props: {
               canWrite={canWrite}
               companyEntry={companyQuery}
               onRetry={() => cache.invalidate('company-config')}
-              onOpenUsage={() => onNavigate({ view: 'usage' })}
-              onOpenSchedule={() => onNavigate({ view: 'schedule' })}
             />
           ) : null}
           {activeKey === 'audit' ? (
@@ -515,7 +511,7 @@ function AppearanceSection() {
             >
               <option value="home">工作台</option>
               <option value="inbox">收件箱</option>
-              <option value="chat">协调 Agent 对话</option>
+              <option value="chat">主控 Bot 对话</option>
               <option value="flow">协作编排</option>
               <option value="projects">项目与任务</option>
             </select>
@@ -592,7 +588,7 @@ function CompanySection(props: { readonly overview: Overview; readonly canWrite:
               rows={3}
               maxLength={500}
               disabled={!canWrite || pending}
-              placeholder="简述工作目标与协作原则，会注入协调 Agent 与 Bot 上下文…"
+              placeholder="简述工作目标与协作原则，会注入主控 Bot 与 Bot 上下文…"
               value={mission}
               onChange={(e) => setMission(e.target.value)}
             />
@@ -625,7 +621,7 @@ function CompanySection(props: { readonly overview: Overview; readonly canWrite:
             <div className="hb-fill">
               <strong>计划自动审批（autonomy.approvePlans）</strong>
               <small>
-                关闭时（推荐），协调 Agent 拆解完计划必须由你在收件箱批准才会开始执行；开启后新计划拆解完成即自动进入执行。
+                关闭时（推荐），主控 Bot 拆解完计划必须由你在收件箱批准才会开始执行；开启后新计划拆解完成即自动进入执行。
               </small>
             </div>
             <SwitchControl
@@ -658,83 +654,13 @@ function CompanySection(props: { readonly overview: Overview; readonly canWrite:
   );
 }
 
-/* ── 3. 工具与模型 ── */
-
-function ToolsSection(props: {
-  readonly overview: Overview;
-  readonly onOpenTools: () => void;
-  readonly onOpenMcp: () => void;
-}) {
-  const { overview: o } = props;
-  const onlineCount = o.adapters.filter((a) => a.online).length;
-  const offlineCount = o.adapters.length - onlineCount;
-
-  return (
-    <div className="hb-stack">
-      <div className="hb-card">
-        <div className="hb-rule">
-          <div className="hb-fill">
-            <strong>本机引擎与可用模型</strong>
-            <small>
-              已探测 {o.adapters.length} 个引擎（{onlineCount} 个在线{offlineCount > 0 ? ` · ${offlineCount} 个离线/熔断` : ''}），可查看模型目录、恢复熔断与查看 5 款国产 ACP 受控边界。
-            </small>
-          </div>
-          <button type="button" className="hb-btn hb-btn-primary" data-testid="settings-go-tools" onClick={props.onOpenTools}>
-            前往工具与模型
-          </button>
-        </div>
-        <div className="hb-rule">
-          <div className="hb-fill">
-            <strong>外部 IDE / 桌面端 MCP 接入</strong>
-            <small>生成本机 /mcp/client 配置 JSON，一键复制或轮换内存凭据，接入 WorkBuddy、码道 IDE、Trae、Cursor 等。</small>
-          </div>
-          <button type="button" className="hb-btn hb-btn-outline" data-testid="settings-open-mcp" onClick={props.onOpenMcp}>
-            <IconPlug size={14} />
-            配置 MCP 接入
-          </button>
-        </div>
-      </div>
-
-      {o.adapters.length > 0 ? (
-        <section className="hb-pref-section">
-          <h3>当前引擎状态一览</h3>
-          <div className="hb-card">
-            {o.adapters.map((a) => (
-              <div key={a.type} className="hb-rule">
-                <div className="hb-fill">
-                  <strong>{adapterLabel(a.type)}</strong>
-                  <small>
-                    <code>{a.type}</code>
-                    {a.consecutiveFailures > 0 ? ` · 连续失败 ${a.consecutiveFailures} 次` : ''}
-                  </small>
-                </div>
-                <span className={`hb-pill ${a.online ? 'tone-green' : 'tone-hot'}`}>{a.online ? '在线' : '离线 / 熔断'}</span>
-              </div>
-            ))}
-          </div>
-        </section>
-      ) : null}
-    </div>
-  );
-}
-
 /* ── 4. 权限与审批 ── */
 
-function TrustSection(props: { readonly overview: Overview; readonly onOpenTrust: () => void }) {
-  const { overview: o } = props;
-  const trustSummary = useCachedProjectTrusts(o, true);
+function TrustSection(props: { readonly overview: Overview }) {
   return (
     <div className="hb-stack">
-      <div className="hb-card">
-        <div className="hb-rule">
-          <div className="hb-fill">
-            <strong>项目执行权限、无沙箱租期与安全冻结</strong>
-            <small>管理各项目受控沙箱模式、30d/14d 无沙箱租期授权/续期/撤销，以及主仓异常变更后的安全冻结解冻。</small>
-          </div>
-          <button type="button" className="hb-btn hb-btn-primary" data-testid="settings-go-trust" onClick={props.onOpenTrust}>
-            管理执行权限
-          </button>
-        </div>
+      <div className="xkharbor hb-embed">
+        <TrustView overview={props.overview} projectId={null} embedded />
       </div>
 
       <section className="hb-pref-section">
@@ -742,8 +668,8 @@ function TrustSection(props: { readonly overview: Overview; readonly onOpenTrust
         <div className="hb-card">
           <div className="hb-rule">
             <div className="hb-fill">
-              <strong>自由咨询物理只读</strong>
-              <small>Bot 对话咨询模式禁止写文件与修改工作区。</small>
+              <strong>主控 Bot 对话只读</strong>
+              <small>主控 Bot 只负责规划和派活，不直接改文件。普通 Bot 的对话按你在对话里选的权限档位运行，不受这里的护栏约束。</small>
             </div>
             <span className="hb-badge tone-green">强制</span>
           </div>
@@ -770,46 +696,6 @@ function TrustSection(props: { readonly overview: Overview; readonly onOpenTrust
           </div>
         </div>
       </section>
-
-      {o.projects.length > 0 ? (
-        <section className="hb-pref-section">
-          <h3>项目实时生效执行模式（实测 /api/projects/:id/trust）</h3>
-          <div className="hb-card" data-testid="settings-trust-projects">
-            {o.projects.map((p) => {
-              const trust = trustSummary.views.get(p.id);
-              const trustErr = trustSummary.errors.get(p.id);
-              return (
-                <div key={p.id} className="hb-rule" data-testid={`settings-trust-project-${p.id}`}>
-                  <div className="hb-fill">
-                    <strong>{p.name}</strong>
-                    <small>
-                      <code>{p.id}</code>
-                      {trustErr
-                        ? ` · 权限接口异常：${trustErr}`
-                        : trust?.isUnsandboxed && trust.remainingLabel
-                          ? ` · 无沙箱租期剩余 ${trust.remainingLabel}`
-                          : trust && !trust.supported
-                            ? ' · 仅 YAML 基线（后端未启用实时租期接口）'
-                            : ''}
-                    </small>
-                  </div>
-                  {trustErr ? (
-                    <span className="hb-badge tone-gold">状态未知</span>
-                  ) : !trust ? (
-                    <span className="hb-badge tone-dim">核验中…</span>
-                  ) : trust.isUnsandboxed ? (
-                    <span className="hb-badge tone-hot">无沙箱生效中</span>
-                  ) : !trust.supported ? (
-                    <span className="hb-badge tone-dim">YAML 基线 · {EXECUTION_MODE_LABEL[trust.yamlMode]}</span>
-                  ) : (
-                    <span className="hb-badge tone-green">{EXECUTION_MODE_LABEL[trust.effectiveMode]}</span>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      ) : null}
     </div>
   );
 }
@@ -821,29 +707,14 @@ function ConcurrencySection(props: {
   readonly canWrite: boolean;
   readonly companyEntry: ReturnType<typeof useQuery<CompanyApiResponse>>;
   readonly onRetry: () => void;
-  readonly onOpenUsage: () => void;
-  readonly onOpenSchedule: () => void;
 }) {
   const { overview: o, canWrite, companyEntry, onRetry } = props;
   const perAdapterEntries = Object.entries(o.concurrency.perAdapter ?? {});
 
   return (
     <div className="hb-stack">
-      <div className="hb-card">
-        <div className="hb-rule">
-          <div className="hb-fill">
-            <strong>用量与 Token 台账</strong>
-            <small>只汇总工具真实上报的 Token、耗时与已知金额（不做虚假估价或本地 USD 假告警）。</small>
-          </div>
-          <div className="hb-wrap" style={{ gap: 6 }}>
-            <button type="button" className="hb-btn hb-btn-outline" onClick={props.onOpenSchedule}>
-              运行调度
-            </button>
-            <button type="button" className="hb-btn hb-btn-primary" data-testid="settings-go-usage" onClick={props.onOpenUsage}>
-              查看用量明细
-            </button>
-          </div>
-        </div>
+      <div className="xkharbor hb-embed">
+        <UsageView overview={o} embedded />
       </div>
 
       <section className="hb-pref-section">
@@ -917,7 +788,7 @@ function ConcurrencyForm(props: {
         <div className="hb-fill">
           <strong>全局并发上限（1–32）</strong>
           <small>
-            当前占用 {o.concurrency.used} / {o.concurrency.limit} 个槽位；包含协调 Agent、Bot 任务与对话轮次。
+            当前占用 {o.concurrency.used} / {o.concurrency.limit} 个槽位；包含主控 Bot、Bot 任务与对话轮次。
           </small>
         </div>
         <input
@@ -1326,29 +1197,83 @@ function PrivacySection(props: {
 
 /* ── 8. 快捷键 ── */
 
-function ShortcutsSection() {
-  const { prefs } = useHarborShell();
-  const isEnterSend = prefs.sendKey === 'enter';
+const SHORTCUT_ROWS: ReadonlyArray<readonly [ShortcutAction, string]> = [
+  ['paletteKey', '随时打开命令面板直达页面、Bot、项目、计划或切换主题'],
+  ['settingsKey', '关闭后自动还原原页面输入框焦点与光标位置'],
+];
 
-  const rows: ReadonlyArray<readonly [string, string, string]> = [
-    ['全局搜索与快速跳转', '随时打开命令面板直达页面、Bot、项目、计划或切换主题', '⌘ K / Ctrl K'],
-    ['打开或关闭设置', '关闭后自动还原原页面输入框焦点与光标位置', '⌘ , / Ctrl ,'],
-    ['关闭弹窗 / 退出全屏', '关闭模态弹窗、命令面板、移动端导航抽屉或退出协作图全屏', 'Esc'],
-    ['发送对话消息', 'IME 输入法组合选词期间自动拦截，不会误发送', isEnterSend ? 'Enter' : '⌘ Enter / Ctrl Enter'],
-    ['对话输入框换行', '在多行消息中插入换行符', isEnterSend ? 'Shift + Enter' : 'Enter'],
-  ];
+function ShortcutsSection() {
+  const { prefs, updatePref } = useHarborShell();
+  const isEnterSend = prefs.sendKey === 'enter';
+  const mac = isMac();
+  const [recording, setRecording] = useState<ShortcutAction | null>(null);
+  const [problem, setProblem] = useState<{ readonly action: ShortcutAction; readonly text: string } | null>(null);
+
+  const apply = (action: ShortcutAction, combo: string | null): void => {
+    const text = shortcutProblem(combo, action, prefs, mac);
+    setProblem(text ? { action, text } : null);
+    if (text || !combo) return;
+    updatePref(action, combo);
+    setRecording(null);
+  };
 
   return (
-    <div className="hb-card">
-      {rows.map(([title, desc, keyText]) => (
-        <div key={title} className="hb-rule">
+    <div className="hb-card" data-testid="shortcuts-card">
+      {SHORTCUT_ROWS.map(([action, desc]) => (
+        <div key={action} className="hb-rule">
           <div className="hb-fill">
-            <strong>{title}</strong>
+            <strong>{SHORTCUT_LABEL[action]}</strong>
             <small>{desc}</small>
+            {problem?.action === action ? <small className="hb-shortcut-problem" role="alert">{problem.text}</small> : null}
           </div>
-          <kbd>{keyText}</kbd>
+          {prefs[action] !== DEFAULT_SHORTCUTS[action] ? (
+            <button type="button" className="hb-btn hb-btn-quiet" aria-label={`恢复默认：${SHORTCUT_LABEL[action]}`} onClick={() => apply(action, DEFAULT_SHORTCUTS[action])}>
+              恢复默认
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="hb-btn hb-btn-outline hb-shortcut-btn"
+            data-testid={`shortcut-${action}`}
+            aria-label={recording === action ? `请按新的快捷键：${SHORTCUT_LABEL[action]}` : `修改快捷键：${SHORTCUT_LABEL[action]}，当前 ${formatShortcut(prefs[action], mac)}`}
+            title={recording === action ? '按 Esc 取消' : '点击修改'}
+            onClick={() => {
+              setProblem(null);
+              setRecording(recording === action ? null : action);
+            }}
+            onBlur={() => setRecording((r) => (r === action ? null : r))}
+            onKeyDown={(e) => {
+              if (recording !== action || e.key === 'Tab') return;
+              // 录制时按键只归这里：不触发现有快捷键，Esc 也不关设置
+              e.preventDefault();
+              e.stopPropagation();
+              if (e.key === 'Escape') {
+                setProblem(null);
+                setRecording(null);
+              } else if (!e.repeat && !isModifier(e.key)) apply(action, comboOf(e.nativeEvent));
+            }}
+          >
+            {recording === action ? '请按新的组合键…' : formatShortcut(prefs[action], mac)}
+          </button>
         </div>
       ))}
+      <div className="hb-rule">
+        <div className="hb-fill">
+          <strong>发送对话消息</strong>
+          <small>{isEnterSend ? 'Shift + Enter 换行' : 'Enter 换行'}；输入法选词时不会误发送</small>
+        </div>
+        <select aria-label="发送对话消息的按键" data-testid="shortcut-send" value={prefs.sendKey} onChange={(e) => updatePref('sendKey', e.target.value as SendKeyMode)}>
+          <option value="cmd_enter">{mac ? '⌘' : 'Ctrl'} + Enter</option>
+          <option value="enter">Enter</option>
+        </select>
+      </div>
+      <div className="hb-rule">
+        <div className="hb-fill">
+          <strong>关闭弹窗 / 退出全屏</strong>
+          <small>固定按键，不能修改</small>
+        </div>
+        <kbd>Esc</kbd>
+      </div>
     </div>
   );
 }

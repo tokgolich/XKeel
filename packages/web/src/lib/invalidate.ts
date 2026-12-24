@@ -20,6 +20,11 @@ export function invalidationsFor(e: SseEvent): string[] {
     if (t === 'thread.message' || /turn_(started|ended)$/.test(t) || t === 'thread.deleted') out.add('overview');
   }
   if (t === 'task_draft.updated' && threadId) out.add(`thread:${threadId}`);
+  // 对话里的授权与提问：左栏的待处理数也会变
+  if (t === 'chat_request.updated' && threadId) {
+    out.add(`thread:${threadId}`);
+    out.add('overview');
+  }
   // 任务卡上的 Bot、仓库与可选执行模式来自配置和授权
   if (t.startsWith('config.') || t.startsWith('trust.')) out.add('task-draft');
   if (t.startsWith('employee_chat.') && employeeId) out.add(`workspace:${employeeId}`);

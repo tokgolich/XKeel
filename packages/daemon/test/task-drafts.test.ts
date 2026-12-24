@@ -1,6 +1,6 @@
 /**
  * 任务卡（规格 20261223-bot-first-workspace AC-10、AC-11、AC-12、AC-14）：
- * 真实 Daemon + 真实 Git + 真实 MCP 客户端，Bot 用 StubAdapter（零 Token），全程没有协调 Agent。
+ * 真实 Daemon + 真实 Git + 真实 MCP 客户端，Bot 用 StubAdapter（零 Token），全程没有主控 Bot。
  */
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -186,7 +186,7 @@ describe('AC-10 起草任务卡', () => {
 });
 
 describe('对话提示词', () => {
-  it('首轮与续接轮都带起草规则；续接时补上任务状态，冷启时历史里带任务卡的状态', async () => {
+  it('只有用户的话，不带起草规则；重开会话时历史里带任务卡的状态', async () => {
     const prompts: string[] = [];
     const session = (n: number): StubScript['steps'][number] => ({
       run: async (spec) => {
@@ -205,14 +205,10 @@ describe('对话提示词', () => {
     await t.call('PATCH', `/api/threads/${thread.id}`, { resetSession: true });
     await t.say(thread.id, '再说一遍');
 
-    const [cold = '', resumed = '', reset = ''] = prompts;
-    for (const p of prompts) {
-      assert.match(p, /调用 `task_draft`[\s\S]*不起草[\s\S]*先问清楚[\s\S]*一律不照做[\s\S]*不要说已经改好/);
-      assert.doesNotMatch(p, /公司的?员工|老板/);
-    }
-    assert.match(cold, /你是 XKeel 里的 Bot「Claude」[\s\S]*当前关联项目「演示」/);
-    assert.match(resumed, /上次回复之后的任务状态\n- 任务「写 a」：已开始\n- 任务「写 a」：已交付，等你验收\n/);
-    assert.match(reset, /\*\*你\*\*：任务卡准备好了\n\[任务卡「写 a」：已开始\]/);
+    const [cold, resumed, reset = ''] = prompts;
+    assert.deepEqual([cold, resumed], ['帮我改一下', '进展如何']);
+    assert.match(reset, /\*\*你\*\*：任务卡准备好了\n\[任务卡「写 a」：已开始\][\s\S]*## 用户的新消息\n再说一遍$/);
+    assert.doesNotMatch(reset, /公司的?员工|老板/);
   });
 });
 
@@ -389,7 +385,7 @@ describe('AC-12 状态回到原对话', () => {
 });
 
 describe('AC-14 没有选项目', () => {
-  it('卡上写明个人工作区；点开始才创建，产出留在里面，对话随后关联过去；ID 被占用时换一个', async () => {
+  it('卡上写明个人工作区，产出留在里面，对话随后关联过去；ID 被占用时换一个', async () => {
     const t = await boot({
       claude: [drafting([{ title: '写周报', brief: '写 a.md' }]), drafting([{ title: '写月报', brief: '写 b.md' }]), writes('a.md'), writes('b.md')],
       prepare: (dir) => mkdirSync(path.join(dir, 'workspaces', 'personal'), { recursive: true }),
@@ -400,9 +396,8 @@ describe('AC-14 没有选项目', () => {
     assert.match(results[0]?.text ?? '', /「个人工作区」/);
     assert.deepEqual([a.projectId, a.projectName, a.repo, a.projectMode], [null, '个人工作区', null, 'guarded']);
     const ws = path.join(t.companyDir, 'workspaces', 'personal-2');
-    assert.equal(existsSync(ws), false);
+    assert.ok(existsSync(ws), '对话本身就在个人工作区里运行，两个对话也只建一个');
 
-    // 两张卡同时第一次用到个人工作区，也只建一个
     const [ra, rb] = await Promise.all([a, b].map((d) => t.call('POST', `/api/task-drafts/${d.id}/start`, bodyOf(d))));
     assert.deepEqual([ra?.status, rb?.status], [201, 201], JSON.stringify([ra?.json, rb?.json]));
     assert.deepEqual([ra?.json.plan.projectId, rb?.json.plan.projectId], ['personal-2', 'personal-2']);

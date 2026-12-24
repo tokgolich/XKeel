@@ -120,7 +120,7 @@ export function knowledgeOfAnswers(questions: readonly NormalizedQuestion[], ans
   return answers.map((a) => {
     const q = questions[a.index] as NormalizedQuestion;
     // 知识库会显示给用户：用界面上的叫法
-    const by = q.recommender === '主管' ? '协调 Agent ' : ' Bot ';
+    const by = q.recommender === '主管' ? '主控 Bot ' : ' Bot ';
     const lines: string[] = [];
     if (q.options.length) {
       lines.push('可选方案：');

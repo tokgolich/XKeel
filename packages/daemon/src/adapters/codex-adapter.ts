@@ -24,12 +24,14 @@ import type {
   AgentRuntimeAdapter,
   ApprovalDecision,
   ProbeResult,
+  QuestionAnswers,
+  ToolQuestion,
   TurnHandle,
   TurnSpec,
 } from '@xkeel/core';
 
 import { isOsSandboxConfiguredAndAvailable, resolveTurnSandboxPlan, wrapInSandbox, type OsSandboxConfig } from './agent-sandbox.ts';
-import { agentEnv, EventQueue, onLines, runQuick, spawnAgent, type AgentProcess } from './process.ts';
+import { agentEnv, chatEnv, EventQueue, onLines, runQuick, spawnAgent, type AgentProcess } from './process.ts';
 import type { RawLog } from '../runtime/raw-log.ts';
 import { extractTaskResult } from './task-result.ts';
 
@@ -414,6 +416,7 @@ interface CodexTurn {
   readonly proc: AgentProcess;
   readonly queue: EventQueue<AgentEvent>;
   readonly approvals: Map<string, (d: ApprovalDecision) => void>;
+  readonly questions: Map<string, (a: QuestionAnswers | null) => void>;
   threadId: string | null;
   /** 正在进行的 Codex turn id（用于 turn/interrupt） */
   activeTurnId: string | null;
@@ -448,6 +451,8 @@ export class CodexAdapter implements AgentRuntimeAdapter {
   private readonly debugRaw: ((direction: 'in' | 'out', line: string) => void) | undefined;
   private readonly rawLog: RawLog | null;
   private readonly turns = new Map<string, CodexTurn>();
+  /** 线程 id → 「本会话都允许」的操作；每轮是新进程，Codex 自己的会话缓存带不过来 */
+  private readonly sessionGrants = new Map<string, Set<string>>();
 
   constructor(opts: CodexAdapterOptions = {}) {
     this.bin = opts.bin ?? 'codex';
@@ -575,7 +580,9 @@ export class CodexAdapter implements AgentRuntimeAdapter {
     const queue = new EventQueue<AgentEvent>();
     const mcpNames = (spec.mcpServers ?? []).map((s) => s.name);
     const ownMcp = configuredMcpServers(this.codexHome).filter((n) => !mcpNames.includes(n));
-    const args = codexServerArgs(ownMcp);
+    const chat = spec.mode === 'chat';
+    // 对话与用户自己启动时一致；其余模式关掉用户的 MCP、通知和部分功能
+    const args = chat ? ['app-server'] : codexServerArgs(ownMcp);
     const sbx =
       sbxPlan.useOsSandbox && sbxPlan.sandboxConfig
         ? wrapInSandbox(this.bin, args, {
@@ -590,7 +597,7 @@ export class CodexAdapter implements AgentRuntimeAdapter {
           })
         : null;
     const raw = spec.recordRawLog === true ? (this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null) : null;
-    const env = this.env({ ...spec.env, ...sbxPlan.cacheEnv, ...(sbx ? { TMPDIR: sbx.tmpDir } : {}) });
+    const env = chat ? chatEnv(spec.env) : this.env({ ...spec.env, ...sbxPlan.cacheEnv, ...(sbx ? { TMPDIR: sbx.tmpDir } : {}) });
     const proc = sbx ? spawnAgent(sbx.bin, sbx.args, { cwd: spec.cwd, env, raw }) : spawnAgent(this.bin, args, { cwd: spec.cwd, env, raw });
     const rpc = rpcClient(proc, this.debugRaw);
 
@@ -598,6 +605,7 @@ export class CodexAdapter implements AgentRuntimeAdapter {
       proc,
       queue,
       approvals: new Map(),
+      questions: new Map(),
       threadId: null,
       activeTurnId: null,
       cancelled: false,
@@ -688,6 +696,7 @@ export class CodexAdapter implements AgentRuntimeAdapter {
 
     rpc.onRequest((id, method, p) => {
       const reply = (result: Record<string, unknown>): void => rpc.send({ id, result });
+      if (chat) return this.onChatRequest({ turn, spec, id, method, p, reply, files: fileChanges.get(String(p.itemId)) ?? [] });
       if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
         const calls =
           method === 'item/commandExecution/requestApproval'
@@ -750,9 +759,9 @@ export class CodexAdapter implements AgentRuntimeAdapter {
             : 'workspace-write';
       const threadParams = {
         cwd: spec.cwd,
-        approvalPolicy: 'untrusted',
-        sandbox: codexSandbox,
-        config: { mcp_servers: mcpServers, ...(spec.effort ? { model_reasoning_effort: spec.effort } : {}) },
+        // 对话：ask 不传，沿用用户 config.toml；full 对应原生的跳过权限
+        ...(!chat ? { approvalPolicy: 'untrusted', sandbox: codexSandbox } : spec.chatPermission === 'full' ? { approvalPolicy: 'never', sandbox: 'danger-full-access' } : {}),
+        config: { ...(chat ? Object.fromEntries(Object.entries(mcpServers).map(([k, v]) => [`mcp_servers.${k}`, v])) : { mcp_servers: mcpServers }), ...(spec.effort ? { model_reasoning_effort: spec.effort } : {}) },
         ...(spec.model ? { model: spec.model } : {}),
       };
       let threadId: string;
@@ -795,7 +804,7 @@ export class CodexAdapter implements AgentRuntimeAdapter {
       };
 
       let status = await prompt(spec.prompt);
-      for (let n = 0; n < MAX_CONTINUATIONS && status === 'completed' && turn.denials.length && !turn.cancelled; n++) {
+      for (let n = 0; !chat && n < MAX_CONTINUATIONS && status === 'completed' && turn.denials.length && !turn.cancelled; n++) {
         status = await prompt(continuationPrompt(turn.denials.splice(0)));
       }
       const textOf = (): string => messages.join('\n\n');
@@ -828,12 +837,98 @@ export class CodexAdapter implements AgentRuntimeAdapter {
     }
   }
 
+  async respondQuestion(questionId: string, answers: QuestionAnswers | null): Promise<void> {
+    for (const t of this.turns.values()) {
+      const reply = t.questions.get(questionId);
+      if (reply) {
+        t.questions.delete(questionId);
+        reply(answers);
+        return;
+      }
+    }
+  }
+
+  /** 对话中 Codex 主动发来的请求：授权与提问转给用户，其余明确拒绝，不让它一直等 */
+  private onChatRequest(r: {
+    turn: CodexTurn;
+    spec: TurnSpec;
+    id: number | string;
+    method: string;
+    p: Record<string, any>;
+    reply: (result: Record<string, unknown>) => void;
+    files: readonly string[];
+  }): void {
+    const { turn, spec, method, p, reply } = r;
+    const key = `${String(p.itemId ?? 'item')}:${String(r.id)}`;
+    const ask = (toolName: string, input: Record<string, unknown>, answer: (d: ApprovalDecision) => void, grant?: string): void => {
+      if (turn.cancelled) return answer({ behavior: 'deny', message: '轮次已取消' });
+      const granted = this.sessionGrants.get(turn.threadId ?? '');
+      if (spec.chatPermission === 'full' || (grant !== undefined && granted?.has(grant))) return answer({ behavior: 'allow' });
+      turn.approvals.set(key, (d) => {
+        if (d.behavior === 'allow' && d.scope === 'session' && grant !== undefined && turn.threadId) {
+          this.sessionGrants.set(turn.threadId, new Set([...(this.sessionGrants.get(turn.threadId) ?? []), grant]));
+        }
+        answer(d);
+      });
+      turn.queue.push({ type: 'approval_required', request: { approvalId: key, toolName, input, canAllowSession: grant !== undefined } });
+    };
+    const decide = (d: ApprovalDecision): void => reply({ decision: d.behavior === 'deny' ? 'decline' : d.scope === 'session' ? 'acceptForSession' : 'accept' });
+    const reason = typeof p.reason === 'string' && p.reason ? { reason: p.reason } : {};
+    switch (method) {
+      case 'item/commandExecution/requestApproval': {
+        const command = unwrapShellCommand(String(p.command ?? ''));
+        const network = p.networkApprovalContext ? { network: p.networkApprovalContext } : {};
+        const cwd = typeof p.cwd === 'string' ? p.cwd : spec.cwd;
+        return ask('Bash', { command, cwd, ...reason, ...network }, decide, JSON.stringify(['command', cwd, command, p.networkApprovalContext ?? null]));
+      }
+      case 'item/fileChange/requestApproval':
+        return ask('Edit', { file_paths: r.files, ...reason }, decide, r.files.length ? JSON.stringify(['files', [...r.files].sort()]) : undefined);
+      case 'item/permissions/requestApproval':
+        return ask(
+          'codex:permissions',
+          { permissions: p.permissions ?? {}, ...reason },
+          (d) => reply(d.behavior === 'deny' ? { permissions: {}, scope: 'turn' } : { permissions: p.permissions ?? {}, scope: d.scope === 'session' ? 'session' : 'turn' }),
+          JSON.stringify(['permissions', p.permissions ?? null]),
+        );
+      case 'mcpServer/elicitation/request': {
+        // 没有表单字段的是「是否允许调用这个 MCP 工具」；要填表或打开网页的暂不支持
+        const fields = p.requestedSchema?.properties;
+        const plain = p.mode !== 'url' && (!fields || Object.keys(fields).length === 0);
+        if (!plain) return reply({ action: 'decline', content: null, _meta: null });
+        return ask(`mcp:${String(p.serverName)}`, { message: String(p.message ?? '') }, (d) =>
+          reply(d.behavior === 'deny' ? { action: 'decline', content: null, _meta: null } : { action: 'accept', content: {}, _meta: null }),
+        );
+      }
+      case 'item/tool/requestUserInput': {
+        const list = (Array.isArray(p.questions) ? p.questions : []) as Array<Record<string, any>>;
+        if (turn.cancelled || !list.length) return reply({ answers: {} });
+        const questions: ToolQuestion[] = list.map((q) => ({
+          id: String(q.id),
+          question: String(q.question ?? ''),
+          options: ((Array.isArray(q.options) ? q.options : []) as Array<Record<string, unknown>>).map((o) => ({
+            label: String(o.label ?? ''),
+            ...(typeof o.description === 'string' && o.description ? { detail: o.description } : {}),
+          })),
+          multiSelect: false,
+          ...(q.isSecret === true ? { secret: true } : {}),
+        }));
+        turn.questions.set(key, (a) => reply({ answers: Object.fromEntries(Object.entries(a ?? {}).map(([k, v]) => [k, { answers: [...v] }])) }));
+        turn.queue.push({ type: 'question_required', questionId: key, questions });
+        return;
+      }
+      default:
+        turn.send({ id: r.id, error: { code: -32601, message: `XKeel 不支持 ${method}` } });
+    }
+  }
+
   async cancel(turnId: string): Promise<void> {
     const t = this.turns.get(turnId);
     if (!t) return;
     t.cancelled = true;
     for (const reply of t.approvals.values()) reply({ behavior: 'deny', message: '轮次已取消' });
     t.approvals.clear();
+    for (const reply of t.questions.values()) reply(null);
+    t.questions.clear();
     if (t.threadId && t.activeTurnId) {
       // 先按协议打断，给 Codex 收尾（保存线程，便于之后续接），再回收进程组
       t.send({ id: `interrupt-${Date.now()}`, method: 'turn/interrupt', params: { threadId: t.threadId, turnId: t.activeTurnId } });

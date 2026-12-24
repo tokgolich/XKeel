@@ -14,6 +14,7 @@ import { CanWrite } from '../common.tsx';
 import { go } from '../hooks.tsx';
 import { IconAlertTriangle, IconLock, IconShieldAlert } from '../Icons.tsx';
 import { useCachedProjectTrusts } from '../ProjectTrust.tsx';
+import { FilePreviewPanel } from '../FilePreview.tsx';
 import { HarborSidebar } from './HarborSidebar.tsx';
 import { HarborTopbar } from './HarborTopbar.tsx';
 import { HarborShellProvider, useHarborShell, useOptionalHarborShell } from './shell-context.tsx';
@@ -37,7 +38,7 @@ export interface HarborShellProps {
 
 function HarborShellFrame(props: HarborShellProps) {
   const { overview: o, route, sse, onReconnect, pageTitle, fullBleed = false, children } = props;
-  const { sidebarFolded, mobileNavOpen, setMobileNavOpen, prefs } = useHarborShell();
+  const { sidebarFolded, mobileNavOpen, setMobileNavOpen, prefs, preview } = useHarborShell();
   const trustSummary = useCachedProjectTrusts(o);
 
   const frozenCount = frozenPlansCountOf(o);
@@ -57,7 +58,7 @@ function HarborShellFrame(props: HarborShellProps) {
         className={`xkharbor ${prefs.compact ? 'is-compact' : ''} ${prefs.motion ? '' : 'no-motion'}`.trim()}
         data-testid="harbor-root"
       >
-        <div className={`hb-shell ${sidebarFolded ? 'is-folded' : ''}`.trim()}>
+        <div className={`hb-shell ${sidebarFolded ? 'is-folded' : ''} ${preview ? 'has-preview' : ''}`.trim()}>
           {/* 桌面/平板常驻侧栏 */}
           <HarborSidebar overview={o} route={route} trustSummary={trustSummary} sse={sse} />
 
@@ -125,6 +126,7 @@ function HarborShellFrame(props: HarborShellProps) {
               <div className="hb-page-inner">{children}</div>
             </main>
           </div>
+          <FilePreviewPanel />
         </div>
 
         {/* 窄屏（≤520px）侧栏抽屉与遮罩 */}

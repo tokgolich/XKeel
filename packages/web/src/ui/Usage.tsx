@@ -40,10 +40,10 @@ const GROUPS: ReadonlyArray<[UsageGroupBy, string]> = [
   ['kind', '按角色'],
   ['day', '按日期'],
 ];
-const KIND: Record<string, string> = { chief: '协调 Agent 对话', manager: '协调 Agent 统筹', employee: 'Bot 执行', employee_chat: 'Bot 咨询' };
+const KIND: Record<string, string> = { chief: '主控 Bot 对话', manager: '主控 Bot 统筹', employee: 'Bot 执行', employee_chat: 'Bot 对话' };
 
 /** 用量页（第 7 批）：数据全部来自 /api/usage，不做本地估算 */
-export function UsageView(props: { overview: Overview }) {
+export function UsageView(props: { overview: Overview; embedded?: boolean }) {
   const [range, setRange] = useState<UsageRange>('today');
   const [groupBy, setGroupBy] = useState<UsageGroupBy>('adapter');
   const harborShell = useOptionalHarborShell();
@@ -53,19 +53,21 @@ export function UsageView(props: { overview: Overview }) {
   const o = props.overview;
   const label = (k: string | null): string => {
     if (groupBy === 'employee') return k ? (o.employees.find((e) => e.id === k)?.name ?? `${k}（已不在花名册）`) : '—';
-    if (groupBy === 'project') return k ? (o.projects.find((p) => p.id === k)?.name ?? k) : '协调 Agent 对话（不属于项目）';
+    if (groupBy === 'project') return k ? (o.projects.find((p) => p.id === k)?.name ?? k) : '主控 Bot 对话（不属于项目）';
     if (groupBy === 'kind') return k ? (KIND[k] ?? k) : '—';
     if (groupBy === 'adapter') return k ?? '未知（历史回填）';
     return k ?? '—';
   };
   return (
     <div className="usage">
-      <div className="page-header">
-        <div>
-          <h2><IconChart size={20} />用量</h2>
-          <div className="page-sub">全链路 Token 消耗、工具自报成本与执行耗时台账（不做虚假估价）</div>
+      {props.embedded ? null : (
+        <div className="page-header">
+          <div>
+            <h2><IconChart size={20} />用量</h2>
+            <div className="page-sub">全链路 Token 消耗、工具自报成本与执行耗时台账（不做虚假估价）</div>
+          </div>
         </div>
-      </div>
+      )}
       <div className="usage-controls">
         <div className="seg" role="group" aria-label="时间范围">
           {RANGES.map(([r, l]) => (
@@ -123,7 +125,7 @@ export function UsageView(props: { overview: Overview }) {
               <div className="card hb-usage-cache-card" data-testid="usage-cache-breakdown">
                 <div className="hb-usage-cache-head">
                   <strong>缓存与思考 Token 细分（M1.5 实测）</strong>
-                  {harborShell ? (
+                  {harborShell && !props.embedded ? (
                     <button type="button" className="hb-btn hb-btn-quiet" onClick={() => harborShell.openSettings(4)}>
                       审计设置
                     </button>

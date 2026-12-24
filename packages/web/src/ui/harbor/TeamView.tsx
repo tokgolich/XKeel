@@ -178,7 +178,7 @@ export function TeamView(props: TeamViewProps) {
                   <div className="hb-fill">
                     <div className="hb-row" style={{ gap: 6, flexWrap: 'wrap' }}>
                       <strong className="hb-team-name">{emp.name}</strong>
-                      {isChief ? <span className="hb-badge tone-green">协调 Agent</span> : <span className="hb-badge tone-dim">{emp.roleName}</span>}
+                      {isChief ? <span className="hb-badge tone-green">主控 Bot</span> : <span className="hb-badge tone-dim">{emp.roleName}</span>}
                       {mcp ? (
                         <span className="hb-badge tone-cold">
                           <IconPlug size={11} />

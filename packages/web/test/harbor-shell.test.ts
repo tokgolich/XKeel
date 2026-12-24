@@ -176,7 +176,7 @@ describe('Harbor UI 偏好存储（harbor-prefs.ts）', () => {
     assert.equal(next.sendKey, 'enter');
     assert.equal(next.startView, 'flow');
 
-    const customOrder = ['trust', 'usage', 'team', 'kb', 'auto', 'tools'] as const;
+    const customOrder = ['auto', 'team', 'kb'] as const;
     next = writeHarborPref('navOrder', customOrder, store);
     assert.deepEqual(next.navOrder, customOrder);
 
@@ -201,7 +201,9 @@ describe('Harbor UI 偏好存储（harbor-prefs.ts）', () => {
     assert.deepEqual(parsed.navOrder, RESOURCE_NAV_KEYS);
 
     // 去重 + 剔除非法键 + 补全缺失项
-    assert.deepEqual(normalizeNavOrder(['trust', 'fake', 'trust', 'usage']), ['trust', 'usage', 'team', 'kb', 'auto', 'tools']);
+    assert.deepEqual(normalizeNavOrder(['auto', 'fake', 'auto', 'kb']), ['auto', 'kb', 'team']);
+    // 旧版本保存的顺序里有已移进设置的三项：忽略它们，其余顺序保留
+    assert.deepEqual(normalizeNavOrder(['trust', 'usage', 'kb', 'team', 'auto', 'tools']), ['kb', 'team', 'auto']);
 
     // 模拟隐私模式 localStorage 抛错
     const throwing: StorageLike = {

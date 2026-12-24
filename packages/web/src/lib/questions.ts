@@ -7,7 +7,7 @@ export interface UiQuestion {
   readonly options: ReadonlyArray<{ readonly label: string; readonly detail?: string }>;
   readonly recommended: number | null;
   readonly whyRecommended: string | null;
-  readonly recommender: 'Bot' | '协调 Agent';
+  readonly recommender: 'Bot' | '主控 Bot';
 }
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
@@ -36,7 +36,7 @@ export function questionsOfResult(result: unknown): UiQuestion[] {
 export function questionOfBossAsk(q: { question: string; options: readonly string[]; recommended?: number | null } | null): UiQuestion[] {
   if (!q) return [];
   const rec = typeof q.recommended === 'number' && q.recommended >= 0 && q.recommended < q.options.length ? q.recommended : null;
-  return [{ question: q.question, options: q.options.map((label) => ({ label })), recommended: rec, whyRecommended: null, recommender: '协调 Agent' }];
+  return [{ question: q.question, options: q.options.map((label) => ({ label })), recommended: rec, whyRecommended: null, recommender: '主控 Bot' }];
 }
 
 /** 任务指示的显示文字。库里的内容同时会发给 Bot，开头的称呼只在显示时换掉 */
@@ -44,10 +44,10 @@ export function noteText(note: string): string {
   return note
     .replace(/^老板：/, '')
     .replace(/^老板审核反馈：/, '审核反馈：')
-    .replace(/^主管代答（/, '协调 Agent 代答（')
-    .replace(/^主管审核反馈：/, '协调 Agent 审核反馈：')
+    .replace(/^主管代答（/, '主控 Bot 代答（')
+    .replace(/^主管审核反馈：/, '主控 Bot 审核反馈：')
     .replace(/^老板(选择|答复)：/gm, '你的$1：')
-    .replace(/^主管(选择|答复)：/gm, '协调 Agent $1：')
+    .replace(/^主管(选择|答复)：/gm, '主控 Bot $1：')
     .replace(/（员工推荐）$/gm, '（Bot 推荐）')
-    .replace(/（主管推荐）$/gm, '（协调 Agent 推荐）');
+    .replace(/（主管推荐）$/gm, '（主控 Bot 推荐）');
 }

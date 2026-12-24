@@ -121,6 +121,7 @@ export function useReviewDraft(taskId: string, head: string | null): [ReviewDraf
 
 /** 识别 409 HEAD 过期 / 状态冲突错误 */
 export function isReviewHeadConflict(err: unknown): boolean {
+  if (err instanceof ApiError && err.block) return err.block.code === 'delivery_changed' || err.block.code === 'verify_failed';
   if (err instanceof ApiError && err.status === 409) return true;
   const msg = err instanceof Error ? err.message : String(err);
   return /Bot 已有新提交|版本号|HEAD|状态已变化/.test(msg);
@@ -155,7 +156,7 @@ export function ReviewView(props: { taskId: string }) {
           const reason = !canWrite
             ? '只读访问'
             : t.ctx.reviewer !== 'boss'
-              ? '这个任务由协调 Agent 验收，这里只能查看改动'
+              ? '这个任务由主控 Bot 验收，这里只能查看改动'
               : t.state !== 'REVIEWING'
                 ? '任务不在待验收状态，这里只能查看改动'
                 : null;
@@ -518,6 +519,11 @@ export interface ReviewActionBarProps {
   readonly onRefreshDiff?: () => void;
   /** 覆盖验收按钮点击行为：返回 true 表示由外层弹出知悉风险确认弹窗接管 */
   readonly onApproveClick?: () => boolean;
+  /** 替换默认的验收请求（一步验收并合并）；返回 false 表示没有完成，草稿保留 */
+  readonly submitApprove?: () => Promise<boolean>;
+  readonly pendingLabel?: string;
+  /** 改动还没加载出来：不能验收没看到的内容 */
+  readonly approveBlocked?: boolean;
   /** 验收按钮文案（legacy 默认「验收通过」，harbor 可传「核对并验收」） */
   readonly approveLabel?: string;
   /** 是否展示 M1.5 可选 reasonCode 返工原因选择 */
@@ -615,13 +621,21 @@ export function ReviewActionBar(props: ReviewActionBarProps) {
   };
 
   const approve = async () => {
-    if (!canWrite || pending) return;
+    if (!canWrite || pending || props.approveBlocked) return;
     if (props.onApproveClick?.()) return;
     if (n && !confirmApprove) return setConfirmApprove(true);
     setPending(true);
     setError(null);
     setHeadConflict(false);
     try {
+      if (props.submitApprove) {
+        const done = await props.submitApprove();
+        invalidateAll();
+        if (done) props.onSent();
+        setConfirmApprove(false);
+        setPending(false);
+        return;
+      }
       await apiPost(
         `/api/tasks/${t.id}/review`,
         props.sendFeedbackOnApprove
@@ -712,11 +726,11 @@ export function ReviewActionBar(props: ReviewActionBarProps) {
           <button
             type="button"
             className="hb-btn hb-btn-primary"
-            disabled={!canWrite || pending}
+            disabled={!canWrite || pending || props.approveBlocked}
             data-testid="review-approve-btn"
             onClick={() => void approve()}
           >
-            {confirmApprove ? `有 ${n} 条批注未发送，确认通过` : approveText}
+            {pending && props.pendingLabel ? props.pendingLabel : confirmApprove ? `有 ${n} 条批注未发送，确认通过` : approveText}
           </button>
         </div>
 
@@ -724,7 +738,7 @@ export function ReviewActionBar(props: ReviewActionBarProps) {
           <div className="hb-review-conflict" role="alert" data-testid="review-head-conflict">
             <span className="hb-row" style={{ gap: 6 }}>
               <IconAlertTriangle size={15} />
-              <span>提交版本已变化（409）：Bot 可能有新提交或任务状态已变更，请刷新最新 Diff 后重新核对。</span>
+              <span>交付有变化，请刷新后重新看一遍改动。</span>
             </span>
             {props.onRefreshDiff ? (
               <button

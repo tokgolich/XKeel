@@ -20,7 +20,7 @@ import type {
 } from '@xkeel/core';
 
 import { isOsSandboxConfiguredAndAvailable, resolveTurnSandboxPlan, wrapInSandbox, type OsSandboxConfig } from './agent-sandbox.ts';
-import { agentEnv, EventQueue, onLines, runQuick, spawnAgent, type AgentProcess } from './process.ts';
+import { agentEnv, chatEnv, EventQueue, onLines, runQuick, spawnAgent, type AgentProcess } from './process.ts';
 import type { RawLog } from '../runtime/raw-log.ts';
 import { extractTaskResult } from './task-result.ts';
 
@@ -468,7 +468,11 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
     const mcpNames = (spec.mcpServers ?? []).map((s) => s.name);
     // 外层 Seatbelt 开或 unsandboxed 档均不传 --sandbox（防嵌套 / 释放沙箱），但全档保留 session/request_permission
     const useNativeSandbox = this.nativeSandbox && !sbxPlan.useOsSandbox && sbxPlan.effectiveMode !== 'unsandboxed';
-    const args = ['acp', '--stdio', '--app-data-dir', AGY_APP_DATA_DIR, ...(useNativeSandbox ? ['--sandbox'] : [])];
+    const chat = spec.mode === 'chat';
+    // 对话用用户自己的数据目录（规则、MCP、权限设置）；其余模式用 XKeel 专用目录
+    const args = chat
+      ? ['acp', '--stdio', ...(spec.chatPermission === 'full' ? ['--dangerously-skip-permissions'] : [])]
+      : ['acp', '--stdio', '--app-data-dir', AGY_APP_DATA_DIR, ...(useNativeSandbox ? ['--sandbox'] : [])];
     const sbx =
       sbxPlan.useOsSandbox && sbxPlan.sandboxConfig
         ? wrapInSandbox(this.bin, args, {
@@ -483,7 +487,7 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
           })
         : null;
     const raw = spec.recordRawLog === true ? (this.rawLog?.open(spec.turnId, (spec.mcpServers ?? []).map((m) => m.bearer)) ?? null) : null;
-    const env = agentEnv({ ...spec.env, ...sbxPlan.cacheEnv, ...(sbx ? { TMPDIR: sbx.tmpDir } : {}) });
+    const env = chat ? chatEnv(spec.env) : agentEnv({ ...spec.env, ...sbxPlan.cacheEnv, ...(sbx ? { TMPDIR: sbx.tmpDir } : {}) });
     const proc = sbx ? spawnAgent(sbx.bin, sbx.args, { cwd: spec.cwd, env, raw }) : spawnAgent(this.bin, args, { cwd: spec.cwd, env, raw });
     const logUnexpectedStdinError = (err: unknown): void => {
       this.debugRaw?.('out', `[stdin-error] ${err instanceof Error ? err.message : String(err)}`);
@@ -628,14 +632,20 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
         const approvalId = `${String(toolCall.toolCallId ?? 'perm')}:${String(requestId)}`;
         const reply = (d: ApprovalDecision): void => {
           if (d.behavior === 'deny') turn.denials.push(`${String(toolCall.title ?? toolCall.name ?? '工具调用')}：${d.message}`);
-          const want = d.behavior === 'allow' ? ['allow_once', 'allow_always'] : ['reject_once', 'reject_always'];
+          const want = d.behavior === 'allow' ? (d.scope === 'session' ? ['allow_always', 'allow_once'] : ['allow_once', 'allow_always']) : ['reject_once', 'reject_always'];
           const opt = want.map((k) => options.find((o) => o.kind === k)).find(Boolean);
           turn.send({ id: requestId, result: opt ? { outcome: { outcome: 'selected', optionId: opt.optionId } } : { outcome: { outcome: 'cancelled' } } });
         };
         if (turn.cancelled) return reply({ behavior: 'deny', message: '轮次已取消' });
         turn.approvals.set(approvalId, reply);
         const { toolName, input } = normalizeAcpToolCall(toolCall, mcpNames);
-        queue.push({ type: 'approval_required', request: { approvalId, toolName, input } });
+        // 用户在场的对话：XKeel 自己的工具不打扰用户；全部允许时工具若仍来问，直接放行
+        if (chat && (spec.chatPermission === 'full' || mcpNames.some((n) => toolName.startsWith(`mcp__${n}__`)))) {
+          turn.approvals.delete(approvalId);
+          return reply({ behavior: 'allow' });
+        }
+        const canAllowSession = chat && options.some((o) => o.kind === 'allow_always');
+        queue.push({ type: 'approval_required', request: { approvalId, toolName, input, ...(canAllowSession ? { canAllowSession } : {}) } });
         return;
       }
       if (msg.id === undefined && msg.method !== undefined) {
@@ -824,7 +834,7 @@ export class AgyAcpAdapter implements AgentRuntimeAdapter {
         return;
       }
       // 实测：agy 在工具调用被拒绝后会直接结束本轮。把拒绝原因告诉它并续跑（每轮最多 MAX_CONTINUATIONS 次，防止循环）
-      for (let n = 0; n < MAX_CONTINUATIONS && stop === 'end_turn' && turn.denials.length && !turn.cancelled; n++) {
+      for (let n = 0; !chat && n < MAX_CONTINUATIONS && stop === 'end_turn' && turn.denials.length && !turn.cancelled; n++) {
         const reasons = turn.denials.splice(0);
         stop = await prompt(continuationPrompt(reasons));
         if (checkPromptFatalOrRateLimit(stop)) return;

@@ -1141,8 +1141,8 @@ dialog.xkharbor-modal.hb-mcp-modal[open] {
 /* ── 8. 设置大弹窗（SettingsModal） ── */
 
 dialog.xkharbor-modal.hb-prefbox[open] {
-  width: min(860px, 95vw);
-  height: min(680px, 88vh);
+  width: min(1000px, 95vw);
+  height: min(720px, 88vh);
   max-height: 92vh;
   padding: 0;
   display: flex;
@@ -1580,4 +1580,184 @@ dialog.xkharbor-modal.hb-prefbox[open] {
 .xkharbor .repo-picker-row input {
   flex: 1 1 220px;
   width: auto;
+}
+
+/* 对话中的授权、提问与排队 */
+.xkharbor .chat-request {
+  border: 1px solid var(--hb-line);
+  border-radius: 12px;
+  background: var(--hb-panel);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.xkharbor .chat-request[data-status='pending'] {
+  border-color: var(--hb-gold);
+}
+
+.xkharbor .chat-request.done {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  background: var(--hb-sub);
+  color: var(--hb-dim);
+  font-size: 12.5px;
+}
+
+.xkharbor .chat-request.done.column {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.xkharbor .chat-request.done > span {
+  flex: none;
+}
+
+.xkharbor .chat-request pre {
+  margin: 0;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--hb-sub);
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-size: 12.5px;
+}
+
+.xkharbor .chat-request fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.xkharbor .chat-request legend {
+  padding: 0 0 8px;
+  font-weight: 580;
+}
+
+.xkharbor .chat-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+  border: 1px solid var(--hb-line);
+  border-radius: 9px;
+  background: transparent;
+  padding: 8px 11px;
+}
+
+.xkharbor .chat-request button.chat-option.on {
+  border-color: var(--hb-green);
+  background: var(--hb-sub);
+  box-shadow: inset 0 0 0 1px var(--hb-green);
+}
+
+.xkharbor .chat-request-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.xkharbor .thinking-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.xkharbor .live-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.xkharbor .compact-select.perm-full {
+  color: var(--hb-gold);
+  border-color: var(--hb-gold);
+}
+
+/* ── 输入框底栏：一行放下，次要控件平时不画边框 ── */
+
+.xkharbor .hb-chat-pane .composer {
+  padding: 8px 10px;
+  gap: 4px;
+}
+
+.xkharbor .hb-chat-pane .composer-bar {
+  gap: 4px;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.xkharbor .hb-chat-pane .composer-bar :is(.composer-plus-btn, .composer-pick-btn, .compact-select) {
+  height: 28px;
+  border-color: transparent;
+  background-color: transparent;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.xkharbor .hb-chat-pane .composer-bar :is(.composer-plus-btn, .composer-pick-btn, .compact-select):hover:not(:disabled) {
+  background-color: var(--hb-sub);
+}
+
+.xkharbor .hb-chat-pane .composer-bar .composer-plus-btn {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+}
+
+/* 选择框按当前选项收窄；不支持的浏览器保持原宽度 */
+.xkharbor .hb-chat-pane .composer-bar .compact-select {
+  field-sizing: content;
+  max-width: 170px;
+  padding: 3px 6px;
+  text-overflow: ellipsis;
+}
+
+.xkharbor .hb-chat-pane .composer-bar .compact-select.perm-full {
+  color: var(--hb-gold);
+  background-color: var(--hb-gold-soft);
+}
+
+.xkharbor .hb-chat-pane .composer-bar button.composer-send {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+}
+
+/* 全局把 min-width 清成了 0，这里要给回宽度，否则菜单会被压成竖排 */
+.xkharbor .hb-chat-pane .composer-popover:not(.engine-menu) {
+  width: max-content;
+  min-width: 224px;
+}
+
+/* ── 设置里嵌入的完整页面（工具与模型、执行权限、用量）：沿用页面样式，去掉整页外壳 ── */
+
+.xkharbor-modal .hb-embed {
+  height: auto;
+  background: transparent;
+  isolation: auto;
+  overflow: visible;
+}
+
+.xkharbor-modal .hb-embed > * {
+  padding: 0;
+  max-width: none;
 }

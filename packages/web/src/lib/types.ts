@@ -9,6 +9,7 @@ export type {
   ChatImageAttachment,
   ChatMessage,
   ChatMessageMeta,
+  ChatRequestRow,
   ChatStepSummary,
   EffectiveAudit,
   FreezeVerdict,
@@ -28,6 +29,8 @@ import type {
   AuditLevel,
   AuditStatusSnapshot,
   BotThreadRow,
+  ChatMessageMeta,
+  ChatRequestRow,
   ChatMessage,
   EffectiveAudit,
   PlanRow,
@@ -130,7 +133,7 @@ export interface OverviewProject {
   readonly id: string;
   readonly name: string;
   readonly kind: string;
-  /** 没有协调 Agent 也没指定主管时为 null：只能直接派活 */
+  /** 没有主控 Bot 也没指定主管时为 null：只能直接派活 */
   readonly manager: string | null;
   readonly repo: string;
   readonly activePlans: number;
@@ -265,6 +268,12 @@ export interface ThreadMessages {
   readonly thread: BotThreadRow;
   readonly employee: { readonly id: string; readonly name: string; readonly role: string; readonly roleName: string; readonly adapter: string; readonly model: string | null; readonly archived: boolean } | null;
   readonly busy: boolean;
+  /** 进行中的轮次：到目前为止的步骤与文字 */
+  readonly live: { readonly turnId: string; readonly startedAt: string; readonly permission: 'ask' | 'full' | null; readonly steps: NonNullable<ChatMessageMeta['steps']>; readonly text: string } | null;
+  /** 正在等哪个对话用完同一个目录 */
+  readonly waitingFor: { readonly threadId: string; readonly title: string; readonly botName: string } | null;
+  /** 工具的授权与提问，由消息卡片 { kind: 'chat_request', requestId } 引用 */
+  readonly requests: readonly ChatRequestRow[];
   readonly messages: readonly ChatMessage[];
   /** 这个对话的任务卡，由消息卡片 { kind: 'task_draft', draftId } 引用 */
   readonly drafts: readonly TaskDraftView[];
@@ -332,6 +341,18 @@ export interface MergePreviewExcludedTask {
 }
 
 /** GET /api/plans/:id/merge-preview */
+export interface UncommittedResponse {
+  readonly branch: string | null;
+  readonly files: readonly string[];
+  readonly total: number;
+  readonly targetBranch: string;
+}
+
+export type AcceptAndMergeResponse =
+  | { readonly status: 'merged'; readonly targetBranch: string; readonly before: string | null; readonly after: string | null }
+  | { readonly status: 'conflict' }
+  | { readonly status: 'accepted_not_merged'; readonly code: string | null; readonly message: string; readonly files: readonly string[] };
+
 export interface MergePreviewResponse {
   readonly planId: string;
   readonly projectId: string;
@@ -339,6 +360,9 @@ export interface MergePreviewResponse {
   readonly integrationBranch: string | null;
   readonly canFastForward: boolean;
   readonly fastForwardReason: string | null;
+  readonly block: { readonly code: string; readonly reason: string; readonly files: readonly string[] } | null;
+  readonly targetMoved: boolean;
+  readonly testsNotRun: boolean;
   readonly includedTasks: readonly MergePreviewIncludedTask[];
   readonly excludedCancelledTasks: readonly MergePreviewExcludedTask[];
   readonly totalFiles: readonly DiffFileStat[];
@@ -490,7 +514,7 @@ export interface ProjectConfigSummary {
   readonly name: string;
   readonly repo: string;
   readonly targetBranch: string;
-  /** 没有协调 Agent 也没指定主管时为 null：只能直接派活 */
+  /** 没有主控 Bot 也没指定主管时为 null：只能直接派活 */
   readonly manager: string | null;
   readonly kind: 'managed' | 'external';
   readonly verify_cmd?: string;
