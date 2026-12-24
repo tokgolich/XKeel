@@ -44,8 +44,9 @@ npx playwright install chromium   # 首次：下载 Chromium 到用户缓存目�
 npm run build && npm run e2e      # 仓库根目录
 ```
 
-全套 10 组零 Token Playwright E2E（真实 Daemon + StubAdapter + 真实 Git）：
+全套 12 组零 Token Playwright E2E（真实 Daemon + StubAdapter + 真实 Git）：
 - `native-chat.e2e.ts`：对话中的授权（允许一次 / 本会话 / 拒绝）、提问、停止、首次切到全部允许的说明、运行进展与改动的文件、同目录排队与直接开始、390px 宽度。
+- `composer-layout.e2e.ts` / `settings-resources.e2e.ts`：输入框底栏与添加菜单的尺寸；设置里的工具、权限与用量可直接操作，二次确认框按 Esc 不关设置，手机宽度不溢出。
 - `first-run.e2e.ts`：全新环境直接进 Bot 对话、空首页两个入口（桌面 / 375px）、全程没有协调 Agent 的「选仓库 → 任务卡 → 执行 → 验收 → 合并」、各页面与设置无旧词、只填名字添加 Bot、无协调 Agent 建项目与直派、启用 / 停用协调 Agent、没有工具时重新检测、目录冲突换目录、工具与模型级联菜单（宽屏 / 窄屏 / 键盘）。
 - `console.e2e.ts`：未登录提示与严格 CSP、启用协调 Agent、对话提议、Plan Gate、结构化提问与知识库沉淀、高危审批先拒后允、合并确认弹窗快进合并、用量台账、任务详情、加载/报错态、已处理提议 409 原因、SSE 断线锁写与重连自动刷新。
 - `task-draft.e2e.ts`：Bot 起草的任务卡全文可见、改内容与选仓库、点击时项目设置变化则不执行、状态回到原对话并进入验收、个人工作区首次开始才创建、忽略、375px 不溢出。
