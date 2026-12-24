@@ -199,7 +199,8 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | POST | `/api/projects/:id/readiness` | boss Cookie / `cli.sock` | 不建计划的项目级就绪预检：`{ adapter?, overnight?, skipVerifyProbe? }` → `{ ok, projectId, blockers[], warnings[], checks }`（检测仓库/分支、引擎在线、防休眠、无沙箱租期与可选临时 `guarded` 沙箱 `verify_cmd` 探活） |
 | GET | `/api/events/recent?limit=50&beforeSeq=` | read | 活动记录倒序分页 `{ events, hasMore, nextBeforeSeq }`（`limit` 钳制 `1..200`，事件载荷强制脱敏） |
 | GET | `/api/plans/:id/timeline` | read | 计划与全部下属任务的升序事件时间线回放 `{ plan, tasks, events, sleepGuardActive, truncated }`（单计划上限 2000 条） |
-| GET | `/api/plans/:id/merge-preview` | read | 合并前只读预览：精确区分已完成 `includedTasks` 与已取消排除项 `excludedCancelledTasks`，基于项目仓只读检查 `canFastForward` / `fastForwardReason`、总 diff 统计与未验证/疑点原因（绝不改动主工作区） |
+| GET | `/api/plans/:id/merge-preview` | read | 合并前只读预览：已完成 `includedTasks` 与已取消 `excludedCancelledTasks`、总 diff 统计、疑点原因；`canFastForward` 表示现在能否合并，不能时 `block` 给出 `{ code, reason, files }`；`targetMoved` 表示目标分支有新提交、合并时会先合好；`testsNotRun` 表示项目没配置测试（只说明，不算风险） |
+| GET | `/api/projects/:id/uncommitted` | read | 项目目录里没提交的文件（≤200）、当前分支与目标分支：放到后台前提醒用 |
 | GET | `/api/knowledge?scope=all\|company\|project&projectId=` | read | 知识库全量条目与正文 `{ entries: [{ id, title, scope, projectId, date, path, content }] }` |
 | GET | `/api/deliverables?status=all\|reviewing\|rework\|completed\|conflict&projectId=` | read | 交付中心聚合（最多 100 条）：近期有产出或处于验收 / 返工 / 完成 / 冲突态的任务及所属计划 / 项目元信息与实测验证/疑点计数 |
 | GET | `/api/diagnostics` | read | 严格脱敏运行摘要 `{ version, gitSha, dataDirName, companyDirName, port, auditStatus, sleepGuard, backups, adapters }`（绝不含凭据、Token 或完整敏感路径） |
@@ -208,6 +209,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | POST | `/api/plans/:id/tasks` | boss | `{ title, brief, employeeId?, dependsOn? }`（老板手动加任务，计划执行中会直接入队） |
 | POST | `/api/plans/:id/events` | boss | `{ type, note?, answers?, saveToKb?, kbScope? }`（`answers` 只用于 `BOSS_ANSWERED`，见上方「结构化提问选项」）（`BOSS_ANSWERED` 默认把问答存入知识库）：`BOSS_REQUEST` / `PLAN_APPROVED` / `REPLAN_REQUESTED` / `BOSS_CANCEL` / `BOSS_ANSWERED` / `BOSS_ABANDON` / `BOSS_MERGE_CONFIRMED` / `BOSS_SENT_BACK`；`note` 记为老板指示 |
 | POST | `/api/tasks/:id/events` | boss | `{ type, note?, answers?, saveToKb?, kbScope? }`（同上）：`APPROVAL_ALLOWED` / `APPROVAL_DENIED` / `BOSS_INTERRUPT` / `BOSS_ANSWERED` / `CONFLICT_REWORK` / `CONFLICT_RESOLVED_BY_BOSS` / `STALE_REDO` / `RETRY` / `SKIP` / `BOSS_CANCEL` |
+| POST | `/api/tasks/:id/accept-and-merge` | boss | `{ head, acknowledgeRisks? }`：单任务计划一步验收并合并（规格 20261224-accept-and-merge）。返回 `merged`（含前后提交）/ `conflict` / `accepted_not_merged`；合并前就能发现的阻碍返回 409 `merge_blocked` 与 `code`、`files`，任务仍是待验收，可直接重试。计划级 `BOSS_MERGE_CONFIRMED` 走同一套合并规则（`src/runtime/final-merge.ts`） |
 | POST | `/api/tasks/:id/review` | boss | `{ decision, feedback, head?, comments? }`：老板验收直派任务（`reviewer=boss`）。`comments: [{ path, side: 'new'\|'old', line, endLine?, body }]`（≤50 条）只能随 `request_changes` 提交，`head` 必须等于任务分支当前 HEAD（否则 409）；路径 / 行号不在 diff 内返回 400；被批注的原代码由服务端截取，注入员工的返工清单由服务端确定性生成，并记一条 `task.review_comments` 事件 |
 | GET | `/api/tasks/:id/diff` | read | 任务改动的文件列表 `{ base, head, files: [{ path, oldPath?, added, deleted, binary, tooLarge }] }`（项目仓库里比较集成分支与任务分支，Worktree 清理后照样能看；已合并的任务取合并前的集成分支为起点）；`?path=` 另带该文件的 `hunks`（路径必须在列表里，否则 404；二进制 / 超过 3000 行或 512 KB 为 null） |
 | GET | `/api/employees/:id/profile` | read | `{ persona, memory }`，各为 `{ text, chars, limit, path, sha, dirty, history: [{ sha, at, message }] }`（`sha` 为该文件最近一次提交，保存时作为 `baseSha` 回传；`dirty` = 工作区有未提交修改） |

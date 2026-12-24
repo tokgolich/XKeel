@@ -166,6 +166,12 @@ export class BotChatDesk {
         if (!this.closed) this.onEvent(e);
       });
     });
+    // 有 Bot 正在用户目录里干活时，不往里合并
+    this.orchestrator.setDirectoryBusy((dir) => {
+      const thread = this.dirs.user(dir);
+      const row = thread ? this.store.getThread(thread) : null;
+      return row ? (this.config.snapshot.employees.get(row.employeeId)?.name ?? row.employeeId) : null;
+    });
     this.recoverDrafts();
     // 上次退出时还在等的授权和提问已经没有工具在接，不能再批准
     this.store.expireChatRequests();

@@ -25,6 +25,12 @@ export class DirectoryQueue {
     this.entries = this.entries.filter((e) => e.threadId !== threadId);
   }
 
+  /** 正在用（或排队要用）某个目录的对话 */
+  user(dir: string): string | null {
+    const real = realpathSync.native(dir);
+    return this.entries.find((e) => e.dir === real)?.threadId ?? null;
+  }
+
   /** 排在前面、还没结束的对话；没有则可以开始 */
   blocker(threadId: string): string | null {
     const i = this.entries.findIndex((e) => e.threadId === threadId);

@@ -35,7 +35,7 @@ import { loadKnowledge } from '../company/knowledge.ts';
 import { permissionsOf } from '../config/company-config.ts';
 import { mountStatic } from './static.ts';
 import { evidenceSuspicions } from '../company/evidence.ts';
-import { CommandInvalidError, CommandRejectedError, CoordinatorRequiredError, type Orchestrator } from '../runtime/orchestrator.ts';
+import { CommandInvalidError, CommandRejectedError, CoordinatorRequiredError, MergeBlockedError, type Orchestrator } from '../runtime/orchestrator.ts';
 import { FREEZE_VERDICTS, REASON_CODES, type FreezeVerdict } from '../runtime/audit.ts';
 import { createUnsandboxedGrant, evaluateUnsandboxedGrant, type TrustGrantEvaluation } from '../runtime/trust-grants.ts';
 import type { AutomationScheduler } from '../runtime/automations.ts';
@@ -251,6 +251,7 @@ const ReviewBody = z
     reasonCode: ReasonCodeParam.optional(),
   })
   .strict();
+const AcceptAndMergeBody = z.object({ head: z.string().regex(/^[0-9a-f]{40,64}$/), acknowledgeRisks: z.boolean().default(false) }).strict();
 const IdParam = z.uuid();
 const UPLOAD_FILE_RE = /^[0-9]{8}-[a-f0-9]{12}\.(png|jpg|webp|gif)$/;
 const UPLOAD_MIME_TO_EXT = {
@@ -391,6 +392,7 @@ export function securedApp(port: number, sessions: Sessions): { app: Hono<Env>; 
     if (err instanceof NotFoundError) return c.json({ error: 'not_found', message: err.message }, 404);
     if (err instanceof IllegalTransitionError) return c.json({ error: 'illegal_transition', message: err.message }, 409);
     if (err instanceof ConcurrentUpdateError) return c.json({ error: 'conflict', message: err.message }, 409);
+    if (err instanceof MergeBlockedError) return c.json({ error: 'merge_blocked', message: err.message, code: err.block.code, files: err.block.files }, 409);
     if (err instanceof CoordinatorRequiredError) return c.json({ error: 'coordinator_required', message: err.message }, 409);
     if (err instanceof NoAvailableToolError) return c.json({ error: 'no_available_tool', message: err.message }, 409);
     if (err instanceof CommandRejectedError || err instanceof PrimaryThreadError) return c.json({ error: 'rejected', message: err.message }, 409);
@@ -571,6 +573,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
       bossOverrides: deps.store.listBossOverrides(task.planId, task.id),
       // Daemon 客观核对（公司模型修订 §7.2），与主管 task_inspect 同源
       suspicions: evidenceSuspicions(task),
+      acceptAndMerge: deps.orchestrator.acceptAndMergeTarget(task.id),
       events: deps.store.listEntityEvents('task', task.id),
     });
   });
@@ -1478,6 +1481,15 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const task = await deps.orchestrator.reviewDecision(id(c), body.decision, body.feedback, { kind: 'boss' }, lines, body.reasonCode);
     return c.json({ task });
   });
+
+  // 看过改动后一步验收并合并（只有浏览器会话；单任务计划）
+  app.post('/api/tasks/:id/accept-and-merge', need('boss'), async (c) => {
+    const body = AcceptAndMergeBody.parse(await c.req.json());
+    const result = await deps.orchestrator.acceptAndMerge(id(c), body);
+    return c.json({ ...result, task: deps.store.getTask(id(c)) });
+  });
+  // 放到后台前的提醒：没提交的改动后台看不到
+  app.get('/api/projects/:id/uncommitted', need('read'), async (c) => c.json(await deps.orchestrator.uncommitted(ProjectId.parse(c.req.param('id')))));
 
   // Diff 审阅（只读）：文件列表；?path= 时另带该文件的 hunk。员工写的代码按不可信数据由前端纯文本渲染
   app.get('/api/tasks/:id/diff', need('read'), async (c) => {
