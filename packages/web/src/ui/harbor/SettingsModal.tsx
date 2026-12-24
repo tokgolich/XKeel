@@ -14,7 +14,6 @@ import { apiGet, apiPatch, apiPost } from '../../lib/api.ts';
 import type { SendKeyMode, StartViewMode } from '../../lib/harbor-prefs.ts';
 import { getHostPlatform, sleepGuardName } from '../../lib/host.ts';
 import { THEME_LABEL, type ThemeMode } from '../../lib/theme.ts';
-import { EXECUTION_MODE_LABEL } from '../../lib/trust.ts';
 import type {
   AuditLevel,
   AuditStatusResponse,
@@ -24,8 +23,7 @@ import type {
   ProjectConfigSummary,
 } from '../../lib/types.ts';
 import { CanWrite, ErrorBox, fmtTime, Loadable } from '../common.tsx';
-import { go, useAction, useCache, useQuery, useTheme } from '../hooks.tsx';
-import { useCachedProjectTrusts } from '../ProjectTrust.tsx';
+import { useAction, useCache, useQuery, useTheme } from '../hooks.tsx';
 import {
   IconActivity,
   IconAlertTriangle,
@@ -45,8 +43,11 @@ import {
   IconX,
 } from '../Icons.tsx';
 import { CopyButton } from '../RichText.tsx';
+import { UsageView } from '../Usage.tsx';
 import { DesktopUpdate } from './DesktopUpdate.tsx';
 import { useHarborShell } from './shell-context.tsx';
+import { ToolsView } from './ToolsView.tsx';
+import { TrustView } from './TrustView.tsx';
 
 export interface SettingsModalProps {
   readonly overview: Overview;
@@ -83,7 +84,7 @@ const SETTINGS_NAV: readonly SettingsNavSpec[] = [
   { key: 'diagnostics', label: '连接与诊断', group: '审计、数据与诊断', icon: <IconActivity size={15} /> },
 ];
 
-/** 兼容 shell-context.tsx 的 0..6 索引契约（含 COMPANY_SETTINGS_TAB=1 与 DIAGNOSTICS_SETTINGS_TAB=6） */
+/** 兼容 shell-context.tsx 的 0..7 索引契约（含 COMPANY_SETTINGS_TAB=1 与 DIAGNOSTICS_SETTINGS_TAB=6） */
 const SHELL_TAB_TO_KEY: readonly SettingsKey[] = [
   'appearance',
   'company',
@@ -92,6 +93,7 @@ const SHELL_TAB_TO_KEY: readonly SettingsKey[] = [
   'audit',
   'shortcuts',
   'diagnostics',
+  'tools',
 ];
 
 interface CompanyApiResponse {
@@ -154,10 +156,13 @@ export function SettingsModal(props: SettingsModalProps) {
     shell.closeSettings();
   };
 
-  const navigateAndClose = (target: Parameters<typeof go>[0]) => {
-    handleClose();
-    go(target);
-  };
+  // 设置里的链接会跳到别的页面，跳转后收起设置
+  const closeSettings = shell.closeSettings;
+  useEffect(() => {
+    if (!shell.settingsOpen) return;
+    window.addEventListener('hashchange', closeSettings);
+    return () => window.removeEventListener('hashchange', closeSettings);
+  }, [shell.settingsOpen, closeSettings]);
 
   if (!shell.settingsOpen) {
     return <dialog ref={dialogRef} className="xkharbor-modal hb-modal hb-prefbox" data-testid="settings-modal" />;
@@ -171,6 +176,8 @@ export function SettingsModal(props: SettingsModalProps) {
         data-testid="settings-modal"
         aria-label="设置"
         onCancel={(e) => {
+          // 设置里的二次确认框按 Esc 时，事件会冒泡到这里：只关那个框
+          if (e.target !== dialogRef.current) return;
           e.preventDefault();
           handleClose();
         }}
@@ -184,7 +191,6 @@ export function SettingsModal(props: SettingsModalProps) {
           activeKey={activeKey}
           onSelectKey={setActiveKey}
           onClose={handleClose}
-          onNavigate={navigateAndClose}
         />
       </dialog>
     </>
@@ -197,9 +203,8 @@ function SettingsModalBody(props: {
   readonly activeKey: SettingsKey;
   readonly onSelectKey: (k: SettingsKey) => void;
   readonly onClose: () => void;
-  readonly onNavigate: (target: Parameters<typeof go>[0]) => void;
 }) {
-  const { overview: o, activeKey, onSelectKey, onClose, onNavigate } = props;
+  const { overview: o, activeKey, onSelectKey, onClose } = props;
   const shell = useHarborShell();
   const canWrite = useContext(CanWrite) && !shell.offline && o.access === 'boss';
   const cache = useCache();
@@ -299,10 +304,10 @@ function SettingsModalBody(props: {
           {activeKey === 'appearance' ? <AppearanceSection /> : null}
           {activeKey === 'company' ? <CompanySection overview={o} canWrite={canWrite} /> : null}
           {activeKey === 'tools' ? (
-            <ToolsSection overview={o} onOpenTools={() => onNavigate({ view: 'tools' })} />
+            <div className="xkharbor hb-embed"><ToolsView overview={o} embedded /></div>
           ) : null}
           {activeKey === 'trust' ? (
-            <TrustSection overview={o} onOpenTrust={() => onNavigate({ view: 'trust' })} />
+            <TrustSection overview={o} />
           ) : null}
           {activeKey === 'concurrency' ? (
             <ConcurrencySection
@@ -310,8 +315,6 @@ function SettingsModalBody(props: {
               canWrite={canWrite}
               companyEntry={companyQuery}
               onRetry={() => cache.invalidate('company-config')}
-              onOpenUsage={() => onNavigate({ view: 'usage' })}
-              onOpenSchedule={() => onNavigate({ view: 'schedule' })}
             />
           ) : null}
           {activeKey === 'audit' ? (
@@ -650,72 +653,13 @@ function CompanySection(props: { readonly overview: Overview; readonly canWrite:
   );
 }
 
-/* ── 3. 工具与模型 ── */
-
-function ToolsSection(props: {
-  readonly overview: Overview;
-  readonly onOpenTools: () => void;
-}) {
-  const { overview: o } = props;
-  const onlineCount = o.adapters.filter((a) => a.online).length;
-  const offlineCount = o.adapters.length - onlineCount;
-
-  return (
-    <div className="hb-stack">
-      <div className="hb-card">
-        <div className="hb-rule">
-          <div className="hb-fill">
-            <strong>本机引擎与可用模型</strong>
-            <small>
-              已探测 {o.adapters.length} 个引擎（{onlineCount} 个在线{offlineCount > 0 ? ` · ${offlineCount} 个离线/熔断` : ''}），可查看模型目录和恢复熔断。
-            </small>
-          </div>
-          <button type="button" className="hb-btn hb-btn-primary" data-testid="settings-go-tools" onClick={props.onOpenTools}>
-            前往工具与模型
-          </button>
-        </div>
-      </div>
-
-      {o.adapters.length > 0 ? (
-        <section className="hb-pref-section">
-          <h3>当前引擎状态一览</h3>
-          <div className="hb-card">
-            {o.adapters.map((a) => (
-              <div key={a.type} className="hb-rule">
-                <div className="hb-fill">
-                  <strong>{adapterLabel(a.type)}</strong>
-                  <small>
-                    <code>{a.type}</code>
-                    {a.consecutiveFailures > 0 ? ` · 连续失败 ${a.consecutiveFailures} 次` : ''}
-                  </small>
-                </div>
-                <span className={`hb-pill ${a.online ? 'tone-green' : 'tone-hot'}`}>{a.online ? '在线' : '离线 / 熔断'}</span>
-              </div>
-            ))}
-          </div>
-        </section>
-      ) : null}
-    </div>
-  );
-}
-
 /* ── 4. 权限与审批 ── */
 
-function TrustSection(props: { readonly overview: Overview; readonly onOpenTrust: () => void }) {
-  const { overview: o } = props;
-  const trustSummary = useCachedProjectTrusts(o, true);
+function TrustSection(props: { readonly overview: Overview }) {
   return (
     <div className="hb-stack">
-      <div className="hb-card">
-        <div className="hb-rule">
-          <div className="hb-fill">
-            <strong>项目执行权限、无沙箱租期与安全冻结</strong>
-            <small>管理各项目受控沙箱模式、30d/14d 无沙箱租期授权/续期/撤销，以及主仓异常变更后的安全冻结解冻。</small>
-          </div>
-          <button type="button" className="hb-btn hb-btn-primary" data-testid="settings-go-trust" onClick={props.onOpenTrust}>
-            管理执行权限
-          </button>
-        </div>
+      <div className="xkharbor hb-embed">
+        <TrustView overview={props.overview} projectId={null} embedded />
       </div>
 
       <section className="hb-pref-section">
@@ -751,46 +695,6 @@ function TrustSection(props: { readonly overview: Overview; readonly onOpenTrust
           </div>
         </div>
       </section>
-
-      {o.projects.length > 0 ? (
-        <section className="hb-pref-section">
-          <h3>项目实时生效执行模式（实测 /api/projects/:id/trust）</h3>
-          <div className="hb-card" data-testid="settings-trust-projects">
-            {o.projects.map((p) => {
-              const trust = trustSummary.views.get(p.id);
-              const trustErr = trustSummary.errors.get(p.id);
-              return (
-                <div key={p.id} className="hb-rule" data-testid={`settings-trust-project-${p.id}`}>
-                  <div className="hb-fill">
-                    <strong>{p.name}</strong>
-                    <small>
-                      <code>{p.id}</code>
-                      {trustErr
-                        ? ` · 权限接口异常：${trustErr}`
-                        : trust?.isUnsandboxed && trust.remainingLabel
-                          ? ` · 无沙箱租期剩余 ${trust.remainingLabel}`
-                          : trust && !trust.supported
-                            ? ' · 仅 YAML 基线（后端未启用实时租期接口）'
-                            : ''}
-                    </small>
-                  </div>
-                  {trustErr ? (
-                    <span className="hb-badge tone-gold">状态未知</span>
-                  ) : !trust ? (
-                    <span className="hb-badge tone-dim">核验中…</span>
-                  ) : trust.isUnsandboxed ? (
-                    <span className="hb-badge tone-hot">无沙箱生效中</span>
-                  ) : !trust.supported ? (
-                    <span className="hb-badge tone-dim">YAML 基线 · {EXECUTION_MODE_LABEL[trust.yamlMode]}</span>
-                  ) : (
-                    <span className="hb-badge tone-green">{EXECUTION_MODE_LABEL[trust.effectiveMode]}</span>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      ) : null}
     </div>
   );
 }
@@ -802,29 +706,14 @@ function ConcurrencySection(props: {
   readonly canWrite: boolean;
   readonly companyEntry: ReturnType<typeof useQuery<CompanyApiResponse>>;
   readonly onRetry: () => void;
-  readonly onOpenUsage: () => void;
-  readonly onOpenSchedule: () => void;
 }) {
   const { overview: o, canWrite, companyEntry, onRetry } = props;
   const perAdapterEntries = Object.entries(o.concurrency.perAdapter ?? {});
 
   return (
     <div className="hb-stack">
-      <div className="hb-card">
-        <div className="hb-rule">
-          <div className="hb-fill">
-            <strong>用量与 Token 台账</strong>
-            <small>只汇总工具真实上报的 Token、耗时与已知金额（不做虚假估价或本地 USD 假告警）。</small>
-          </div>
-          <div className="hb-wrap" style={{ gap: 6 }}>
-            <button type="button" className="hb-btn hb-btn-outline" onClick={props.onOpenSchedule}>
-              运行调度
-            </button>
-            <button type="button" className="hb-btn hb-btn-primary" data-testid="settings-go-usage" onClick={props.onOpenUsage}>
-              查看用量明细
-            </button>
-          </div>
-        </div>
+      <div className="xkharbor hb-embed">
+        <UsageView overview={o} embedded />
       </div>
 
       <section className="hb-pref-section">

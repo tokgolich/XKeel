@@ -16,7 +16,7 @@ export type SendKeyMode = 'cmd_enter' | 'enter';
 export type StartViewMode = 'home' | 'inbox' | 'chat' | 'flow' | 'projects';
 
 export const PRIMARY_NAV_KEYS = ['home', 'inbox', 'projects', 'flow', 'schedule', 'files'] as const;
-export const RESOURCE_NAV_KEYS = ['team', 'kb', 'auto', 'usage', 'tools', 'trust'] as const;
+export const RESOURCE_NAV_KEYS = ['team', 'kb', 'auto'] as const;
 export const HARBOR_NAV_KEYS = [...PRIMARY_NAV_KEYS, ...RESOURCE_NAV_KEYS] as const;
 
 export type PrimaryNavKey = (typeof PRIMARY_NAV_KEYS)[number];
@@ -51,7 +51,7 @@ export interface HarborPrefs {
   readonly sendKey: SendKeyMode;
   /** 空 Hash 时默认启动页 */
   readonly startView: StartViewMode;
-  /** 资源组导航顺序（保持全部 6 项完整不丢失） */
+  /** 资源组导航顺序（缺的按默认顺序补齐，已移走的忽略） */
   readonly navOrder: readonly ResourceNavKey[];
 }
 

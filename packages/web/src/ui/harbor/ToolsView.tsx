@@ -23,6 +23,8 @@ import { DIAGNOSTICS_SETTINGS_TAB, useOptionalHarborShell } from './shell-contex
 
 export interface ToolsViewProps {
   readonly overview: Overview;
+  /** 嵌在设置里：标题与「连接与诊断」入口由设置提供 */
+  readonly embedded?: boolean;
 }
 
 interface AdapterModelsResponse {
@@ -107,11 +109,11 @@ export function ToolsView(props: ToolsViewProps) {
     <div className="hb-tools-view" data-testid="harbor-tools-view">
       <div className="hb-title hb-spread">
         <div>
-          <h1>工具与模型</h1>
+          {props.embedded ? null : <h1>工具与模型</h1>}
           <p>查看本机 Claude Code、Codex 和 Antigravity 的状态与可用模型。</p>
         </div>
         <div className="hb-wrap" style={{ gap: 8 }}>
-          {harborShell ? (
+          {harborShell && !props.embedded ? (
             <button
               type="button"
               className="hb-btn hb-btn-outline"

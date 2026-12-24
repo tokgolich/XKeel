@@ -36,7 +36,7 @@ import {
 } from '../Icons.tsx';
 import { FREEZE_VERDICT_OPTIONS, UnsandboxedBadge, useCachedProjectTrusts } from '../ProjectTrust.tsx';
 
-export function TrustView(props: { overview: Overview; projectId?: string | null }) {
+export function TrustView(props: { overview: Overview; projectId?: string | null; embedded?: boolean }) {
   const o = props.overview;
   const cache = useCache();
   const canWrite = useContext(CanWrite);
@@ -122,10 +122,12 @@ export function TrustView(props: { overview: Overview; projectId?: string | null
     <div className="hb-work-page" data-testid="trust-page">
       <div className="hb-work-head">
         <div>
-          <h1>
-            <IconShieldCheck size={20} />
-            执行权限与安全治理
-          </h1>
+          {props.embedded ? null : (
+            <h1>
+              <IconShieldCheck size={20} />
+              执行权限与安全治理
+            </h1>
+          )}
           <p>
             按项目集中管控 OS 级沙箱档位、无沙箱 30/14 天租期与主仓安全冻结解冻；所有状态直连 Daemon 实时核验。
           </p>

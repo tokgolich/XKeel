@@ -21,14 +21,18 @@ export const SETTINGS_TABS: readonly SettingsTabMeta[] = [
   { index: 0, key: 'appearance', label: '外观与交互', group: '通用' },
   { index: 1, key: 'company', label: '工作区', group: '通用' },
   { index: 2, key: 'trust', label: '权限与审批', group: '团队与安全' },
-  { index: 3, key: 'concurrency', label: '并发与自动化', group: '团队与安全' },
+  { index: 3, key: 'concurrency', label: '用量与并发', group: '团队与安全' },
   { index: 4, key: 'audit', label: '审计与留存', group: '运行与诊断' },
   { index: 5, key: 'shortcuts', label: '快捷键', group: '通用' },
   { index: 6, key: 'diagnostics', label: '连接与诊断', group: '运行与诊断' },
+  { index: 7, key: 'tools', label: '工具与模型', group: '团队与安全' },
 ] as const;
 
 export const COMPANY_SETTINGS_TAB = 1;
+export const TRUST_SETTINGS_TAB = 2;
+export const USAGE_SETTINGS_TAB = 3;
 export const DIAGNOSTICS_SETTINGS_TAB = 6;
+export const TOOLS_SETTINGS_TAB = 7;
 
 export interface CapturedFocus {
   readonly element: HTMLElement | null;

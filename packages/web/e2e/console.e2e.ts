@@ -239,8 +239,10 @@ async function run(): Promise<void> {
     await page.getByTestId('nav-home').click();
     await page.getByTestId('home-start').waitFor();
     assert.equal(await page.getByTestId('home-usage-today').count(), 0);
-    await page.getByTestId('nav-usage').click();
+    await page.getByTestId('open-settings').click();
+    await page.getByTestId('settings-tab-concurrency').click();
     await visible('这个时间范围内还没有 Agent 轮次');
+    await page.getByTestId('settings-close-btn').click();
 
     // 对话 → 总控提交两个提议（SSE 推送刷新对话）
     await page.getByTestId('bot-chief').click();

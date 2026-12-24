@@ -1141,8 +1141,8 @@ dialog.xkharbor-modal.hb-mcp-modal[open] {
 /* ── 8. 设置大弹窗（SettingsModal） ── */
 
 dialog.xkharbor-modal.hb-prefbox[open] {
-  width: min(860px, 95vw);
-  height: min(680px, 88vh);
+  width: min(1000px, 95vw);
+  height: min(720px, 88vh);
   max-height: 92vh;
   padding: 0;
   display: flex;
@@ -1746,4 +1746,18 @@ dialog.xkharbor-modal.hb-prefbox[open] {
 .xkharbor .hb-chat-pane .composer-popover:not(.engine-menu) {
   width: max-content;
   min-width: 224px;
+}
+
+/* ── 设置里嵌入的完整页面（工具与模型、执行权限、用量）：沿用页面样式，去掉整页外壳 ── */
+
+.xkharbor-modal .hb-embed {
+  height: auto;
+  background: transparent;
+  isolation: auto;
+  overflow: visible;
+}
+
+.xkharbor-modal .hb-embed > * {
+  padding: 0;
+  max-width: none;
 }

@@ -168,8 +168,10 @@ async function run(): Promise<void> {
   await trustPanel.getByTestId('project-mode-badge').filter({ hasText: '受控沙箱' }).waitFor();
   await trustPanel.getByTestId('trust-downgraded-reason').filter({ hasText: '已由你手动撤销无沙箱授权' }).waitFor();
   assert.equal(await page.getByTestId('harbor-headwarn').count(), 0, '撤销后全局无沙箱警示横幅应消失');
-  await page.getByTestId('nav-trust').click();
+  await page.getByTestId('open-settings').click();
+  await page.getByTestId('settings-tab-trust').click();
   await page.getByTestId('trust-global-indicator').filter({ hasText: '全量沙箱受控' }).waitFor();
+  await page.getByTestId('settings-close-btn').click();
   const revoked = d.store.getProjectTrustGrant('lab');
   assert.ok(revoked && revoked.revokedAt !== null && revoked.revokeReason === 'boss_revoked', '真实 DELETE /trust/unsandboxed 应在 SQLite 撤销授权');
 
@@ -188,7 +190,8 @@ async function run(): Promise<void> {
   await page.reload();
   await trustPanel.getByRole('alert').filter({ hasText: '信任服务暂时不可用' }).waitFor();
   await page.getByTestId('harbor-headwarn').filter({ hasText: '执行权限状态未知' }).waitFor();
-  await page.getByTestId('nav-trust').click();
+  await page.getByTestId('open-settings').click();
+  await page.getByTestId('settings-tab-trust').click();
   const indicator = page.getByTestId('trust-global-indicator');
   await indicator.filter({ hasText: '权限状态未知' }).waitFor();
   assert.equal(await indicator.getAttribute('data-indicator'), 'unknown', '报错态绝不假显示全量沙箱受控');

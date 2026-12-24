@@ -3,7 +3,7 @@
  * - 顶部桌面壳拖动区（保留 28px 交通灯留白 + 折叠按钮）
  * - 品牌帆船徽标 + 搜索与跳转 ⌘K
  * - 常驻导航 6 项（工作台 / 收件箱[含计数] / 项目与任务 / 协作编排 / 运行调度 / 交付中心）
- * - 可折叠「资源」组（团队 / 知识库 / 自动化 / 用量 / 工具与模型 / 执行权限）
+ * - 可折叠「资源」组（团队 / 知识库 / 自动化）
  * - 可折叠且可双态切换「常用对话 / 最近项目」组（无沙箱项目贴红标）
  * - 底脚：服务连接状态、T013 DesktopUpdate、活动记录、设置 ⌘,、公司账号卡
  */
@@ -17,10 +17,8 @@ import type { Overview } from '../../lib/types.ts';
 import { go } from '../hooks.tsx';
 import {
   avatarTone,
-  IconBlocks,
   IconBookOpen,
   IconCalendarClock,
-  IconChart,
   IconChevronDown,
   IconChevronRight,
   IconCircleDot,
@@ -36,7 +34,6 @@ import {
   IconPlus,
   IconSearch,
   IconSettings,
-  IconShieldCheck,
   IconUsers,
   IconWorkflow,
   IconX,
@@ -73,9 +70,6 @@ const RESOURCE_NAV_MAP: Readonly<Record<ResourceNavKey, ResourceNavSpec>> = {
   team: { key: 'team', view: 'team', label: '团队', testId: 'nav-team', icon: <IconUsers size={16} /> },
   kb: { key: 'kb', view: 'kb', label: '知识库', testId: 'nav-kb', icon: <IconBookOpen size={16} /> },
   auto: { key: 'auto', view: 'automations', label: '自动化', testId: 'nav-automations', icon: <IconZap size={16} /> },
-  usage: { key: 'usage', view: 'usage', label: '用量', testId: 'nav-usage', icon: <IconChart size={16} /> },
-  tools: { key: 'tools', view: 'tools', label: '工具与模型', testId: 'nav-tools', icon: <IconBlocks size={16} /> },
-  trust: { key: 'trust', view: 'trust', label: '执行权限', testId: 'nav-trust', icon: <IconShieldCheck size={16} /> },
 };
 
 export interface HarborSidebarProps {
@@ -101,6 +95,9 @@ export function HarborSidebar(props: HarborSidebarProps) {
   const inboxTotal = o.inboxCount.total;
   const inboxUrgent = o.inboxCount.approvals > 0 || frozenCount > 0;
   const hasTrustAlert = trustSummary.unsandboxed.length > 0 || trustSummary.unknown.length > 0 || frozenCount > 0;
+
+  /** 这三页平时在设置里看，从提醒直达时单独成页 */
+  const inSettings = route.view === 'usage' || route.view === 'tools' || route.view === 'trust';
 
   const navigate = (target: Parameters<typeof go>[0]) => {
     go(target);
@@ -220,20 +217,6 @@ export function HarborSidebar(props: HarborSidebarProps) {
                   {spec.key === 'auto' && o.automations.tripped > 0 ? (
                     <span className="hb-count is-hot hb-tabular" title="有定时自动化已熔断">
                       {o.automations.tripped}
-                    </span>
-                  ) : null}
-                  {spec.key === 'trust' && hasTrustAlert ? (
-                    <span
-                      className="hb-dotcount"
-                      title={
-                        frozenCount > 0
-                          ? `存在 ${frozenCount} 个安全冻结计划`
-                          : trustSummary.unsandboxed.length > 0
-                            ? `${trustSummary.unsandboxed.length} 个项目处于无沙箱模式`
-                            : '存在项目权限状态未知'
-                      }
-                    >
-                      <IconCircleDot size={13} />
                     </span>
                   ) : null}
                 </button>
@@ -388,13 +371,27 @@ export function HarborSidebar(props: HarborSidebarProps) {
 
         <button
           type="button"
-          className={`hb-btn hb-navitem hb-gear ${settingsOpen ? 'is-chosen' : ''}`}
+          className={`hb-btn hb-navitem hb-gear ${settingsOpen || inSettings ? 'is-chosen' : ''}`}
           data-testid={inDrawer ? 'drawer-open-settings' : 'open-settings'}
           aria-label="设置"
           onClick={() => openSettings(0)}
         >
           <IconSettings size={16} />
           <span className="hb-nav-label hb-fill hb-clip">设置</span>
+          {hasTrustAlert ? (
+            <span
+              className="hb-dotcount"
+              title={
+                frozenCount > 0
+                  ? `存在 ${frozenCount} 个安全冻结计划`
+                  : trustSummary.unsandboxed.length > 0
+                    ? `${trustSummary.unsandboxed.length} 个项目处于无沙箱模式`
+                    : '存在项目权限状态未知'
+              }
+            >
+              <IconCircleDot size={13} />
+            </span>
+          ) : null}
           <kbd>⌘,</kbd>
         </button>
 
