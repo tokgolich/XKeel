@@ -941,8 +941,8 @@ function Composer(props: {
               rows={2}
               placeholder={
                 props.isChief
-                  ? `说说你想做什么（支持粘贴/拖入图片，${sendKey === 'enter' ? 'Enter 发送，Shift + Enter 换行' : '⌘/Ctrl + Enter 发送'}）`
-                  : `问问题，或直接说要做什么（支持粘贴/拖入图片，${sendKey === 'enter' ? 'Enter 发送，Shift + Enter 换行' : '⌘/Ctrl + Enter 发送'}）`
+                  ? `说说你想做什么（${sendKey === 'enter' ? 'Enter 发送，Shift + Enter 换行' : '⌘/Ctrl + Enter 发送'}）`
+                  : `问问题，或直接说要做什么（${sendKey === 'enter' ? 'Enter 发送，Shift + Enter 换行' : '⌘/Ctrl + Enter 发送'}）`
               }
               maxLength={20_000}
             />
@@ -1011,9 +1011,9 @@ function Composer(props: {
                 <IconMessage size={12} />
                 对话
               </button>
-              <button type="button" className={props.mode === 'dispatch' ? 'pill active' : 'pill'} aria-pressed={props.mode === 'dispatch'} onClick={() => props.setMode('dispatch')}>
+              <button type="button" className={props.mode === 'dispatch' ? 'pill active' : 'pill'} aria-pressed={props.mode === 'dispatch'} aria-label="放到后台跑" title="放到后台跑：在独立的工作目录里执行，做完等你验收" onClick={() => props.setMode('dispatch')}>
                 <IconRocket size={12} />
-                放到后台跑
+                后台
               </button>
             </div>
           ) : null}
@@ -1023,10 +1023,10 @@ function Composer(props: {
               className="compact-select"
               value={props.projectId && props.projectId !== personalId ? props.projectId : ''}
               disabled={!canWrite || patch.pending}
-              title="Bot 直接在这个项目的目录里工作；切换后会话从新的目录重新开始"
+              title="Bot 直接在这个项目的目录里工作，没选项目时用个人工作区；切换后会话从新的目录重新开始"
               onChange={(e) => repo.intercept(e.target.value) || void linkProject(e.target.value || null)}
             >
-              <option value="">个人工作区（不选项目）</option>
+              <option value="">个人工作区</option>
               <ProjectOptions projects={projects.filter((p) => p.id !== personalId)} picked={repo.picked} />
             </select>
           ) : null}
@@ -1075,9 +1075,8 @@ function Composer(props: {
                   {stop.pending ? '正在停止…' : '停止'}
                 </button>
               ) : null}
-              <button type="submit" className="primary" disabled={!canSendChat}>
-                <IconSend size={13} />
-                {send.pending ? '发送中…' : '发送'}
+              <button type="submit" className="primary composer-send" aria-label={send.pending ? '发送中…' : '发送'} title="发送" disabled={!canSendChat}>
+                <IconSend size={14} />
               </button>
               </>
             )}

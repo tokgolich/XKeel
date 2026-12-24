@@ -1690,3 +1690,60 @@ dialog.xkharbor-modal.hb-prefbox[open] {
   color: var(--hb-gold);
   border-color: var(--hb-gold);
 }
+
+/* ── 输入框底栏：一行放下，次要控件平时不画边框 ── */
+
+.xkharbor .hb-chat-pane .composer {
+  padding: 8px 10px;
+  gap: 4px;
+}
+
+.xkharbor .hb-chat-pane .composer-bar {
+  gap: 4px;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.xkharbor .hb-chat-pane .composer-bar :is(.composer-plus-btn, .composer-pick-btn, .compact-select) {
+  height: 28px;
+  border-color: transparent;
+  background-color: transparent;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.xkharbor .hb-chat-pane .composer-bar :is(.composer-plus-btn, .composer-pick-btn, .compact-select):hover:not(:disabled) {
+  background-color: var(--hb-sub);
+}
+
+.xkharbor .hb-chat-pane .composer-bar .composer-plus-btn {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+}
+
+/* 选择框按当前选项收窄；不支持的浏览器保持原宽度 */
+.xkharbor .hb-chat-pane .composer-bar .compact-select {
+  field-sizing: content;
+  max-width: 170px;
+  padding: 3px 6px;
+  text-overflow: ellipsis;
+}
+
+.xkharbor .hb-chat-pane .composer-bar .compact-select.perm-full {
+  color: var(--hb-gold);
+  background-color: var(--hb-gold-soft);
+}
+
+.xkharbor .hb-chat-pane .composer-bar button.composer-send {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+}
+
+/* 全局把 min-width 清成了 0，这里要给回宽度，否则菜单会被压成竖排 */
+.xkharbor .hb-chat-pane .composer-popover:not(.engine-menu) {
+  width: max-content;
+  min-width: 224px;
+}

@@ -168,7 +168,7 @@ describe('任务卡（Chromium + 真实 Daemon）', () => {
       assert.equal(await cards.getByRole('button', { name: '开始', exact: true }).count(), 0);
       assert.equal(d.store.listPlans().length, 0);
       assert.deepEqual([...d.config.snapshot.projects.keys()], ['personal'], '对话在个人工作区里进行');
-      assert.deepEqual(await page.getByLabel('关联项目', { exact: true }).locator('option').allInnerTexts(), ['个人工作区（不选项目）', '＋ 选择本机仓库…'], '个人工作区只出现一次');
+      assert.deepEqual(await page.getByLabel('关联项目', { exact: true }).locator('option').allInnerTexts(), ['个人工作区', '＋ 选择本机仓库…'], '个人工作区只出现一次');
 
       await say(page, '写首诗吧');
       const second = cards.nth(1);
