@@ -291,7 +291,7 @@ export class BotChatDesk {
     return thread;
   }
 
-  /** 改标题 / 关联项目 / 权限档位 / 重置会话；档位从下一轮起生效；换关联项目时自动重置（下一轮以新的 cwd 冷启） */
+  /** 改标题 / 关联项目 / 权限档位 / 重置会话；切到「全部允许」立刻生效（含正在等的授权），切回从下一轮起生效；换关联项目时自动重置（下一轮以新的 cwd 冷启） */
   patchThread(threadId: string, o: { title?: string | undefined; projectId?: string | null | undefined; resetSession?: boolean | undefined; permission?: ChatPermission | undefined }): BotThreadRow {
     const t = this.store.getThread(threadId);
     if (!t) throw new CommandRejectedError(`会话不存在：${threadId}`);
@@ -307,7 +307,17 @@ export class BotChatDesk {
       ...(projectChanged || o.resetSession || dropFull ? { session: null } : {}),
     });
     this.threadEvent('thread.updated', updated);
+    if (o.permission === 'full') this.allowWaiting(threadId);
     return updated;
+  }
+
+  /** 切到「全部允许」时，把这个对话里正在等的授权一并放行；提问仍等用户回答 */
+  private allowWaiting(threadId: string): void {
+    for (const id of [...this.requests.keys()]) {
+      const r = this.store.getChatRequest(id);
+      if (r?.threadId !== threadId || r.kind !== 'permission' || r.status !== 'pending') continue;
+      void this.answerRequest(id, { decision: 'allow' }).catch((e: unknown) => console.error('[xkeel] 放行等待中的授权失败：', e));
+    }
   }
 
   /** 停止进行中（或排队中）的轮次：已完成的改动保留，还没处理的消息不再发送 */
@@ -598,7 +608,8 @@ export class BotChatDesk {
         if (ev.type === 'approval_required' && native) {
           const { approvalId, toolName, input, canAllowSession = false } = ev.request;
           // XKeel 自己的知识库检索和起草不打扰用户
-          if (permission === 'full' || toolName === 'mcp:xkeel' || toolName.startsWith('mcp__xkeel__')) await adapter.respondApproval(approvalId, { behavior: 'allow' });
+          // 读当前档位：运行中切到「全部允许」立刻生效
+          if (permission === 'full' || this.store.getThread(threadId)?.permission === 'full' || toolName === 'mcp:xkeel' || toolName.startsWith('mcp__xkeel__')) await adapter.respondApproval(approvalId, { behavior: 'allow' });
           else {
             clock.pause();
             this.openRequest(thread, turnId, 'permission', redactForChat({ toolName, input, canAllowSession }, [token]), `${emp.name}需要你的授权`, async (a) => {

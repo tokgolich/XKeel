@@ -1038,7 +1038,7 @@ function Composer(props: {
               className={`compact-select ${props.permission === 'full' ? 'perm-full' : ''}`}
               value={props.permission}
               disabled={!canWrite || patch.pending}
-              title={props.busy ? '切换从下一轮起生效' : '需要时问我：按工具自己的设置询问；全部允许：不询问也不拦截'}
+              title={props.busy && props.permission === 'full' ? '切回「需要时问我」从下一轮起生效' : '需要时问我：按工具自己的设置询问；全部允许：不询问也不拦截'}
               onChange={(e) => {
                 const next = e.target.value as 'ask' | 'full';
                 if (next === 'full' && !fullExplained) setAskFull(true);

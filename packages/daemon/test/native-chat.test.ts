@@ -145,7 +145,7 @@ describe('原生对话：授权与档位', () => {
     assert.deepEqual((await b.view(t)).requests[0].answer, { answers: { q0: ['YAML'] } });
   });
 
-  it('档位：默认询问，新对话沿用上次选择，已有对话不变；运行中切换从下一轮生效；Codex 切回时重开会话', async () => {
+  it('档位：默认询问，新对话沿用上次选择，已有对话不变；运行中切换不重启这一轮；Codex 切回时重开会话', async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const b = await boot({ scripts: [turn({ run: async () => void (await gate) }, reply('一')), turn(reply('二'))] });
@@ -169,6 +169,51 @@ describe('原生对话：授权与档位', () => {
     assert.equal((await b.view(c)).thread.adapterSessionId, 's-1');
     await b.req('PATCH', `/api/threads/${c}`, { permission: 'ask' });
     assert.equal((await b.view(c)).thread.adapterSessionId, null);
+  });
+
+  it('运行中切到全部允许立刻生效：正在等的授权自动放行，同一轮后面的操作不再询问', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const ask = (approvalId: string): StubStep => ({ emit: { type: 'approval_required', request: { approvalId, toolName: 'Bash', input: { command: `echo ${approvalId}` } } } }) as StubStep;
+    const b = await boot({ scripts: [turn({ run: async () => void (await gate) }, ask('later'), reply('完成'))] });
+    for (const [bot, allowed] of [['claude', '"behavior":"allow"'], ['codex', '"decision":"accept"'], ['agy', '"optionId":"allow"']] as const) {
+      const t = await b.thread(bot);
+      await b.req('PATCH', `/api/threads/${t}`, { permission: 'ask' });
+      await b.say(t, 'RUN');
+      const r = await b.pending(t);
+      await b.req('PATCH', `/api/threads/${t}`, { permission: 'full' });
+      assert.ok((await b.answerNo(t)).content.includes(allowed));
+      assert.equal((await b.view(t)).requests.find((x: any) => x.id === r.id).status, 'answered');
+    }
+    const other = await b.thread('one');
+    await b.req('PATCH', `/api/threads/${other}`, { permission: 'ask' });
+    await b.say(other, '开始');
+    await b.waitFor('开始', () => b.stub.startedTurns.length === 1);
+    await b.req('PATCH', `/api/threads/${other}`, { permission: 'full' });
+    release();
+    assert.equal((await b.answerNo(other)).content, '完成');
+    assert.deepEqual((await b.view(other)).requests, [], '同一轮后面的操作不再询问');
+  });
+
+  it('切到全部允许只放行这个对话的授权：别的对话和工具提问仍等用户', async () => {
+    const b = await boot();
+    const [x, y] = [await b.thread('claude'), await b.thread('codex', null)];
+    for (const t of [x, y]) await b.req('PATCH', `/api/threads/${t}`, { permission: 'ask' });
+    await b.say(x, 'RUN');
+    await b.say(y, 'RUN');
+    await b.pending(x);
+    const kept = await b.pending(y);
+    await b.req('PATCH', `/api/threads/${x}`, { permission: 'full' });
+    await b.answerNo(x);
+    assert.equal((await b.view(y)).requests.find((r: any) => r.id === kept.id).status, 'pending');
+    await b.answer(kept.id, { decision: 'deny' });
+
+    const q = await b.thread('claude');
+    await b.req('PATCH', `/api/threads/${q}`, { permission: 'ask' });
+    await b.say(q, 'ASK');
+    const question = await b.pending(q);
+    await b.req('PATCH', `/api/threads/${q}`, { permission: 'full' });
+    assert.equal((await b.view(q)).requests.find((r: any) => r.id === question.id).status, 'pending');
   });
 
   it('只有浏览器里的用户本人能切换、批准、代答、停止和跳过排队', async () => {
