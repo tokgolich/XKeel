@@ -298,7 +298,11 @@ function validImageMagic(buf: Buffer, ext: 'png' | 'jpg' | 'webp' | 'gif'): bool
 const EmployeeId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
 const ThreadTitle = z.string().trim().min(1).max(120);
 const CreateThreadBody = z.object({ title: ThreadTitle.optional(), projectId: ProjectId.nullable().optional() }).strict();
-const PatchThreadBody = z.object({ title: ThreadTitle.optional(), projectId: ProjectId.nullable().optional(), resetSession: z.boolean().optional() }).strict();
+const PatchThreadBody = z.object({ title: ThreadTitle.optional(), projectId: ProjectId.nullable().optional(), resetSession: z.boolean().optional(), permission: z.enum(['ask', 'full']).optional() }).strict();
+const ChatRequestAnswerBody = z.union([
+  z.object({ decision: z.enum(['allow', 'allow_session', 'deny']), message: z.string().trim().max(2000).optional() }).strict(),
+  z.object({ answers: z.record(z.string().max(200), z.array(z.string().max(10_000)).max(50)).nullable() }).strict(),
+]);
 const KnowledgeBody = z
   .object({
     question: z.string().trim().min(1).max(500),
@@ -475,6 +479,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
         };
       });
     };
+    const chatRequests = deps.store.pendingChatRequestCounts();
     return c.json({
       // 先取序号再读数据：之后发生的变化一定会经 SSE 推到（可能重复刷新一次，但不会漏）
       seq,
@@ -505,7 +510,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
           status: !isExternalMcpAdapter(e.adapter) && !adapters.some((a) => a.type === e.adapter && a.online) ? 'offline' : busy.has(e.id) ? 'busy' : 'idle',
           chatBusy: deps.chief.employeeBusy(e.id),
           activeTasks: tasks.filter((t) => t.employeeId === e.id && !TASK_TERMINAL_STATES.includes(t.state)).length,
-          attentionCount: attentionOf(inbox.tasks, e.id).length,
+          attentionCount: attentionOf(inbox.tasks, e.id).length + (chatRequests.get(e.id) ?? 0),
           lastPreview: last.get(e.id)?.preview ?? null,
           lastActivityAt: last.get(e.id)?.createdAt ?? null,
           primaryThreadId: deps.chief.primaryThread(e.id).id,
@@ -608,6 +613,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
       thread,
       employee: emp ? { id: emp.id, name: emp.name, role: emp.role, roleName: snap.roles.get(emp.role)?.name ?? emp.role, adapter: emp.adapter, model: emp.model ?? null, archived: Boolean(emp.archived) } : null,
       busy: deps.chief.threadBusy(thread.id),
+      ...deps.chief.activity(thread.id),
+      requests: deps.store.listChatRequests(thread.id),
       messages: deps.store.listThreadMessages(thread.id, after),
       drafts: await threadTaskDrafts(deps, thread.id),
       activeTasks: deps.store.listTasks().filter((t) => t.employeeId === thread.employeeId && !TASK_TERMINAL_STATES.includes(t.state)),
@@ -826,7 +833,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
         ? '外部 IDE / 桌面端通过 Streamable HTTP MCP (/mcp/client) 接入：开放 6 项只读查询、1 项立项提议与 2 项隔离 Worktree 任务认领/交卷工具（仍须走 Daemon 客观验证）；高危审批与合入主分支仅限你在控制台操作，绝不对外开放。'
         : isChief
           ? '协调 Agent 对话物理只读：工作目录为工作区目录，只有读文件工具与工作区 MCP；OS 沙箱禁写、禁读凭据目录。'
-          : '自由咨询物理只读：工作目录为关联项目仓库（未关联时为工作区目录），只有读文件工具、只读 kb_search 和起草任务卡的 task_draft（点「开始」后才执行）；OS 沙箱禁写、禁读凭据目录。派发任务时在独立 Worktree 中按风控规则写入。',
+          : '对话和直接使用这个工具一样：在关联项目的目录里运行（未关联时为个人工作区），使用你自己的配置，按你选的档位询问或全部允许。放到后台跑的任务在独立 Worktree 中按风控规则写入。',
       attention: {
         approvals: mine.filter((t) => t.state === 'APPROVAL_PENDING').map((t) => deps.store.pendingApprovalForTask(t.id)).filter((a) => a !== null),
         questions: mine.filter((t) => t.state === 'NEEDS_INPUT'),
@@ -1026,6 +1033,20 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const thread = threadOf(c);
     const body = ChatBody.parse(await c.req.json());
     return c.json({ message: deps.chief.sendToThread(thread.id, body.text, resolveChatImages(body.images)) }, 202);
+  });
+  app.post('/api/threads/:threadId/stop', need('boss'), async (c) => {
+    await deps.chief.stopThread(threadOf(c).id);
+    return c.json({ stopped: true });
+  });
+  app.post('/api/threads/:threadId/start-now', need('boss'), (c) => {
+    deps.chief.startNow(threadOf(c).id);
+    return c.json({ started: true });
+  });
+  // 处理对话中的授权或提问：只有浏览器里的用户本人可以，且只能处理一次
+  app.post('/api/chat-requests/:id/answer', need('boss'), async (c) => {
+    const requestId = IdParam.parse(c.req.param('id'));
+    if (!deps.store.getChatRequest(requestId)) throw new NotFoundError('ChatRequest', requestId);
+    return c.json({ request: await deps.chief.answerRequest(requestId, ChatRequestAnswerBody.parse(await c.req.json())) });
   });
   // 老板手动把一条回复 / 结论存入知识库（只有老板能写知识库：公司模型修订 §7.3）
   app.post('/api/knowledge', need('boss'), async (c) => {

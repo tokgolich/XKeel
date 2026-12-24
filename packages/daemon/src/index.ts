@@ -322,7 +322,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       ...(options.buildAnchor ? { buildAnchor: options.buildAnchor } : {}),
     });
     const proposals = new ProposalDesk({ store, config, orchestrator, dataDir });
-    const chief = new BotChatDesk({ store, bus, config, orchestrator, proposals, mcpUrl: () => `http://127.0.0.1:${port}/mcp` });
+    const chief = new BotChatDesk({ store, bus, config, orchestrator, proposals, mcpUrl: () => `http://127.0.0.1:${port}/mcp`, dataDir });
     const automations = new AutomationScheduler({ store, bus, config, orchestrator, ...(options.automationClock ? { now: options.automationClock, autoTick: false } : {}) });
     running = { config, orchestrator, chief, automations };
     if (!options.buildAnchor && resolveEffectiveAudit(effectiveAuditEnv, config.snapshot.company.audit).level !== 'off') {

@@ -348,6 +348,28 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_task_drafts_thread ON task_drafts(thread_id, created_at);
     `,
   },
+  {
+    version: 12,
+    name: 'native_chat',
+    // 对话按工具原生方式运行（ADR-0004）：每个会话自己的权限档位；runtime 用来识别只读时代的旧会话；chat_requests 是等用户处理的授权与提问
+    sql: `
+      ALTER TABLE bot_threads ADD COLUMN permission TEXT NOT NULL DEFAULT 'ask' CHECK (permission IN ('ask','full'));
+      ALTER TABLE bot_threads ADD COLUMN runtime TEXT NOT NULL DEFAULT 'readonly' CHECK (runtime IN ('readonly','native'));
+      CREATE TABLE chat_requests (
+        id           TEXT PRIMARY KEY,
+        thread_id    TEXT NOT NULL,
+        turn_id      TEXT NOT NULL,
+        kind         TEXT NOT NULL CHECK (kind IN ('permission','question')),
+        payload_json TEXT NOT NULL,
+        status       TEXT NOT NULL CHECK (status IN ('pending','answered','denied','expired')),
+        answer_json  TEXT,
+        created_at   TEXT NOT NULL,
+        updated_at   TEXT NOT NULL
+      );
+      CREATE INDEX idx_chat_requests_thread ON chat_requests(thread_id, created_at);
+      CREATE INDEX idx_chat_requests_status ON chat_requests(status);
+    `,
+  },
 ];
 
 /** 迁移前备份（Phase 3c E7）：换新版安装包就等于在真实数据上跑迁移，降级又会被拒绝，备份是唯一的回退途径 */

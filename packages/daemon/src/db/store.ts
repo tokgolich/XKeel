@@ -500,6 +500,8 @@ export interface ChatMessageMeta {
   readonly costUsd?: number | null;
   readonly steps?: readonly ChatStepSummary[];
   readonly files?: readonly string[];
+  /** 这一轮改动过的文件 */
+  readonly changed?: readonly string[];
   /** 老板已存入知识库的相对路径 */
   readonly savedToKb?: string | null;
   /** 老板在消息中附带的图片 */
@@ -518,6 +520,23 @@ export interface ChatMessage {
   readonly createdAt: string;
 }
 
+export type ChatPermission = 'ask' | 'full';
+/** 上次选择的档位，新对话沿用 */
+const CHAT_PERMISSION_KV = 'chat_permission_last';
+
+/** 对话中等用户处理的授权或提问；payload 与 answer 已脱敏 */
+export interface ChatRequestRow {
+  readonly id: string;
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly kind: 'permission' | 'question';
+  readonly payload: unknown;
+  readonly status: 'pending' | 'answered' | 'denied' | 'expired';
+  readonly answer: unknown;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
 /** 员工会话线程（设计 §5.1）：每个员工至多一个主聊天（isPrimary），其余为专题会话 */
 export interface BotThreadRow {
   readonly id: string;
@@ -528,6 +547,10 @@ export interface BotThreadRow {
   readonly adapterSessionId: string | null;
   /** adapterSessionId 属于哪个工具；与员工当前工具不同时不续接 */
   readonly sessionAdapter: string | null;
+  /** 对话的权限档位：需要时问我 / 全部允许 */
+  readonly permission: ChatPermission;
+  /** 当前会话以哪种方式开始；只读时代的旧会话不能直接续接 */
+  readonly runtime: 'readonly' | 'native';
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -1389,8 +1412,8 @@ export class Store {
     if (found) return toThread(found);
     const now = new Date().toISOString();
     this.db
-      .prepare('INSERT INTO bot_threads (id, employee_id, title, is_primary, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?) ON CONFLICT DO NOTHING')
-      .run(randomUUID(), employeeId, '主聊天', now, now);
+      .prepare('INSERT INTO bot_threads (id, employee_id, title, is_primary, permission, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?, ?) ON CONFLICT DO NOTHING')
+      .run(randomUUID(), employeeId, '主聊天', this.lastChatPermission(), now, now);
     return toThread(this.db.prepare('SELECT * FROM bot_threads WHERE employee_id = ? AND is_primary = 1').get(employeeId) as Record<string, unknown>);
   }
 
@@ -1402,8 +1425,8 @@ export class Store {
   createThread(t: { id: string; employeeId: string; title: string; projectId?: string | null }): BotThreadRow {
     const now = new Date().toISOString();
     this.db
-      .prepare('INSERT INTO bot_threads (id, employee_id, title, is_primary, project_id, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?, ?)')
-      .run(t.id, t.employeeId, t.title, t.projectId ?? null, now, now);
+      .prepare('INSERT INTO bot_threads (id, employee_id, title, is_primary, project_id, permission, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?, ?, ?)')
+      .run(t.id, t.employeeId, t.title, t.projectId ?? null, this.lastChatPermission(), now, now);
     return this.getThread(t.id) as BotThreadRow;
   }
 
@@ -1424,7 +1447,10 @@ export class Store {
   }
 
   /** 会话续接 id 与它所属的工具一起写入（换工具后不续接） */
-  patchThread(id: string, patch: { title?: string; projectId?: string | null; session?: { id: string; adapter: string } | null }): BotThreadRow {
+  patchThread(
+    id: string,
+    patch: { title?: string; projectId?: string | null; session?: { id: string; adapter: string } | null; permission?: ChatPermission; runtime?: BotThreadRow['runtime'] },
+  ): BotThreadRow {
     const sets: string[] = [];
     const args: Array<string | null> = [];
     if (patch.title !== undefined) {
@@ -1439,6 +1465,15 @@ export class Store {
       sets.push('adapter_session_id = ?', 'session_adapter = ?');
       args.push(patch.session?.id ?? null, patch.session?.adapter ?? null);
     }
+    if (patch.permission !== undefined) {
+      sets.push('permission = ?');
+      args.push(patch.permission);
+      this.setKv(CHAT_PERMISSION_KV, patch.permission);
+    }
+    if (patch.runtime !== undefined) {
+      sets.push('runtime = ?');
+      args.push(patch.runtime);
+    }
     if (sets.length) {
       sets.push('updated_at = ?');
       args.push(new Date().toISOString());
@@ -1449,6 +1484,44 @@ export class Store {
     return t;
   }
 
+  private lastChatPermission(): ChatPermission {
+    return this.getKv(CHAT_PERMISSION_KV) === 'full' ? 'full' : 'ask';
+  }
+
+  addChatRequest(r: Pick<ChatRequestRow, 'id' | 'threadId' | 'turnId' | 'kind' | 'payload'>): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare("INSERT INTO chat_requests (id, thread_id, turn_id, kind, payload_json, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)")
+      .run(r.id, r.threadId, r.turnId, r.kind, JSON.stringify(r.payload), now, now);
+  }
+
+  getChatRequest(id: string): ChatRequestRow | null {
+    const r = this.db.prepare('SELECT * FROM chat_requests WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return r ? toChatRequest(r) : null;
+  }
+
+  listChatRequests(threadId: string): ChatRequestRow[] {
+    return (this.db.prepare('SELECT * FROM chat_requests WHERE thread_id = ? ORDER BY created_at, rowid').all(threadId) as Array<Record<string, unknown>>).map(toChatRequest);
+  }
+
+  /** 每个 Bot 还有几个请求在等用户 */
+  pendingChatRequestCounts(): Map<string, number> {
+    const rows = this.db.prepare("SELECT t.employee_id AS id, COUNT(*) AS n FROM chat_requests r JOIN bot_threads t ON t.id = r.thread_id WHERE r.status = 'pending' GROUP BY t.employee_id").all() as Array<{ id: string; n: number }>;
+    return new Map(rows.map((r) => [r.id, Number(r.n)]));
+  }
+
+  /** 只有还在等待的请求能处理；返回 false 表示已处理过或已失效 */
+  settleChatRequest(id: string, status: 'answered' | 'denied', answer: unknown): boolean {
+    return Number(this.db.prepare("UPDATE chat_requests SET status = ?, answer_json = ?, updated_at = ? WHERE id = ? AND status = 'pending'").run(status, JSON.stringify(answer), new Date().toISOString(), id).changes) === 1;
+  }
+
+  /** 轮次结束（或启动时不传 turnId）：没处理的请求一律失效 */
+  expireChatRequests(turnId?: string): number {
+    const now = new Date().toISOString();
+    const sql = "UPDATE chat_requests SET status = 'expired', updated_at = ? WHERE status = 'pending'";
+    return Number((turnId === undefined ? this.db.prepare(sql).run(now) : this.db.prepare(`${sql} AND turn_id = ?`).run(now, turnId)).changes);
+  }
+
   /** 删除专题会话及其消息；主聊天不可删 */
   deleteThread(id: string): void {
     this.transaction(() => {
@@ -1456,6 +1529,7 @@ export class Store {
       if (!t) return;
       if (t.isPrimary) throw new PrimaryThreadError();
       this.db.prepare('DELETE FROM chat_messages WHERE thread_id = ?').run(id);
+      this.db.prepare('DELETE FROM chat_requests WHERE thread_id = ?').run(id);
       // 已开始的草稿保留：任务状态还要据此找到起草的 Bot
       this.db.prepare("DELETE FROM task_drafts WHERE thread_id = ? AND status <> 'started'").run(id);
       this.db.prepare('DELETE FROM bot_threads WHERE id = ?').run(id);
@@ -1942,6 +2016,22 @@ function toThread(r: Record<string, unknown>): BotThreadRow {
     projectId: (r.project_id as string | null) ?? null,
     adapterSessionId: (r.adapter_session_id as string | null) ?? null,
     sessionAdapter: (r.session_adapter as string | null) ?? null,
+    permission: r.permission as ChatPermission,
+    runtime: r.runtime as BotThreadRow['runtime'],
+    createdAt: r.created_at as string,
+    updatedAt: r.updated_at as string,
+  };
+}
+
+function toChatRequest(r: Record<string, unknown>): ChatRequestRow {
+  return {
+    id: r.id as string,
+    threadId: r.thread_id as string,
+    turnId: r.turn_id as string,
+    kind: r.kind as ChatRequestRow['kind'],
+    payload: JSON.parse(r.payload_json as string),
+    status: r.status as ChatRequestRow['status'],
+    answer: r.answer_json === null ? null : JSON.parse(r.answer_json as string),
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
   };
