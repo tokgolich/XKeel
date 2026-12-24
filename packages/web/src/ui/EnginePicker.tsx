@@ -1,15 +1,15 @@
 /**
  * 输入框里的「工具 › 模型 › 推理强度」级联菜单：一个按钮、逐级展开，选中后一次写入 Bot 配置。
- * - 第一级只列可用的工具；不可用的与 IDE / 桌面端各收成一项；点工具只展开下一级，选了模型才真正切换；
+ * - 第一级只列可用的工具；不可用的收成一项；点工具只展开下一级，选了模型才真正切换；
  * - 输入框太窄或上方空间不够时，改为从屏幕底部弹出、逐级进入可返回；方向键可在同级上下移动、左右换级，Esc 关闭。
  */
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 
-import { adapterLabel, CLI_ADAPTER_OPTIONS, IDE_MCP_OPTIONS, isMcpAdapter } from '../lib/adapters.ts';
+import { adapterLabel, CLI_ADAPTER_OPTIONS, isMcpAdapter } from '../lib/adapters.ts';
 import { apiGet } from '../lib/api.ts';
 import type { AdapterModelEffortOption, AdapterModelOption, Overview } from '../lib/types.ts';
 import { go } from './hooks.tsx';
-import { IconCheck, IconChevronDown, IconChevronRight, IconCpu, IconPlug, IconRefresh } from './Icons.tsx';
+import { IconCheck, IconChevronDown, IconChevronRight, IconCpu, IconRefresh } from './Icons.tsx';
 
 export interface EngineChoice {
   readonly adapter: string;
@@ -22,7 +22,6 @@ interface ModelsState {
   readonly models: readonly AdapterModelOption[];
 }
 
-const IDE = ':ide';
 const UNAVAILABLE = ':unavailable';
 const EMPTY: ModelsState = { loading: false, models: [] };
 /** 斜着移向下一级时会扫过其他项，稍等再切换 */
@@ -42,8 +41,6 @@ function matchModel(m: AdapterModelOption, model: string, effort: string): { rea
 export function EnginePicker(props: {
   overview: Overview;
   current: EngineChoice;
-  /** 协调 Agent 不能挂 IDE */
-  allowIde: boolean;
   disabled: boolean;
   onSelect: (next: EngineChoice) => void;
 }) {
@@ -101,7 +98,7 @@ export function EnginePicker(props: {
 
   const online = new Set(props.overview.adapters.filter((a) => a.online).map((a) => a.type));
   const known = new Set(CLI_ADAPTER_OPTIONS.map((a) => a.id));
-  const cli = [...CLI_ADAPTER_OPTIONS.map((a) => a.id), ...[...online].filter((k) => !known.has(k) && !isMcpAdapter(k))];
+  const cli = [...known, ...[...new Set([...online, current.adapter])].filter((k) => !known.has(k) && !isMcpAdapter(k))];
   const isIde = isMcpAdapter(current.adapter);
   const tools = cli.filter((k) => online.has(k) || k === current.adapter);
   const unavailable = CLI_ADAPTER_OPTIONS.filter((a) => !online.has(a.id) && a.id !== current.adapter);
@@ -131,7 +128,7 @@ export function EnginePicker(props: {
   };
   const toggle = () => {
     if (open) return close();
-    setPane(isIde ? IDE : current.adapter);
+    setPane(isIde ? (tools[0] ?? UNAVAILABLE) : current.adapter);
     setModelId(currentGroup?.efforts?.length ? currentGroup.id : null);
     setDraft(null);
     setLevel(0);
@@ -177,14 +174,14 @@ export function EnginePicker(props: {
   const isActiveModel = (m: AdapterModelOption) => isCurrentPane && (current.model ? matchModel(m, current.model, current.effort).matched : m.isDefault === true);
   const followsDefault = isCurrentPane && !current.model && !current.effort;
 
-  const toolItem = (key: string, label: string, dot: 'idle' | '' | null) => (
+  const toolItem = (key: string, label: string, dot: 'idle' | '') => (
     <button
       key={key}
       type="button"
       role="menuitem"
       aria-haspopup="menu"
       aria-expanded={pane === key}
-      className={`popover-item ${key === current.adapter || (key === IDE && isIde) ? 'active' : ''} ${pane === key ? 'hovered' : ''}`}
+      className={`popover-item ${key === current.adapter ? 'active' : ''} ${pane === key ? 'hovered' : ''}`}
       onMouseEnter={() => later(() => showPane(key))}
       onMouseLeave={() => window.clearTimeout(timer.current)}
       onFocus={() => {
@@ -195,7 +192,7 @@ export function EnginePicker(props: {
         setLevel(1);
       }}
     >
-      {dot === null ? <IconPlug size={12} /> : <span className={`dot ${dot}`} aria-hidden="true" />}
+      <span className={`dot ${dot}`} aria-hidden="true" />
       <span className="engine-label">{label}</span>
       <IconChevronRight size={12} className="muted" />
     </button>
@@ -239,35 +236,15 @@ export function EnginePicker(props: {
             <div className="engine-col engine-tools" role="menu" aria-label="工具">
               <div className="popover-group-title">工具</div>
               {tools.map((k) => toolItem(k, adapterLabel(k), online.has(k) ? 'idle' : ''))}
-              {props.allowIde || unavailable.length ? <div className="popover-sep" /> : null}
-              {props.allowIde ? toolItem(IDE, 'IDE / 桌面端', null) : null}
+              {unavailable.length ? <div className="popover-sep" /> : null}
               {unavailable.length ? toolItem(UNAVAILABLE, `未就绪（${unavailable.length}）`, '') : null}
             </div>
           ) : null}
 
           {shown(1) ? (
-            <div className="engine-col engine-models" role="menu" aria-label={pane === IDE ? 'IDE / 桌面端' : pane === UNAVAILABLE ? '未就绪的工具' : '模型'}>
+            <div className="engine-col engine-models" role="menu" aria-label={pane === UNAVAILABLE ? '未就绪的工具' : '模型'}>
               {back(0, '工具')}
-              {pane === IDE ? (
-                <>
-                  <div className="popover-group-title">IDE / 桌面端（通过 MCP 接入）</div>
-                  {IDE_MCP_OPTIONS.map((a) => (
-                    <button
-                      key={a.id}
-                      type="button"
-                      role="menuitem"
-                      className={`popover-item ${a.id === current.adapter ? 'active' : ''}`}
-                      onClick={() => choose({ adapter: a.id, model: '', effort: '' })}
-                    >
-                      <span className="popover-item-main">
-                        <span>{a.shortLabel}</span>
-                        <span className="popover-sub">{a.hint}</span>
-                      </span>
-                      {a.id === current.adapter ? <IconCheck size={13} /> : null}
-                    </button>
-                  ))}
-                </>
-              ) : pane === UNAVAILABLE ? (
+              {pane === UNAVAILABLE ? (
                 <>
                   <div className="popover-group-title">未安装、未登录或暂时离线</div>
                   {unavailable.map((a) => (

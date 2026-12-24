@@ -20,6 +20,9 @@ export function adapterSupportsExecutionMode(adapterKey: string, mode: Execution
   return MULTI_MODE_ADAPTERS.has(adapterKey);
 }
 
+/** 默认探测的工具；其余适配器保留代码但入口已下线，只能用 XKEEL_ADAPTERS 显式启用 */
+export const DEFAULT_TOOLS: readonly string[] = ['claude', 'agy', 'codex'];
+
 export interface DetectedTool {
   readonly key: string;
   readonly probe: ProbeResult;
@@ -36,7 +39,7 @@ export interface ManagedAdapter extends AgentRuntimeAdapter {
 export async function detectAdapters(opts: {
   /** Daemon 审批等待上限（毫秒）；Claude Hook 的等待上限在此基础上加 2 分钟余量 */
   approvalWaitMs: number;
-  /** 只启用这些键（来自 XKEEL_ADAPTERS），不传则全部探测 */
+  /** 只启用这些键（来自 XKEEL_ADAPTERS），不传则探测 DEFAULT_TOOLS */
   only?: readonly string[];
   /** Agent 进程 OS 沙箱：传额外禁读目录（Daemon 运行态目录等）启用；null 关闭（XKEEL_AGENT_SANDBOX=off） */
   osSandbox: OsSandboxConfig | null;
@@ -51,7 +54,7 @@ export async function detectAdapters(opts: {
     ['codex', new CodexAdapter({ osSandbox, rawLog })],
     ...DOMESTIC_ACP_SPECS.map((spec): [string, ManagedAdapter] => [spec.key, new GenericAcpAdapter(spec, { osSandbox, rawLog })]),
   ];
-  const selected = candidates.filter(([k]) => !opts.only || opts.only.includes(k));
+  const selected = candidates.filter(([k]) => (opts.only ?? DEFAULT_TOOLS).includes(k));
   const tools: DetectedTool[] = await Promise.all(
     selected.map(async ([key, a]) => {
       const unusable = a.unusableReason?.() ?? null;

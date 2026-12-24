@@ -418,7 +418,8 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
 
       // 没装的工具收成一项，只给去处，不能选
       await button.click();
-      await menu.getByRole('menuitem', { name: /未就绪/ }).click();
+      assert.equal(await menu.getByText(/IDE|MCP/).count(), 0, '不再提供 IDE 接入');
+      await menu.getByRole('menuitem', { name: '未就绪（3）' }).click();
       await menu.getByText('Claude Code').waitFor();
       await shot(page, 'engine-unavailable');
       await page.keyboard.press('Escape');

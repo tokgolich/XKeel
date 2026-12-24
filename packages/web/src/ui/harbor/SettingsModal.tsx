@@ -39,13 +39,11 @@ import {
   IconMonitor,
   IconMoon,
   IconPalette,
-  IconPlug,
   IconSettings,
   IconShieldCheck,
   IconSun,
   IconX,
 } from '../Icons.tsx';
-import { McpBridgeModal } from '../McpBridgeModal.tsx';
 import { CopyButton } from '../RichText.tsx';
 import { DesktopUpdate } from './DesktopUpdate.tsx';
 import { useHarborShell } from './shell-context.tsx';
@@ -133,7 +131,6 @@ export function SettingsModal(props: SettingsModalProps) {
   const shell = useHarborShell();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [activeKey, setActiveKey] = useState<SettingsKey>('appearance');
-  const [mcpOpen, setMcpOpen] = useState(false);
 
   // 每次打开设置或外部传入新的 settingsTab 时对齐到对应分类
   useEffect(() => {
@@ -147,14 +144,12 @@ export function SettingsModal(props: SettingsModalProps) {
     if (!dlg) return;
     if (shell.settingsOpen && !dlg.open) {
       dlg.showModal();
-    } else if (!shell.settingsOpen) {
-      setMcpOpen(false);
-      if (dlg.open) dlg.close();
+    } else if (!shell.settingsOpen && dlg.open) {
+      dlg.close();
     }
   }, [shell.settingsOpen]);
 
   const handleClose = () => {
-    setMcpOpen(false);
     if (dialogRef.current?.open) dialogRef.current.close();
     shell.closeSettings();
   };
@@ -190,10 +185,8 @@ export function SettingsModal(props: SettingsModalProps) {
           onSelectKey={setActiveKey}
           onClose={handleClose}
           onNavigate={navigateAndClose}
-          onOpenMcp={() => setMcpOpen(true)}
         />
       </dialog>
-      <McpBridgeModal open={mcpOpen} onClose={() => setMcpOpen(false)} />
     </>
   );
 }
@@ -205,9 +198,8 @@ function SettingsModalBody(props: {
   readonly onSelectKey: (k: SettingsKey) => void;
   readonly onClose: () => void;
   readonly onNavigate: (target: Parameters<typeof go>[0]) => void;
-  readonly onOpenMcp: () => void;
 }) {
-  const { overview: o, activeKey, onSelectKey, onClose, onNavigate, onOpenMcp } = props;
+  const { overview: o, activeKey, onSelectKey, onClose, onNavigate } = props;
   const shell = useHarborShell();
   const canWrite = useContext(CanWrite) && !shell.offline && o.access === 'boss';
   const cache = useCache();
@@ -307,7 +299,7 @@ function SettingsModalBody(props: {
           {activeKey === 'appearance' ? <AppearanceSection /> : null}
           {activeKey === 'company' ? <CompanySection overview={o} canWrite={canWrite} /> : null}
           {activeKey === 'tools' ? (
-            <ToolsSection overview={o} onOpenTools={() => onNavigate({ view: 'tools' })} onOpenMcp={onOpenMcp} />
+            <ToolsSection overview={o} onOpenTools={() => onNavigate({ view: 'tools' })} />
           ) : null}
           {activeKey === 'trust' ? (
             <TrustSection overview={o} onOpenTrust={() => onNavigate({ view: 'trust' })} />
@@ -663,7 +655,6 @@ function CompanySection(props: { readonly overview: Overview; readonly canWrite:
 function ToolsSection(props: {
   readonly overview: Overview;
   readonly onOpenTools: () => void;
-  readonly onOpenMcp: () => void;
 }) {
   const { overview: o } = props;
   const onlineCount = o.adapters.filter((a) => a.online).length;
@@ -676,21 +667,11 @@ function ToolsSection(props: {
           <div className="hb-fill">
             <strong>本机引擎与可用模型</strong>
             <small>
-              已探测 {o.adapters.length} 个引擎（{onlineCount} 个在线{offlineCount > 0 ? ` · ${offlineCount} 个离线/熔断` : ''}），可查看模型目录、恢复熔断与查看 5 款国产 ACP 受控边界。
+              已探测 {o.adapters.length} 个引擎（{onlineCount} 个在线{offlineCount > 0 ? ` · ${offlineCount} 个离线/熔断` : ''}），可查看模型目录和恢复熔断。
             </small>
           </div>
           <button type="button" className="hb-btn hb-btn-primary" data-testid="settings-go-tools" onClick={props.onOpenTools}>
             前往工具与模型
-          </button>
-        </div>
-        <div className="hb-rule">
-          <div className="hb-fill">
-            <strong>外部 IDE / 桌面端 MCP 接入</strong>
-            <small>生成本机 /mcp/client 配置 JSON，一键复制或轮换内存凭据，接入 WorkBuddy、码道 IDE、Trae、Cursor 等。</small>
-          </div>
-          <button type="button" className="hb-btn hb-btn-outline" data-testid="settings-open-mcp" onClick={props.onOpenMcp}>
-            <IconPlug size={14} />
-            配置 MCP 接入
           </button>
         </div>
       </div>

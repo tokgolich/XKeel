@@ -4,7 +4,7 @@
  */
 import { useContext, useEffect, useState } from 'react';
 
-import { adapterLabel, CLI_ADAPTER_OPTIONS, IDE_MCP_OPTIONS, isMcpAdapter } from '../lib/adapters.ts';
+import { adapterLabel, CLI_ADAPTER_OPTIONS, isMcpAdapter } from '../lib/adapters.ts';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../lib/api.ts';
 import type { EmployeeWorkspace, ThreadView, UsageTotals } from '../lib/types.ts';
 import { useThreads } from './BotChatPane.tsx';
@@ -157,9 +157,6 @@ export function OverviewTab(props: { w: EmployeeWorkspace; onArchived?: () => vo
     setEditing(true);
   };
 
-  const knownAdapterIds = new Set([...CLI_ADAPTER_OPTIONS.map((x) => x.id), ...IDE_MCP_OPTIONS.map((x) => x.id)]);
-  const domesticClis = CLI_ADAPTER_OPTIONS.filter((x) => x.group === 'domestic');
-  const globalClis = CLI_ADAPTER_OPTIONS.filter((x) => x.group === 'global');
 
   return (
     <>
@@ -221,26 +218,12 @@ export function OverviewTab(props: { w: EmployeeWorkspace; onArchived?: () => vo
             <input aria-label="编辑 Bot 名字" value={name} onChange={(ev) => setName(ev.target.value)} required maxLength={100} />
           </label>
           <label className="small">
-            运行载体（支持在线切换 CLI ↔ IDE/MCP）
-            <select aria-label="切换运行载体" value={adapter} onChange={(ev) => setAdapter(ev.target.value)}>
-              <optgroup label="国产 CLI / ACP 引擎">
-                {domesticClis.map((o) => (
-                  <option key={o.id} value={o.id}>{o.label} ({o.id})</option>
-                ))}
-              </optgroup>
-              <optgroup label="国际 CLI / ACP 引擎">
-                {globalClis.map((o) => (
-                  <option key={o.id} value={o.id}>{o.label} ({o.id})</option>
-                ))}
-              </optgroup>
-              {!e.isChief ? (
-                <optgroup label="IDE / 桌面端 (MCP)">
-                  {IDE_MCP_OPTIONS.map((o) => (
-                    <option key={o.id} value={o.id}>{o.label} ({o.id})</option>
-                  ))}
-                </optgroup>
-              ) : null}
-              {!knownAdapterIds.has(adapter) ? <option value={adapter}>{adapter}</option> : null}
+            使用的工具
+            <select aria-label="切换工具" value={adapter} onChange={(ev) => setAdapter(ev.target.value)}>
+              {CLI_ADAPTER_OPTIONS.map((o) => (
+                <option key={o.id} value={o.id}>{o.label}</option>
+              ))}
+              {!CLI_ADAPTER_OPTIONS.some((o) => o.id === adapter) ? <option value={adapter}>{adapterLabel(adapter)}（已停止支持）</option> : null}
             </select>
           </label>
           {!isMcpAdapter(adapter) ? (

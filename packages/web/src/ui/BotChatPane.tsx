@@ -930,7 +930,6 @@ function Composer(props: {
             key={props.employeeId}
             overview={props.overview}
             current={{ adapter: props.adapter, model: props.model ?? '', effort: props.effort ?? '' }}
-            allowIde={!props.isChief}
             disabled={!canWrite || empPatch.pending}
             onSelect={selectEngine}
           />

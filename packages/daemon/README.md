@@ -34,7 +34,7 @@
 | `agy` | Antigravity | ACP 会话注入 xkeel MCP，非只读工具一律拒绝（命令只放行仓库内只读白名单，判定 25） | ACP + 原生 `--sandbox` | `session/request_permission` → `RiskPolicyEngine` / 老板；被拒后带原因续跑（≤ 3 次） | 从最终文本提取 JSON 块，缺失时追问 1 次 |
 | `codex` | Codex CLI（`codex app-server`） | thread config 注入 xkeel MCP（Bearer 只走 stdin）；纯读取命令拆成 Read / Glob / Grep 判定；其他命令只放行仓库内只读白名单（RFC §3.4 判定 25） | `approvalPolicy: untrusted`；外层沙箱启用时内层 `danger-full-access` | 命令 / 文件修改审批 → `RiskPolicyEngine` / 老板（多个子审批全放行才 accept，不用 `acceptForSession`）；被拒后带原因续跑（≤ 3 次） | 从最终文本提取 JSON 块，缺失时追问 1 次 |
 
-- 启动 Daemon 时自动探测，只注册“已安装且已登录”的工具；`XKEEL_ADAPTERS=claude` 可只启用部分工具。
+- 启动 Daemon 时自动探测，只注册“已安装且已登录”的工具；`XKEEL_ADAPTERS=claude` 可只启用部分工具。默认只探测 `claude` / `agy` / `codex`；其余 5 款 ACP 适配器保留代码、入口已下线，只能在 `XKEEL_ADAPTERS` 里显式列出后启用。
 - **Agent 进程跨平台 OS 沙箱与三档权限（统一接入 `@xkeel/core` `SandboxProvider`，默认 `guarded`，`XKEEL_AGENT_SANDBOX=off` 关闭；任一平台沙箱不可用或初始化失败均严格 fail-closed 抛出 `SandboxUnavailableError` 并拒绝 `auto_in_sandbox`，绝不静默裸奔）**：
   - `guarded`（默认）：
     - **macOS（Seatbelt）**：`(deny signal)` + 仅放行 `self`/`children`，禁 `launchctl`/`open`/`osascript` 及 LaunchServices/launchd/AppleEvents Mach 服务，默认全拒 `remote unix-socket` 仅放行最小系统白名单如 `/private/var/run/mDNSResponder`，阻断 `docker.sock`、`$SSH_AUTH_SOCK` 与 `cli.sock`；
