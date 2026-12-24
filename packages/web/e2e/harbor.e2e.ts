@@ -437,16 +437,9 @@ async function run(): Promise<void> {
   await evidenceAside.getByTestId('evidence-self-report').getByText('已完成用户档案数据模型定义').waitFor();
   assertNoFakeCopy(await reviewPage.innerText(), '#/review');
 
-  // 项目未配置 verify_cmd：点击「核对并验收」必须弹出知悉风险确认框，勾选后解锁提交
-  await reviewPage.getByTestId('review-bar').getByRole('button', { name: '核对并验收' }).click();
-  const consentModal = page.getByTestId('review-consent-modal');
-  await consentModal.waitFor({ state: 'visible' });
-  await consentModal.getByTestId('review-consent-reasons').waitFor();
-  assert.equal(await consentModal.getByTestId('review-consent-confirm').isDisabled(), true, '未勾选知悉风险前验收按钮必须禁用');
-  await consentModal.getByTestId('review-consent-checkbox').locator('input[type="checkbox"]').check();
-  assert.equal(await consentModal.getByTestId('review-consent-confirm').isDisabled(), false, '勾选知悉风险后验收按钮应解锁');
-  await consentModal.getByTestId('review-consent-confirm').click();
-  await consentModal.waitFor({ state: 'hidden', timeout: 15_000 });
+  // 没配置测试只如实说明、不要求勾选；这个计划有多项任务，只通过这一项（勾选的路径见 accept-merge.e2e.ts）
+  await reviewPage.getByTestId('review-proofstrip').getByText('未运行测试').waitFor();
+  await reviewPage.getByTestId('review-bar').getByRole('button', { name: '通过这一项' }).click();
   await page.waitForFunction(
     async (id) => {
       const r = await fetch(`/api/tasks/${id}`);

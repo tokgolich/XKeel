@@ -13,6 +13,7 @@ import { CanWrite, ErrorBox } from './common.tsx';
 import { go, useCache, useQuery } from './hooks.tsx';
 import { IconRocket } from './Icons.tsx';
 import { ProjectOptions, useRepoPicker } from './RepoPicker.tsx';
+import { UncommittedNotice } from './UncommittedNotice.tsx';
 
 export function TaskDraftCard(props: { draft: TaskDraftView; overview: Overview }) {
   const { draft: d } = props;
@@ -147,6 +148,7 @@ function ReadyCard(props: { draft: TaskDraftView; overview: Overview }) {
           {view.projectId ? <>仓库 <code>{view.repo}</code></> : '没有选择项目：在 XKeel 自己的个人工作区里执行，不会改动你的其他目录。'}
         </div>
       ) : null}
+      {view?.projectId ? <UncommittedNotice projectId={view.projectId} /> : null}
       {mode ? <div className={mode === 'unsandboxed' ? 'warn-box small' : 'small muted'}>{EXECUTION_MODE_DESC[mode]}</div> : null}
       {preview.status === 'error' ? <ErrorBox message={preview.error} /> : null}
       {error ? <ErrorBox message={error} /> : null}

@@ -341,6 +341,18 @@ export interface MergePreviewExcludedTask {
 }
 
 /** GET /api/plans/:id/merge-preview */
+export interface UncommittedResponse {
+  readonly branch: string | null;
+  readonly files: readonly string[];
+  readonly total: number;
+  readonly targetBranch: string;
+}
+
+export type AcceptAndMergeResponse =
+  | { readonly status: 'merged'; readonly targetBranch: string; readonly before: string | null; readonly after: string | null }
+  | { readonly status: 'conflict' }
+  | { readonly status: 'accepted_not_merged'; readonly code: string | null; readonly message: string; readonly files: readonly string[] };
+
 export interface MergePreviewResponse {
   readonly planId: string;
   readonly projectId: string;
@@ -348,6 +360,9 @@ export interface MergePreviewResponse {
   readonly integrationBranch: string | null;
   readonly canFastForward: boolean;
   readonly fastForwardReason: string | null;
+  readonly block: { readonly code: string; readonly reason: string; readonly files: readonly string[] } | null;
+  readonly targetMoved: boolean;
+  readonly testsNotRun: boolean;
   readonly includedTasks: readonly MergePreviewIncludedTask[];
   readonly excludedCancelledTasks: readonly MergePreviewExcludedTask[];
   readonly totalFiles: readonly DiffFileStat[];

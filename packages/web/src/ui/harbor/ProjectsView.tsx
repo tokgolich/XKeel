@@ -55,6 +55,7 @@ import { CoordinatorNotice, managerText, needsCoordinator } from './Coordinator.
 import { MergeConfirmModal } from './MergeConfirmModal.tsx';
 import { useOptionalHarborShell } from './shell-context.tsx';
 import { TaskModal } from './TaskModal.tsx';
+import { UncommittedNotice } from '../UncommittedNotice.tsx';
 
 type ProjectsTab = 'projects' | 'tasks' | 'review';
 type DetailTab = 'tasks' | 'plans' | 'files' | 'settings';
@@ -1435,6 +1436,7 @@ function QuickPlanOrDispatchModal(props: {
                   ? '直派任务将在所选项目的独立 Git Worktree 中由指定 Bot 执行，完成后由你验收。'
                   : '创建后将立即交由协调 Agent 拆解任务 DAG 并在执行前提交 Plan Gate 供你审阅。'}
               </div>
+              {mode === 'dispatch' ? <UncommittedNotice projectId={projectId} /> : null}
 
               {error ? <ErrorBox message={error} /> : null}
             </div>

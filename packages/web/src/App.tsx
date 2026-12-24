@@ -47,6 +47,7 @@ import { TaskModal } from './ui/harbor/TaskModal.tsx';
 import { TeamView } from './ui/harbor/TeamView.tsx';
 import { ToolsView } from './ui/harbor/ToolsView.tsx';
 import { TrustView } from './ui/harbor/TrustView.tsx';
+import { UncommittedNotice } from './ui/UncommittedNotice.tsx';
 
 const PROJECT_ID_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
@@ -725,6 +726,7 @@ function GlobalCreateWorkModal(props: {
                       ? '直派任务将在所选项目的独立 Git Worktree 中由指定 Bot 执行，完成后由你验收。'
                       : '创建后将立即交由协调 Agent 拆解任务 DAG 并在执行前提交 Plan Gate 供你审阅。'}
                   </div>
+                  {mode === 'dispatch' ? <UncommittedNotice projectId={projectId} /> : null}
                 </>
               )}
               {error ? <ErrorBox message={error} /> : null}

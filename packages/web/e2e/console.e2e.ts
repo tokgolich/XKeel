@@ -367,7 +367,7 @@ async function run(): Promise<void> {
     const drawer = page.getByTestId('task-drawer');
     await drawer.getByText('Bot 自述（未经核实）').waitFor();
     await drawer.getByText('首页写好了', { exact: true }).waitFor();
-    await drawer.getByText('Daemon 实测').waitFor();
+    await drawer.getByText('实际改动').waitFor();
     // 拒绝说明作为拒绝理由回给员工（不记为老板指示）；事件流里能看到这次拒绝
     await drawer.getByText(/APPROVAL_PENDING → RUNNING（APPROVAL_DENIED）/).waitFor();
     assert.equal(d.store.listEvents(0).some((e) => e.type === 'task.transition' && JSON.stringify(e.payload).includes('APPROVAL_DENIED')), true);

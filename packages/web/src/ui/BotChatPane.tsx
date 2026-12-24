@@ -26,6 +26,7 @@ import { TaskDraftCard } from './TaskDraftCard.tsx';
 import { fmtDuration, fmtTokens } from './Usage.tsx';
 import { useOptionalHarborShell } from './harbor/shell-context.tsx';
 import '../styles/harbor-chat-settings.css';
+import { UncommittedNotice } from './UncommittedNotice.tsx';
 
 type Mode = 'consult' | 'dispatch';
 
@@ -888,6 +889,7 @@ function Composer(props: {
                 请先在下方选择项目或本机仓库。
               </div>
             ) : null}
+            <UncommittedNotice projectId={dispatchProject} />
           </div>
         ) : props.isMcp ? (
           <div className="mcp-consult-hint" data-testid="mcp-consult-hint">

@@ -158,8 +158,12 @@ async function run(): Promise<void> {
   await autoTask.getByRole('button', { name: '详情' }).click();
   const drawer = page.getByTestId('task-drawer');
   await drawer.getByText('日报写好了').first().waitFor({ timeout: 15_000 });
-  await drawer.getByRole('button', { name: '验收通过' }).click();
-  await page.getByTestId('task-modal').getByRole('button', { name: '关闭任务详情' }).click();
+  // 有代码改动：先看改动再验收；没给依据是一条疑点，要确认一次
+  await drawer.getByTestId('open-review').click();
+  await page.getByRole('button', { name: '验收并合并到 main' }).click();
+  await page.getByTestId('review-consent-checkbox').locator('input').check();
+  await page.getByTestId('review-consent-confirm').click();
+  await page.getByText(/已合并到 main（/).waitFor({ timeout: 15_000 });
   await page.getByTestId('nav-automations').click();
   await item.getByText('最近：试跑 · 成功').waitFor({ timeout: 15_000 });
 

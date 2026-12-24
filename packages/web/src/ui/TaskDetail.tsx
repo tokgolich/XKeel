@@ -6,6 +6,7 @@ import { TaskActionBar } from './Inbox.tsx';
 import { WorktreeActions } from './HostActions.tsx';
 import { DiffFileList } from './DiffFiles.tsx';
 import { noteText, questionsOfResult } from '../lib/questions.ts';
+import { VerifyResult } from './VerifyResult.tsx';
 
 export interface TaskDetailData {
   task: TaskRow;
@@ -135,7 +136,7 @@ export function TaskDetail(props: { id: string; onClose: () => void; backLabel?:
                       {t.state === 'REVIEWING' && t.ctx.reviewer === 'boss' ? '审阅改动并批注 ↗' : '审阅改动 ↗'}
                     </button>
                   ) : null}
-                  {t.verify ? <Json value={t.verify} /> : null}
+                  {t.verify ? <VerifyResult verify={t.verify} /> : null}
                 </section>
               ) : null}
 

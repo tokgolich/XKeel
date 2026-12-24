@@ -45,7 +45,7 @@ export interface ActionPayload {
  * 一组状态操作按钮。需要说明的操作先展开输入框；答复类带“存入知识库”（默认勾选，范围默认本项目）。
  * 结果以接口返回为准：失败如实显示服务端原因。
  */
-export function ActionBar(props: { actions: readonly Action[]; submit: (p: ActionPayload) => Promise<unknown>; invalidate: readonly string[]; onDone?: (r: unknown) => void }) {
+export function ActionBar(props: { actions: readonly Action[]; lead?: ReactNode; submit: (p: ActionPayload) => Promise<unknown>; invalidate: readonly string[]; onDone?: (r: unknown) => void }) {
   const canWrite = useContext(CanWrite);
   const { run, pending, error } = useAction();
   const [open, setOpen] = useState<Action | null>(null);
@@ -70,6 +70,7 @@ export function ActionBar(props: { actions: readonly Action[]; submit: (p: Actio
   return (
     <div className="actions">
       <div className="row">
+        {props.lead}
         {props.actions.map((a) => (
           <button
             key={a.event}

@@ -1332,3 +1332,68 @@ dialog.xkharbor-modal.hb-modal.hb-task-modal[open] {
     grid-template-columns: 1fr;
   }
 }
+
+/* ── 验收并合并（T044） ── */
+/* 弹窗正文自己滚动：里面的卡片不能被压扁，否则按钮会被裁掉 */
+.hb-modal-body.hb-stack > * {
+  flex: none;
+}
+
+.uncommitted,
+.merge-issue {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--hb-gold) 30%, var(--hb-line));
+  background: var(--hb-gold-soft);
+  color: var(--hb-ink);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.uncommitted summary {
+  cursor: pointer;
+}
+
+.uncommitted summary span {
+  margin-left: 6px;
+  text-decoration: underline;
+}
+
+.uncommitted ul,
+.merge-block-files {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  max-height: 150px;
+  overflow: auto;
+}
+
+.verify-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 13px;
+  border: 1px solid var(--hb-line);
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.verify-result pre {
+  flex-basis: 100%;
+}
+
+.verify-result.ok strong {
+  color: var(--hb-green);
+}
+
+.verify-result.warn strong {
+  color: var(--hb-gold);
+}
+
+.verify-result.bad strong {
+  color: var(--hb-hot);
+}

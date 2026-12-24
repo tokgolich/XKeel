@@ -32,6 +32,7 @@ import {
 } from '../Icons.tsx';
 import { CoordinatorNotice, needsCoordinator } from './Coordinator.tsx';
 import { useOptionalHarborShell } from './shell-context.tsx';
+import { UncommittedNotice } from '../UncommittedNotice.tsx';
 
 type DispatchMode = 'plan' | 'direct';
 
@@ -659,6 +660,7 @@ export function NightDispatchView({ overview: o }: { overview: Overview }) {
           </section>
 
           {blocked ? <CoordinatorNotice /> : null}
+          <UncommittedNotice projectId={projectId} />
           {validationError ? <ErrorBox message={validationError} /> : null}
           {dispatchAction.error ? <ErrorBox message={`派发失败：${dispatchAction.error}`} /> : null}
 

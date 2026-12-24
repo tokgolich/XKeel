@@ -198,11 +198,11 @@ export function PlanDetailView(props: { id: string; overview: Overview }) {
               <div className="hb-card hb-pad hb-stack" style={{ gap: 10 }}>
                 {plan.state === 'READY_FOR_BOSS' ? (
                   <div>
-                    <strong>所有可执行任务已就绪，等待你确认本地合并</strong>
+                    <strong>任务都已验收，还没有合并</strong>
                     <small style={{ display: 'block', marginTop: 3 }}>
                       {cancelledCount > 0
                         ? `本计划含 ${cancelledCount} 项已取消任务，合并预览将明确排除已取消任务的改动。`
-                        : '点击确认本地合并可预览集成分支 Diff、验证状态与快进检查。'}
+                        : '最后一步：把全部改动一次合进目标分支。'}
                     </small>
                   </div>
                 ) : null}
@@ -211,7 +211,7 @@ export function PlanDetailView(props: { id: string; overview: Overview }) {
                   {...(plan.state === 'READY_FOR_BOSS'
                     ? {
                         onRequestMerge: () => setMergeOpen(true),
-                        mergeLabel: '确认本地合并',
+                        mergeLabel: '查看并合并',
                         mergeTestId: 'plan-open-merge-btn',
                       }
                     : {})}

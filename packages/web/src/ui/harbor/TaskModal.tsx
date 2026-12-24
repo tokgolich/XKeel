@@ -13,6 +13,7 @@ import { noteText, questionsOfResult } from '../../lib/questions.ts';
 import { DiffFileList } from '../DiffFiles.tsx';
 import { WorktreeActions } from '../HostActions.tsx';
 import { TaskActionBar } from '../Inbox.tsx';
+import { VerifyResult } from '../VerifyResult.tsx';
 import {
   ReviewHistory,
   summarizeTaskEvent,
@@ -141,7 +142,7 @@ function TaskModalBody(props: { taskId: string; onClose: () => void }) {
                       <IconWorkflow size={14} />
                       打开所属计划
                     </button>
-                    {hasDiff ? (
+                    {hasDiff && !(t.state === 'REVIEWING' && t.ctx.reviewer === 'boss') ? (
                       <button
                         type="button"
                         className="hb-btn hb-btn-primary"
@@ -152,7 +153,7 @@ function TaskModalBody(props: { taskId: string; onClose: () => void }) {
                         }}
                       >
                         <IconFileCode size={14} />
-                        {t.state === 'REVIEWING' && t.ctx.reviewer === 'boss' ? '审阅改动并批注' : '审阅改动'}
+                        审阅改动
                         <IconArrowUpRight size={13} />
                       </button>
                     ) : null}
@@ -268,23 +269,16 @@ function TaskModalBody(props: { taskId: string; onClose: () => void }) {
                 ) : null}
 
                 {/* 隔离区 2：Daemon 实测证据（verify / diffFiles / sandboxDenials） */}
-                {t.diffStat || t.diffFiles || t.verify || t.sandboxDenials.length > 0 ? (
+                {t.verify ? <VerifyResult verify={t.verify} /> : null}
+                {t.diffStat || t.diffFiles || t.sandboxDenials.length > 0 ? (
                   <section className="hb-verified-box" data-testid="task-modal-verified">
                     <span className="hb-verified-tag">
-                      <IconShieldCheck size={12} /> Daemon 实测证据
+                      <IconShieldCheck size={12} /> 实际改动
                     </span>
                     {t.diffFiles ? (
                       <DiffFileList files={t.diffFiles} />
                     ) : t.diffStat ? (
                       <pre className="json">{t.diffStat}</pre>
-                    ) : null}
-                    {t.verify ? (
-                      <div>
-                        <div className="small hb-dim" style={{ marginBottom: 4 }}>
-                          基线验证输出（verify）
-                        </div>
-                        <Json value={t.verify} />
-                      </div>
                     ) : null}
                     {t.sandboxDenials.length > 0 ? (
                       <div>

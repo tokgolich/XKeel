@@ -16,7 +16,7 @@ import { chromium, type Browser, type Page } from '@playwright/test';
 import { StubAdapter, type AdapterCapabilities, type AgentRuntimeAdapter, type StubScript } from '@xkeel/core';
 
 import { startDaemon, type DaemonOptions, type RunningDaemon } from '../../daemon/src/index.ts';
-import { git, makeRepo } from '../../daemon/test/helpers.ts';
+import { makeRepo } from '../../daemon/test/helpers.ts';
 import { drafts } from './draft-stub.ts';
 
 const WEB_DIST = fileURLToPath(new URL('../dist', import.meta.url));
@@ -32,7 +32,7 @@ const tool = (key: string, ok = true) => ({ key, probe: { installed: ok, version
 const work: StubScript = {
   steps: [
     { run: async (spec) => void writeFileSync(path.join(spec.cwd, 'HELLO.md'), '# 你好\n') },
-    { emit: { type: 'completed', result: { status: 'completed', summary: '写好了', changed_files: ['HELLO.md'], verification_notes: '', open_questions: [] }, finalText: '' } },
+    { emit: { type: 'completed', result: { status: 'completed', summary: '写好了', changed_files: ['HELLO.md'], verification_notes: '', open_questions: [], evidence: [{ claim: '写好了', source: 'HELLO.md' }] }, finalText: '' } },
   ],
 };
 const says = (text: string): StubScript => ({ steps: [{ emit: { type: 'completed', result: null, finalText: text } }] });
@@ -285,35 +285,12 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
       await noOldTerms(page, '交付后的对话');
       await messages.getByTestId('card-review').click();
 
-      await page.getByTestId('review-approve-btn').click();
-      const consent = page.getByTestId('review-consent-checkbox');
-      await consent.waitFor();
-      await noOldTerms(page, '验收确认');
-      await consent.locator('input').check();
-      await page.getByTestId('review-consent-confirm').click();
-      const plan = d.store.listPlans()[0];
-      assert.ok(plan);
-      const until = async (state: string) => {
-        for (let i = 0; i < 200 && d.store.getPlan(plan.id)?.state !== state; i++) await new Promise((r) => setTimeout(r, 50));
-        assert.equal(d.store.getPlan(plan.id)?.state, state);
-      };
-      await until('READY_FOR_BOSS');
-      await page.goto(`${new URL(page.url()).origin}/#/plan/${plan.id}`);
-      await page.getByTestId('plan-open-merge-btn').click();
-      const merge = page.getByTestId('merge-confirm-modal');
-      await merge.getByTestId('merge-total-files').getByText('HELLO.md').waitFor();
-      await noOldTerms(page, '合并确认');
-      // 项目没有验证命令：必须先确认知悉未验证
-      assert.equal(await merge.getByTestId('merge-confirm-submit').isDisabled(), true);
-      await merge.getByTestId('merge-unverified-box').locator('input[type="checkbox"]').check();
-      // 用户的仓库正停在目标分支上：XKeel 不动它，按页面给的命令自己合并后再确认
-      await merge.getByTestId('merge-cannot-ff').getByText('XKeel 不会改动你的工作区').waitFor();
-      const command = await merge.getByTestId('merge-cannot-ff').locator('code').innerText();
-      assert.match(command, /^git merge xkeel\/plan-[0-9a-f-]+$/);
-      git(repo, ...command.split(' ').slice(1));
-      await merge.getByTestId('merge-confirm-submit').click();
-      await merge.waitFor({ state: 'hidden' });
-      await until('MERGED');
+      // 没有配置测试：不要求勾选；用户的仓库正停在目标分支上，也由这一次点击合并进去
+      await noOldTerms(page, '审阅改动');
+      await page.getByRole('button', { name: '验收并合并到 main' }).click();
+      await page.getByText(/已合并到 main（/).waitFor();
+      assert.equal(await page.getByTestId('review-consent-confirm').count(), 0);
+      assert.equal(d.store.listPlans()[0]?.state, 'MERGED');
       assert.equal(existsSync(path.join(repo, 'HELLO.md')), true, '合并进用户的仓库');
       assert.equal(d.config.snapshot.company.chief ?? null, null);
     }),
