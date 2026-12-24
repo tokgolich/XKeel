@@ -9,6 +9,7 @@ export type {
   ChatImageAttachment,
   ChatMessage,
   ChatMessageMeta,
+  ChatRequestRow,
   ChatStepSummary,
   EffectiveAudit,
   FreezeVerdict,
@@ -28,6 +29,8 @@ import type {
   AuditLevel,
   AuditStatusSnapshot,
   BotThreadRow,
+  ChatMessageMeta,
+  ChatRequestRow,
   ChatMessage,
   EffectiveAudit,
   PlanRow,
@@ -265,6 +268,12 @@ export interface ThreadMessages {
   readonly thread: BotThreadRow;
   readonly employee: { readonly id: string; readonly name: string; readonly role: string; readonly roleName: string; readonly adapter: string; readonly model: string | null; readonly archived: boolean } | null;
   readonly busy: boolean;
+  /** 进行中的轮次：到目前为止的步骤与文字 */
+  readonly live: { readonly turnId: string; readonly startedAt: string; readonly permission: 'ask' | 'full' | null; readonly steps: NonNullable<ChatMessageMeta['steps']>; readonly text: string } | null;
+  /** 正在等哪个对话用完同一个目录 */
+  readonly waitingFor: { readonly threadId: string; readonly title: string; readonly botName: string } | null;
+  /** 工具的授权与提问，由消息卡片 { kind: 'chat_request', requestId } 引用 */
+  readonly requests: readonly ChatRequestRow[];
   readonly messages: readonly ChatMessage[];
   /** 这个对话的任务卡，由消息卡片 { kind: 'task_draft', draftId } 引用 */
   readonly drafts: readonly TaskDraftView[];

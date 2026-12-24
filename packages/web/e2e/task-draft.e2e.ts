@@ -1,7 +1,7 @@
 /**
  * 任务卡（规格 20261223-bot-first-workspace AC-10 ~ AC-14）：真实 Daemon + 真实 MCP + 真实 Git + Chromium，Bot 用替身（零 Token）。
  * 1. Bot 起草 → 全文可见 → 改内容、手填路径选仓库 → 项目中途变化时要求重新确认 → 开始 → 状态回到对话 → 进入验收；
- * 2. 没选项目：卡上写明个人工作区，开始时才创建；忽略后不能再开始；手机宽度不横向溢出。
+ * 2. 没选项目：卡上写明个人工作区；忽略后不能再开始；手机宽度不横向溢出。
  */
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -153,7 +153,7 @@ describe('任务卡（Chromium + 真实 Daemon）', () => {
     }),
   );
 
-  it('没选项目时写明个人工作区，开始才创建；忽略后不能再开始；手机宽度不溢出', { timeout: 90_000 }, () =>
+  it('没选项目时写明个人工作区；忽略后不能再开始；手机宽度不溢出', { timeout: 90_000 }, () =>
     checked(async () => {
       const { page, d, errors, companyDir } = await open('personal', [drafts('先不做', '算了'), drafts('写首诗', '写进 POEM.md'), works('POEM.md'), drafts('再写一首', '写进 POEM2.md')], 375);
       await page.goto(`${new URL(page.url()).origin}/#/bot/claude`);
@@ -167,7 +167,8 @@ describe('任务卡（Chromium + 真实 Daemon）', () => {
       await cards.getByText('已忽略').waitFor();
       assert.equal(await cards.getByRole('button', { name: '开始', exact: true }).count(), 0);
       assert.equal(d.store.listPlans().length, 0);
-      assert.equal(d.config.snapshot.projects.size, 0, '还没有创建个人工作区');
+      assert.deepEqual([...d.config.snapshot.projects.keys()], ['personal'], '对话在个人工作区里进行');
+      assert.deepEqual(await page.getByLabel('关联项目', { exact: true }).locator('option').allInnerTexts(), ['个人工作区（不选项目）', '＋ 选择本机仓库…'], '个人工作区只出现一次');
 
       await say(page, '写首诗吧');
       const second = cards.nth(1);

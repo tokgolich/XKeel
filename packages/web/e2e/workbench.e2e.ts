@@ -159,9 +159,9 @@ async function run(): Promise<void> {
   await toggle.click(); // dark → clay
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'clay');
 
-  // ── 2. 员工自由咨询：只读回复 + 「工作了」折叠条 + 存入知识库 ──
+  // ── 2. Bot 对话：回复 + 「工作了」折叠条 + 存入知识库 ──
   await page.getByTestId('bot-dev').click();
-  await page.getByText('还没有对话：可以直接问开发').waitFor();
+  await page.getByText('还没有对话：可以直接让开发看代码').waitFor();
   await page.getByLabel('发给开发').fill('看看 README 还缺什么？');
   await page.getByRole('button', { name: '发送', exact: true }).click();
   const answer = page.locator('.msg-employee').first();
@@ -221,7 +221,7 @@ async function run(): Promise<void> {
 
   // ── 4. 转为正式任务 → 派发 → 任务卡 → 右栏 4 Tab ──
   await answer.getByRole('button', { name: '转为正式任务' }).click();
-  await page.getByRole('button', { name: '手动派活', pressed: true }).waitFor();
+  await page.getByRole('button', { name: '放到后台跑', pressed: true }).waitFor();
   assert.match(await page.getByLabel('任务说明').inputValue(), /安装步骤/, '回复内容填入任务说明');
   assert.equal(await page.getByLabel('任务标题').inputValue(), '看看 README 还缺什么？');
   await page.getByLabel('任务标题').fill('补充 README 安装步骤');
@@ -254,7 +254,7 @@ async function run(): Promise<void> {
   await page.getByTestId('inspector-panel-overview').getByText('typescript').waitFor();
   await page.getByTestId('inspector-tab-capability').click();
   await page.getByTestId('inspector-panel-capability').locator('code', { hasText: 'kb_search' }).waitFor();
-  await page.getByTestId('inspector-panel-capability').getByText('自由咨询物理只读').waitFor();
+  await page.getByTestId('inspector-panel-capability').getByText('对话和直接使用这个工具一样').waitFor();
   await page.getByTestId('inspector-tab-threads').click();
   await page.getByTestId('thread-primary').waitFor();
   await page.getByTestId('inspector-tab-files').click();

@@ -12,7 +12,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { STATE_LABEL } from '../../lib/actions.ts';
 import { apiGet, apiPatch, apiPost } from '../../lib/api.ts';
-import { quickChatTarget } from '../../lib/bots.ts';
+import { quickChatTarget, isPersonalProject } from '../../lib/bots.ts';
 import { DEFAULT_HARBOR_PREFS } from '../../lib/harbor-prefs.ts';
 import { buildInbox, KIND_LABEL, type InboxItem, type TrippedAutomation } from '../../lib/inbox.ts';
 import { frozenPlansCountOf } from '../../lib/trust.ts';
@@ -514,7 +514,7 @@ export function HomeView({ overview: o }: { overview: Overview }) {
   const pendingTotal = inboxQuery.status === 'ok' ? inboxItems.length : o.inboxCount.total;
 
   // 还没有项目和任务：只给两个开始的办法，不摆空的协作图和统计
-  if (o.projects.length === 0 && o.plans.length === 0 && pendingTotal === 0) {
+  if (o.projects.every(isPersonalProject) && o.plans.length === 0 && pendingTotal === 0) {
     return (
       <div className="hb-home" data-testid="harbor-home-view">
         <section className="hb-scene" data-testid="home-banner">

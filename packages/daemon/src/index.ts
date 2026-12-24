@@ -68,6 +68,7 @@ export type {
   ChatImageAttachment,
   ChatMessage,
   ChatMessageMeta,
+  ChatRequestRow,
   ChatStepSummary,
   DeliverableStatusFilter,
   DeliverableTaskRecord,

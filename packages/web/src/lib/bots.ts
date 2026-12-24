@@ -11,6 +11,9 @@ const chattable = (o: Pick2): readonly OverviewEmployee[] => {
   return local.length ? local : o.employees;
 };
 
+/** 没选项目时 Bot 用的默认目录：随对话自动建好，不算用户自己的项目 */
+export const isPersonalProject = (p: { readonly kind: string; readonly name: string }): boolean => p.kind === 'managed' && p.name === '个人工作区';
+
 /** `#/chat` 打开谁：协调 Agent，没有就第一个 Bot */
 export function defaultBotId(o: Pick2): string | null {
   return o.chief?.id ?? chattable(o)[0]?.id ?? null;

@@ -6,7 +6,7 @@ import { adapterLabel } from './lib/adapters.ts';
 import { apiGet, apiPost } from './lib/api.ts';
 import { harborInvalidationsFor } from './lib/invalidate.ts';
 import { host } from './lib/host.ts';
-import { defaultBotId } from './lib/bots.ts';
+import { defaultBotId, isPersonalProject } from './lib/bots.ts';
 import { botOf, parseHarborHash, type HarborRoute } from './lib/route.ts';
 import { connectEvents } from './lib/sse.ts';
 import type {
@@ -213,7 +213,7 @@ function Main() {
 function StartViewBootstrap(props: { overview: Overview }) {
   const { prefs } = useHarborShell();
   const applied = useRef(false);
-  const fresh = props.overview.projects.length === 0 && props.overview.plans.length === 0;
+  const fresh = props.overview.projects.every(isPersonalProject) && props.overview.plans.length === 0;
   useEffect(() => {
     if (applied.current) return;
     applied.current = true;

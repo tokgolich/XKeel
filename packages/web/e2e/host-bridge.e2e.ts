@@ -186,6 +186,7 @@ describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
     await page.getByTestId('bot-dev').click();
     const select = page.getByLabel('关联项目');
     const pick = () => select.selectOption({ label: '＋ 选择本机仓库…' });
+    const before = d.config.snapshot.projects.size;
     await pick();
     for (let i = 0; i < 100 && answers.length > 3; i++) await new Promise((r) => setTimeout(r, 20));
     assert.equal(answers.length, 3);
@@ -193,7 +194,7 @@ describe('桌面壳 HostBridge 网页分支（假宿主）', () => {
     await pick();
     await page.getByTestId('repo-picker').getByRole('alert').waitFor();
     assert.equal(await page.getByLabel('本机仓库路径').count(), 0, '桌面端不需要手填');
-    assert.equal(d.config.snapshot.projects.size, 1, '不是 Git 仓库的目录没有登记');
+    assert.equal(d.config.snapshot.projects.size, before, '不是 Git 仓库的目录没有登记');
     await pick();
     await page.waitForFunction(() => document.querySelector<HTMLSelectElement>('select[aria-label="关联项目"]')?.value === 'picked-repo');
     assert.equal(d.chief.primaryThread('dev').projectId, 'picked-repo');

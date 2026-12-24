@@ -107,7 +107,7 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
       });
 
       // AC-1：没有任何表单，直接能发消息
-      await page.getByText(/还没有对话：可以直接问/).waitFor();
+      await page.getByText(/还没有对话：可以直接让/).waitFor();
       assert.match(page.url(), /#\/chat$/);
       const first = d.config.snapshot.employees.get('stub-a');
       assert.ok(first, '首个 Bot 使用唯一可用的工具');
@@ -260,7 +260,7 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
         tools: [tool('stub-a')],
         adapters: new Map<string, AgentRuntimeAdapter>([['stub-a', new StubAdapter([drafts('写问候', '写 HELLO.md'), work])]]),
       });
-      await page.getByText(/还没有对话：可以直接问/).waitFor();
+      await page.getByText(/还没有对话：可以直接让/).waitFor();
       await page.getByTestId('nav-home').click();
       await page.getByTestId('home-start').getByRole('button', { name: /选择仓库/ }).click();
       await page.getByLabel('本机仓库路径').fill(path.join(root, 'nope'));
@@ -369,7 +369,7 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
       await page.getByRole('alert').waitFor();
       await input.fill(suggested);
       await page.getByRole('button', { name: '使用这个目录' }).click();
-      await page.getByText(/还没有对话：可以直接问/).waitFor();
+      await page.getByText(/还没有对话：可以直接让/).waitFor();
       assert.deepEqual(readdirSync(taken), ['笔记.txt']);
       assert.equal(readFileSync(path.join(taken, '笔记.txt'), 'utf8'), '别动我');
       assert.ok(existsSync(path.join(suggested, '.xkeel', 'company.yaml')));

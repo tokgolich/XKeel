@@ -40,7 +40,7 @@ const GROUPS: ReadonlyArray<[UsageGroupBy, string]> = [
   ['kind', '按角色'],
   ['day', '按日期'],
 ];
-const KIND: Record<string, string> = { chief: '协调 Agent 对话', manager: '协调 Agent 统筹', employee: 'Bot 执行', employee_chat: 'Bot 咨询' };
+const KIND: Record<string, string> = { chief: '协调 Agent 对话', manager: '协调 Agent 统筹', employee: 'Bot 执行', employee_chat: 'Bot 对话' };
 
 /** 用量页（第 7 批）：数据全部来自 /api/usage，不做本地估算 */
 export function UsageView(props: { overview: Overview }) {

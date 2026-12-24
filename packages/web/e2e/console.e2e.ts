@@ -201,7 +201,7 @@ async function run(): Promise<void> {
     assert.equal(await hint.getByRole('button', { name: '我已登录，刷新' }).count(), 1);
     // 登录 → 直接进首个 Bot 的对话；本流程要拆解计划，先在团队页启用协调 Agent
     await page.goto(d.loginUrl);
-    await visible(/还没有对话：可以直接问/);
+    await visible(/还没有对话：可以直接让/);
 
     // 在其他浏览器登录：设置里复制链接，换一个全新的浏览器环境打开即已登录；剪贴板不可用时显示链接
     await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
@@ -215,7 +215,7 @@ async function run(): Promise<void> {
     const otherCtx = await browser.newContext();
     const other = await otherCtx.newPage();
     await other.goto(copied);
-    await other.getByText(/还没有对话：可以直接问/).waitFor();
+    await other.getByText(/还没有对话：可以直接让/).waitFor();
     await otherCtx.close();
     await page.evaluate(() => {
       navigator.clipboard.writeText = () => Promise.reject(new Error('denied'));

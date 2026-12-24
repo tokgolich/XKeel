@@ -2,7 +2,7 @@
  * 中栏员工 Bot 对话（多 Bot 聊天工作台设计 §2、§4.1）：会话标签栏 → 消息与业务卡片混合流 → 双模式输入舱。
  *
  * - 总控：普通对话（发给总控，可提议立项 / 招聘）；
- * - 普通 Bot：「对话」（物理只读，关联项目决定能看哪个仓库；要改文件时 Bot 给出任务卡，点「开始」才执行）/「手动派活」（直派，走隔离 Worktree）；
+ * - 普通 Bot：「对话」（和直接使用这个工具一样，直接在关联项目里干活；授权与提问在对话里处理，可随时停止）/「放到后台跑」（直派，走隔离 Worktree）；
  * - Bot 回复下方：复制 / 转为正式任务 / 存入知识库（只有老板会话能写知识库）；
  * - 数据一律以接口为准：SSE 只让缓存失效重拉，不做乐观更新，失败如实显示服务端原因。
  */
@@ -11,13 +11,15 @@ import { useContext, useEffect, useRef, useState, type ClipboardEvent, type Drag
 
 import { adapterLabel, isMcpAdapter } from '../lib/adapters.ts';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../lib/api.ts';
+import { isPersonalProject } from '../lib/bots.ts';
 import type { ChatImageAttachment, ChatMessage, Overview, TaskDraftView, TaskRow, ThreadList, ThreadMessages, ThreadView } from '../lib/types.ts';
+import { ChatRequestCard } from './ChatRequests.tsx';
 import { DiffSummary } from './DiffFiles.tsx';
 import { CanWrite, ErrorBox, fmtTime, Loadable, StateBadge } from './common.tsx';
 import { onDraft, setDraft, takeDraft } from './draft.ts';
 import { EnginePicker, type EngineChoice } from './EnginePicker.tsx';
-import { go, useAction, useCache, useQuery } from './hooks.tsx';
-import { avatarTone, IconChevronRight, IconClock, IconImage, IconLock, IconMessage, IconPanelRight, IconPlug, IconPlus, IconRocket, IconSend, IconSparkles, IconX } from './Icons.tsx';
+import { go, useAction, useCache, useQuery, useStoredFlag } from './hooks.tsx';
+import { avatarTone, IconChevronRight, IconClock, IconImage, IconMessage, IconPanelRight, IconPlug, IconPlus, IconRocket, IconSend, IconSparkles, IconX } from './Icons.tsx';
 import { ProjectOptions, useRepoPicker } from './RepoPicker.tsx';
 import { CopyButton, RichText } from './RichText.tsx';
 import { TaskDraftCard } from './TaskDraftCard.tsx';
@@ -183,9 +185,16 @@ function Conversation(props: { overview: Overview; threadId: string; employeeId:
   const [previewImg, setPreviewImg] = useState<ChatImageAttachment | null>(null);
   const end = useRef<HTMLDivElement>(null);
   const count = data.status === 'ok' ? data.data.messages.length : 0;
+  const busy = data.status === 'ok' && data.data.busy;
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' });
   }, [count]);
+  // 运行中的步骤和文字不经事件推送，定时取一次
+  useEffect(() => {
+    if (!busy) return;
+    const timer = setInterval(() => cache.invalidate(key), LIVE_POLL_MS);
+    return () => clearInterval(timer);
+  }, [busy, cache, key]);
   useEffect(() => {
     if (!previewImg) return;
     const onKey = (e: KeyboardEvent) => {
@@ -215,7 +224,7 @@ function Conversation(props: { overview: Overview; threadId: string; employeeId:
                   <p>
                     {props.isChief
                       ? '还没有对话：告诉协调 Agent 你想做什么。'
-                      : `还没有对话：可以直接问${props.name}方案、代码或进展。需要改文件时会先给你一张任务卡，点「开始」才执行。`}
+                      : `还没有对话：可以直接让${props.name}看代码、改文件或执行命令，和平时用这个工具一样。`}
                   </p>
                   <div className="quick-chips">
                     {(props.isChief
@@ -255,6 +264,7 @@ function Conversation(props: { overview: Overview; threadId: string; employeeId:
                       threadKey={key}
                       overview={props.overview}
                       drafts={d.drafts}
+                      requests={d.requests}
                       onToTask={toTask}
                       onPreviewImage={setPreviewImg}
                     />
@@ -263,12 +273,7 @@ function Conversation(props: { overview: Overview; threadId: string; employeeId:
               )
             }
           </Loadable>
-          {data.status === 'ok' && data.data.busy ? (
-            <div className="muted thinking" data-testid={props.isChief ? 'chief-busy' : 'bot-busy'}>
-              <span className="dot busy" aria-hidden="true" />
-              {props.isChief ? '协调 Agent 正在思考…' : `${props.name}正在思考…`}
-            </div>
-          ) : null}
+          {data.status === 'ok' && data.data.busy ? <Working d={data.data} name={props.name} isChief={props.isChief} /> : null}
           <div ref={end} />
         </div>
       </div>
@@ -284,6 +289,8 @@ function Conversation(props: { overview: Overview; threadId: string; employeeId:
         effort={props.effort}
         engine={props.engine}
         projectId={data.status === 'ok' ? data.data.thread.projectId : null}
+        permission={data.status === 'ok' ? data.data.thread.permission : null}
+        busy={busy}
         mode={mode}
         setMode={setMode}
         task={task}
@@ -307,6 +314,46 @@ function Conversation(props: { overview: Overview; threadId: string; employeeId:
   );
 }
 
+const LIVE_POLL_MS = 1000;
+const LIVE_STEPS = 6;
+
+/** 进行中：在等同目录的其他对话、在等用户处理，或最近几步与正在写的文字 */
+function Working(props: { d: ThreadMessages; name: string; isChief: boolean }) {
+  const { live, waitingFor, requests, thread } = props.d;
+  const canWrite = useContext(CanWrite);
+  const { run, pending, error } = useAction();
+  if (waitingFor) {
+    return (
+      <div className="chat-request" data-testid="chat-waiting" role="status">
+        <span>{waitingFor.botName}正在同一个目录里工作（{waitingFor.title}）。等它结束后自动开始，避免互相覆盖。</span>
+        <div className="chat-request-actions">
+          <button type="button" disabled={!canWrite || pending} onClick={() => void run(() => apiPost(`/api/threads/${thread.id}/start-now`, {}), [`thread:${thread.id}`])}>不等了，直接开始</button>
+        </div>
+        {error ? <ErrorBox message={error} /> : null}
+      </div>
+    );
+  }
+  const asking = requests.some((r) => r.status === 'pending');
+  const steps = live?.steps ?? [];
+  return (
+    <div className="thinking-block" data-testid={props.isChief ? 'chief-busy' : 'bot-busy'}>
+      {steps.length ? (
+        <ol className="live-steps muted small">
+          {steps.length > LIVE_STEPS ? <li>前面还有 {steps.length - LIVE_STEPS} 步</li> : null}
+          {steps.slice(-LIVE_STEPS).map((s, i) => (
+            <li key={steps.length + i}><code>{s.tool}</code> {s.summary}</li>
+          ))}
+        </ol>
+      ) : null}
+      {live?.text ? <RichText text={live.text} /> : null}
+      <div className="muted thinking">
+        <span className="dot busy" aria-hidden="true" />
+        {asking ? '正在等你处理上面的请求' : props.isChief ? '协调 Agent 正在思考…' : `${props.name}正在${steps.length ? '工作' : '思考'}…`}
+      </div>
+    </div>
+  );
+}
+
 const firstLine = (s: string) => s.split('\n').find((l) => l.trim())?.trim() ?? '';
 function prevBoss(list: readonly ChatMessage[], i: number): ChatMessage | undefined {
   for (let k = i - 1; k >= 0; k--) if (list[k]?.role === 'boss') return list[k];
@@ -323,6 +370,7 @@ function Message(props: {
   threadKey: string;
   overview: Overview;
   drafts: readonly TaskDraftView[];
+  requests: ThreadMessages['requests'];
   onToTask: (m: ChatMessage, prev: ChatMessage | undefined) => void;
   onPreviewImage: (im: ChatImageAttachment) => void;
 }) {
@@ -349,13 +397,19 @@ function Message(props: {
     );
   }
   if (m.role === 'system') {
+    const requestId = (m.card as { kind?: string; requestId?: string } | null)?.kind === 'chat_request' ? (m.card as { requestId?: string }).requestId : undefined;
+    const request = requestId ? props.requests.find((r) => r.id === requestId) : undefined;
+    if (request) return <ChatRequestCard request={request} name={props.name} />;
     return (
+      <>
+      {m.meta?.steps?.length ? <StepBar m={m} /> : null}
       <div className="msg msg-system" data-role="system">
         <span className="event-dot" aria-hidden="true" />
         <span className="pre">{m.content}</span>
         <Card card={m.card} />
         <span className="meta">{fmtTime(m.createdAt)}</span>
       </div>
+      </>
     );
   }
   const draftId = (m.card as { kind?: string; draftId?: string } | null)?.kind === 'task_draft' ? (m.card as { draftId?: string }).draftId : undefined;
@@ -374,16 +428,17 @@ function Message(props: {
   );
 }
 
-/** 「工作了 Xs · N 步」折叠条：脱敏后的只读工具调用摘要、耗时、Token */
+/** 「工作了 Xs · N 步」折叠条：脱敏后的命令与文件、耗时、Token；改动的文件直接列在标题上 */
 function StepBar(props: { m: ChatMessage }) {
   const meta = props.m.meta;
   if (!meta || (meta.durationMs === undefined && !meta.steps?.length)) return null;
   const steps = meta.steps ?? [];
+  const changed = meta.changed ?? [];
   return (
     <details className="stepbar" data-testid="step-bar">
       <summary>
         <IconClock size={12} />
-        <span>工作了 {fmtDuration(meta.durationMs ?? 0)} · {steps.length} 步</span>
+        <span>工作了 {fmtDuration(meta.durationMs ?? 0)} · {steps.length} 步{changed.length ? ` · 改了 ${changed.length} 个文件` : ''}</span>
       </summary>
       <div className="stepbar-body">
         {steps.length ? (
@@ -401,6 +456,11 @@ function StepBar(props: { m: ChatMessage }) {
           输入 {fmtTokens(meta.inputTokens ?? 0)} / 输出 {fmtTokens(meta.outputTokens ?? 0)} Token
           {typeof meta.costUsd === 'number' ? ` · $${meta.costUsd.toFixed(4)}` : ' · 工具未提供金额'}
         </div>
+        {changed.length ? (
+          <div className="small" data-testid="changed-files">
+            改动的文件：{changed.map((f) => <code key={f} className="file-ref">{f}</code>)}
+          </div>
+        ) : null}
         {meta.files?.length ? (
           <div className="small">
             查看的文件：{meta.files.map((f) => <code key={f} className="file-ref">{f}</code>)}
@@ -592,6 +652,8 @@ function Composer(props: {
   effort: string | null;
   engine: string;
   projectId: string | null;
+  permission: 'ask' | 'full' | null;
+  busy: boolean;
   mode: Mode;
   setMode: (m: Mode) => void;
   task: { title: string; brief: string; ownedPaths: string };
@@ -613,7 +675,15 @@ function Composer(props: {
   const patch = useAction();
   const dispatch = useAction();
   const empPatch = useAction();
+  const stop = useAction();
+  /** 第一次切到「全部允许」时说明一次 */
+  const [fullExplained, setFullExplained] = useStoredFlag('xkeel.chat-full-explained', false);
+  const [askFull, setAskFull] = useState(false);
+  const setPermission = (permission: 'ask' | 'full') =>
+    void patch.run(() => apiPatch(`/api/threads/${props.threadId}`, { permission }), [`thread:${props.threadId}`]);
   const projects = props.overview.projects;
+  // 不选项目就是在个人工作区里跑，列表里不重复列出
+  const personalId = projects.find(isPersonalProject)?.id;
   const [dispatchProject, setDispatchProject] = useState(props.projectId ?? '');
   const [dispatchGuardError, setDispatchGuardError] = useState<string | null>(null);
   const linkProject = (projectId: string | null) =>
@@ -736,7 +806,8 @@ function Composer(props: {
       ['overview', `threads:${props.employeeId}`, 'workspace'],
     );
 
-  const canSendChat = Boolean(canWrite && !send.pending && !uploading && !props.isMcp && (text.trim() || images.length > 0));
+  // 项目或档位还在保存时先不发，免得在旧目录、旧档位下开工
+  const canSendChat = Boolean(canWrite && !send.pending && !patch.pending && !uploading && !props.isMcp && (text.trim() || images.length > 0));
 
   return (
     <div className="composer-wrap">
@@ -822,10 +893,10 @@ function Composer(props: {
           <div className="mcp-consult-hint" data-testid="mcp-consult-hint">
             <IconPlug size={15} />
             <div>
-              <strong>{props.name}</strong> 通过外部 <code>{props.engine}</code>（MCP）接入：自由对话请直接在其桌面端 / IDE 中连接 <code>/mcp/client</code>；如需派发带隔离 Worktree 的正式代码任务，请切到「手动派活」。
+              <strong>{props.name}</strong> 通过外部 <code>{props.engine}</code>（MCP）接入：自由对话请直接在其桌面端 / IDE 中连接 <code>/mcp/client</code>；如需派发带隔离 Worktree 的正式代码任务，请切到「放到后台跑」。
             </div>
             <button type="button" className="ghost small" onClick={() => props.setMode('dispatch')}>
-              切到手动派活
+              切到后台跑
             </button>
           </div>
         ) : (
@@ -871,7 +942,7 @@ function Composer(props: {
               placeholder={
                 props.isChief
                   ? `说说你想做什么（支持粘贴/拖入图片，${sendKey === 'enter' ? 'Enter 发送，Shift + Enter 换行' : '⌘/Ctrl + Enter 发送'}）`
-                  : `问问题，或说说要改什么（支持粘贴/拖入图片，${sendKey === 'enter' ? 'Enter 发送，Shift + Enter 换行' : '⌘/Ctrl + Enter 发送'}）`
+                  : `问问题，或直接说要做什么（支持粘贴/拖入图片，${sendKey === 'enter' ? 'Enter 发送，Shift + Enter 换行' : '⌘/Ctrl + Enter 发送'}）`
               }
               maxLength={20_000}
             />
@@ -937,12 +1008,12 @@ function Composer(props: {
           {!props.isChief ? (
             <div className="mode-pills" role="group" aria-label="模式">
               <button type="button" className={props.mode === 'consult' ? 'pill active' : 'pill'} aria-pressed={props.mode === 'consult'} onClick={() => props.setMode('consult')}>
-                <IconLock size={12} />
+                <IconMessage size={12} />
                 对话
               </button>
               <button type="button" className={props.mode === 'dispatch' ? 'pill active' : 'pill'} aria-pressed={props.mode === 'dispatch'} onClick={() => props.setMode('dispatch')}>
                 <IconRocket size={12} />
-                手动派活
+                放到后台跑
               </button>
             </div>
           ) : null}
@@ -950,13 +1021,30 @@ function Composer(props: {
             <select
               aria-label="关联项目"
               className="compact-select"
-              value={props.projectId ?? ''}
+              value={props.projectId && props.projectId !== personalId ? props.projectId : ''}
               disabled={!canWrite || patch.pending}
-              title="对话时 Bot 只读查看这个项目的仓库；切换后会话从新的目录重新开始"
+              title="Bot 直接在这个项目的目录里工作；切换后会话从新的目录重新开始"
               onChange={(e) => repo.intercept(e.target.value) || void linkProject(e.target.value || null)}
             >
-              <option value="">不关联项目</option>
-              <ProjectOptions projects={projects} picked={repo.picked} />
+              <option value="">个人工作区（不选项目）</option>
+              <ProjectOptions projects={projects.filter((p) => p.id !== personalId)} picked={repo.picked} />
+            </select>
+          ) : null}
+          {!props.isChief && !dispatching && !props.isMcp && props.permission ? (
+            <select
+              aria-label="权限"
+              className={`compact-select ${props.permission === 'full' ? 'perm-full' : ''}`}
+              value={props.permission}
+              disabled={!canWrite || patch.pending}
+              title={props.busy ? '切换从下一轮起生效' : '需要时问我：按工具自己的设置询问；全部允许：不询问也不拦截'}
+              onChange={(e) => {
+                const next = e.target.value as 'ask' | 'full';
+                if (next === 'full' && !fullExplained) setAskFull(true);
+                else setPermission(next);
+              }}
+            >
+              <option value="ask">需要时问我</option>
+              <option value="full">全部允许</option>
             </select>
           ) : null}
           {dispatching ? (
@@ -981,15 +1069,45 @@ function Composer(props: {
                 {dispatch.pending ? '派活中…' : '派活'}
               </button>
             ) : (
+              <>
+              {props.busy ? (
+                <button type="button" data-testid="chat-stop" disabled={!canWrite || stop.pending} onClick={() => void stop.run(() => apiPost(`/api/threads/${props.threadId}/stop`, {}), [`thread:${props.threadId}`])}>
+                  {stop.pending ? '正在停止…' : '停止'}
+                </button>
+              ) : null}
               <button type="submit" className="primary" disabled={!canSendChat}>
                 <IconSend size={13} />
                 {send.pending ? '发送中…' : '发送'}
               </button>
+              </>
             )}
           </div>
         </div>
         {repo.row}
+        {askFull ? (
+          <div className="warn-box small" role="alertdialog" aria-label="切换到全部允许" data-testid="full-confirm">
+            <span>切换后，Bot 改文件、执行命令都不再问你，XKeel 也不会拦截，和工具自带的跳过权限模式一样。只影响这个对话和之后新开的对话。</span>
+            <div className="chat-request-actions">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  setAskFull(false);
+                  setFullExplained(true);
+                  setPermission('full');
+                }}
+              >
+                切换到全部允许
+              </button>
+              <button type="button" onClick={() => setAskFull(false)}>取消</button>
+            </div>
+          </div>
+        ) : null}
+        {props.adapter === 'codex' && props.permission === 'ask' && !dispatching ? (
+          <div className="muted small" data-testid="codex-permission-note">Codex 是否询问以你自己的 config.toml 为准；如果那里设成了不询问，这里也不会问。</div>
+        ) : null}
       </form>
+      {stop.error ? <ErrorBox message={stop.error} /> : null}
       {uploadError ? <ErrorBox message={uploadError} /> : null}
       {dispatchGuardError ? <ErrorBox message={dispatchGuardError} /> : null}
       {send.error ? <ErrorBox message={send.error} /> : null}

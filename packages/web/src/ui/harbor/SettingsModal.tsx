@@ -723,8 +723,8 @@ function TrustSection(props: { readonly overview: Overview; readonly onOpenTrust
         <div className="hb-card">
           <div className="hb-rule">
             <div className="hb-fill">
-              <strong>自由咨询物理只读</strong>
-              <small>Bot 对话咨询模式禁止写文件与修改工作区。</small>
+              <strong>协调 Agent 对话只读</strong>
+              <small>协调 Agent 只负责规划和派活，不直接改文件。普通 Bot 的对话按你在对话里选的权限档位运行，不受这里的护栏约束。</small>
             </div>
             <span className="hb-badge tone-green">强制</span>
           </div>
