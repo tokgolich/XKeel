@@ -3,13 +3,15 @@
  * 由 ui/RichText.tsx 渲染为纯 React 节点——任何 HTML 都按文本展示，不使用 dangerouslySetInnerHTML。
  *
  * 块级：# ~ ### 标题、无序 / 有序列表、> 引用、``` 围栏代码块、--- 分割线、段落（保留单行换行）。
- * 行内：**粗体**、`行内代码`（形如 path/file.ts:12 标为文件）、[文本](链接)（仅 http / https，其余按原文展示）。
+ * 行内：**粗体**、`行内代码`（形如 path/file.ts:12 标为文件）、[文本](链接)（http / https，或本机文件；其余按原文展示）。
  */
 export type Inline =
   | { readonly t: 'text'; readonly v: string }
   | { readonly t: 'strong'; readonly c: readonly Inline[] }
   | { readonly t: 'code'; readonly v: string; readonly file: boolean }
   | { readonly t: 'link'; readonly href: string; readonly c: readonly Inline[] }
+  /** 本机文件链接；raw 是原文，不能预览的地方照原文显示 */
+  | { readonly t: 'file'; readonly path: string; readonly raw: string; readonly c: readonly Inline[] }
   | { readonly t: 'br' };
 
 export type Block =
@@ -91,6 +93,20 @@ export function safeHref(url: string): string | null {
   return /^https?:\/\/[^\s]+$/i.test(url) ? url : null;
 }
 
+/** 链接指向的本机文件（file://、绝对或相对路径，去掉行号）；其他协议和 //host 一律不认 */
+export function localFile(href: string): string | null {
+  let p = href.replace(/^file:\/\/(localhost)?(?=\/)/i, '');
+  if (/^\/[A-Za-z]:\//.test(p)) p = p.slice(1);
+  if (p.startsWith('//') || (/^[a-z][a-z0-9+.-]*:/i.test(p) && !/^[A-Za-z]:\//.test(p)) || p.startsWith('#') || p.includes('?')) return null;
+  p = p.replace(/#.*$/, '').replace(/(:\d+){1,2}$/, '');
+  if (!/\.[A-Za-z0-9]{1,10}$/.test(p)) return null;
+  try {
+    return decodeURIComponent(p);
+  } catch {
+    return p;
+  }
+}
+
 export function parseInline(s: string, depth = 0): Inline[] {
   const out: Inline[] = [];
   let buf = '';
@@ -120,13 +136,17 @@ export function parseInline(s: string, depth = 0): Inline[] {
         continue;
       }
     }
-    if (ch === '[' && depth < MAX_DEPTH) {
-      const m = /^\[([^\]\n]+)\]\(([^)\s]+)\)/.exec(s.slice(i));
+    if ((ch === '[' || (ch === '!' && s[i + 1] === '[')) && depth < MAX_DEPTH) {
+      const m = /^!?\[([^\]\n]+)\]\((?:<([^>\n]+)>|([^)\s]+))\)/.exec(s.slice(i));
       if (m) {
-        const href = safeHref(m[2] as string);
+        const href = safeHref((m[2] ?? m[3]) as string);
+        const file = localFile((m[2] ?? m[3]) as string);
         if (href) {
           flush();
           out.push({ t: 'link', href, c: parseInline(m[1] as string, depth + 1) });
+        } else if (file) {
+          flush();
+          out.push({ t: 'file', path: file, raw: m[0], c: parseInline(m[1] as string, depth + 1) });
         } else {
           buf += m[0];
         }

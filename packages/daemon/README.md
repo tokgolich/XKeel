@@ -176,6 +176,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | POST | `/api/chat` | boss | `{ text }`：发消息，202；触发总控轮次（进行中则排队合并）。v5 起两个 `/api/chat` 接口都是总控主聊天线程的兼容代理 |
 | GET | `/api/employees/:id/threads` | read | 员工（含总控）的会话线程：主聊天在前（没有就自动建），每项带 `busy` / `messageCount` / `lastPreview`；已归档或不存在 404 |
 | POST | `/api/employees/:id/threads` | boss | `{ title?, projectId? }`：新建专题会话，201；项目不存在 400 |
+| GET | `/api/files/info`、`/api/files/raw` | boss | `?thread=` 或 `?task=` 加 `&path=`：成品预览（`raw` 支持 Range）。可看项目仓库、任务目录里的文件，以及 Bot 在该对话中提到的目录外图片 / 视频 / 网页等；凭据、`.git`、跳出目录的软链接返回 400，文件不在返回 409。网页以 `sandbox` 隔离，读不到控制台接口；网页引用的同目录脚本和样式不加载 |
 | PATCH | `/api/threads/:threadId` | boss | `{ title?, projectId?, resetSession?, permission? }`：改标题 / 关联项目（换项目自动重置会话续接）/ 重置会话 / 权限档位 `ask`（需要时问我）或 `full`（全部允许）；切到 `full` 立刻生效，正在等的授权一并放行，切回 `ask` 从下一轮起生效，新对话沿用上次选择；协调 Agent 的对话没有档位（400） |
 | POST | `/api/threads/:threadId/stop` | boss | 停止进行中或排队中的轮次，连同子进程；已完成的改动和会话保留，排队的消息不再发送；没有在运行 409 |
 | POST | `/api/threads/:threadId/start-now` | boss | 不等同目录的其他对话，直接开始；没有在排队 409 |

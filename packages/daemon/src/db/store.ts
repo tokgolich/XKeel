@@ -502,6 +502,8 @@ export interface ChatMessageMeta {
   readonly files?: readonly string[];
   /** 这一轮改动过的文件 */
   readonly changed?: readonly string[];
+  /** 这一轮生成或改动、现在还在的文件（绝对路径），供点开预览 */
+  readonly outputs?: readonly string[];
   /** 老板已存入知识库的相对路径 */
   readonly savedToKb?: string | null;
   /** 老板在消息中附带的图片 */

@@ -1397,3 +1397,117 @@ dialog.xkharbor-modal.hb-modal.hb-task-modal[open] {
 .verify-result.bad strong {
   color: var(--hb-hot);
 }
+
+/* ── 成品预览（T045） ── */
+.file-link {
+  all: unset;
+  cursor: pointer;
+  color: var(--hb-green);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+
+.file-link:focus-visible,
+.file-chip:focus-visible {
+  outline: 2px solid var(--hb-green);
+  outline-offset: 2px;
+}
+
+.file-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.file-strip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.file-strip .file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--hb-line);
+  border-radius: 10px;
+  background: var(--hb-panel);
+  color: var(--hb-ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.file-strip .file-chip:hover {
+  border-color: var(--hb-green);
+}
+
+.file-chip img {
+  width: 72px;
+  height: 54px;
+  object-fit: contain;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.file-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.xkharbor-modal.file-preview {
+  width: min(1100px, 94vw);
+  max-width: none;
+  height: 88vh;
+  max-height: none;
+}
+
+.xkharbor-modal.file-preview:not([open]) {
+  display: none;
+}
+
+.file-preview-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  place-items: center;
+  padding: 14px;
+}
+
+.file-preview-body img,
+.file-preview-body video {
+  max-width: 100%;
+  max-height: 100%;
+  min-height: 0;
+  object-fit: contain;
+  background: #fff;
+}
+
+/* 矢量图没写尺寸时也要铺开 */
+.file-preview-body img {
+  width: 100%;
+  height: 100%;
+}
+
+.file-preview-body iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+
+.file-preview-text {
+  width: 100%;
+  align-self: start;
+}
+
+.file-preview-text pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

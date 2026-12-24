@@ -24,6 +24,7 @@ import type { Toolbox } from '../adapters/toolbox.ts';
 import { allocateBotId, assistantRoleFiles } from '../company/bots.ts';
 import { allocateProjectId, detectDefaultBranch, findProjectByRepo, resolveProjectRepo, slugifyId } from '../company/project-registry.ts';
 import { threadTaskDrafts } from '../company/task-drafts.ts';
+import { mountFileRoutes } from './file-routes.ts';
 import { mountWorkspaceRoutes } from './workspace-routes.ts';
 import { PERSONA_CATEGORIES, PERSONA_PRESETS } from '../config/persona-presets.ts';
 import { COMPANY_READ_TOOLS, handleCompanyMcp } from '../mcp/company-mcp.ts';
@@ -625,6 +626,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
   });
   // 内置员工岗位身份模板库（供一键招募弹窗与右栏人设编辑套用）
   mountWorkspaceRoutes(app, deps, need);
+  mountFileRoutes(app, deps, need);
   app.get('/api/persona-presets', need('read'), (c) => {
     const roles = [...deps.config.snapshot.roles.values()]
       .filter((r) => !r.permissions.includes('boss_chat'))

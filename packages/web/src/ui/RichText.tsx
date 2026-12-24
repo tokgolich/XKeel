@@ -2,9 +2,10 @@
  * 安全富文本（多 Bot 聊天工作台设计 §6.2）：lib/markdown.ts 的语法树 → 纯 React 节点。
  * 不使用 dangerouslySetInnerHTML；链接只有 http(s) 才是 <a>，并带 noopener / noreferrer。
  */
-import { useState, type ReactNode } from 'react';
+import { useContext, useState, type ReactNode } from 'react';
 
 import { host, hostError } from '../lib/host.ts';
+import { FileScope } from './file-scope.ts';
 import { parseMarkdown, type Block, type Inline } from '../lib/markdown.ts';
 
 export function RichText(props: { text: string }) {
@@ -42,11 +43,29 @@ function inlines(list: readonly Inline[]): ReactNode[] {
       case 'strong':
         return <strong key={i}>{inlines(n.c)}</strong>;
       case 'code':
-        return <code key={i} className={n.file ? 'file-ref' : undefined}>{n.v}</code>;
+        return n.file ? <FileCode key={i} text={n.v} /> : <code key={i}>{n.v}</code>;
+      case 'file':
+        return <FileLink key={i} path={n.path} raw={n.raw}>{inlines(n.c)}</FileLink>;
       case 'link':
         return <ExternalLink key={i} href={n.href}>{inlines(n.c)}</ExternalLink>;
     }
   });
+}
+
+/** 本机文件链接：在对话里点开预览；别处没有对应的目录，照原文显示 */
+function FileLink(props: { path: string; raw: string; children: ReactNode }) {
+  const scope = useContext(FileScope);
+  if (!scope) return props.raw;
+  return <button type="button" className="file-link" title={`预览 ${props.path}`} onClick={() => scope.open(props.path)}>{props.children}</button>;
+}
+
+/** 行内代码里的文件名：是这一轮的文件才能点 */
+function FileCode(props: { text: string }) {
+  const scope = useContext(FileScope);
+  const name = props.text.replace(/(:\d+){1,2}$/, '').replace(/^\.\//, '');
+  const hit = scope?.known.find((k) => k === name || k.endsWith(`/${name}`));
+  const code = <code className="file-ref">{props.text}</code>;
+  return scope && hit ? <button type="button" className="file-link" title={`预览 ${hit}`} onClick={() => scope.open(hit)}>{code}</button> : code;
 }
 
 function CodeBlock(props: { lang: string; code: string }) {

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { parseInline, parseMarkdown, safeHref, type Block, type Inline } from '../src/lib/markdown.ts';
+import { localFile, parseInline, parseMarkdown, safeHref, type Block, type Inline } from '../src/lib/markdown.ts';
 import { defaultBotId, quickChatTarget, suggestDir } from '../src/lib/bots.ts';
 import type { OverviewEmployee } from '../src/lib/types.ts';
 import { botOf, parseHash, routeHash } from '../src/lib/route.ts';
@@ -82,6 +82,14 @@ describe('安全 Markdown 解析', () => {
       { t: 'code', v: 'npm test', file: false },
     ]);
     assert.deepEqual(parseInline('[文档](https://example.com/x)'), [{ t: 'link', href: 'https://example.com/x', c: [text('文档')] }]);
+  });
+
+  it('本机文件链接：file://、绝对与相对路径可预览，保留原文；其他协议不认', () => {
+    assert.deepEqual(parseInline('[a.svg](file:///x/a.svg)'), [{ t: 'file', path: '/x/a.svg', raw: '[a.svg](file:///x/a.svg)', c: [text('a.svg')] }]);
+    assert.equal(localFile('./out/%E5%9B%BE.png'), './out/图.png');
+    assert.equal(localFile('src/a.ts:12'), 'src/a.ts');
+    assert.equal(localFile('file:///C:/a/b.png'), 'C:/a/b.png');
+    for (const bad of ['javascript:x.js', 'file://evil.com/a.png', '//evil.com/a.png', 'data:image/a.png', '#a.b', 'a.php?x=1.png']) assert.equal(localFile(bad), null, bad);
   });
 
   it('XSS：HTML 与危险链接一律按原文文本保留，不产生任何可执行节点', () => {

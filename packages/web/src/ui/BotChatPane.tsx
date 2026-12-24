@@ -26,6 +26,7 @@ import { TaskDraftCard } from './TaskDraftCard.tsx';
 import { fmtDuration, fmtTokens } from './Usage.tsx';
 import { useOptionalHarborShell } from './harbor/shell-context.tsx';
 import '../styles/harbor-chat-settings.css';
+import { FileArea, FileStrip } from './FilePreview.tsx';
 import { UncommittedNotice } from './UncommittedNotice.tsx';
 
 type Mode = 'consult' | 'dispatch';
@@ -262,6 +263,7 @@ function Conversation(props: { overview: Overview; threadId: string; employeeId:
                       employeeId={props.employeeId}
                       isChief={props.isChief}
                       projectId={d.thread.projectId}
+                      threadId={props.threadId}
                       threadKey={key}
                       overview={props.overview}
                       drafts={d.drafts}
@@ -346,7 +348,7 @@ function Working(props: { d: ThreadMessages; name: string; isChief: boolean }) {
           ))}
         </ol>
       ) : null}
-      {live?.text ? <RichText text={live.text} /> : null}
+      {live?.text ? <FileArea owner={{ thread: thread.id }}><RichText text={live.text} /></FileArea> : null}
       <div className="muted thinking">
         <span className="dot busy" aria-hidden="true" />
         {asking ? '正在等你处理上面的请求' : props.isChief ? '协调 Agent 正在思考…' : `${props.name}正在${steps.length ? '工作' : '思考'}…`}
@@ -368,6 +370,7 @@ function Message(props: {
   employeeId: string;
   isChief: boolean;
   projectId: string | null;
+  threadId: string;
   threadKey: string;
   overview: Overview;
   drafts: readonly TaskDraftView[];
@@ -422,7 +425,10 @@ function Message(props: {
         <strong>{props.name}</strong> · {fmtTime(m.createdAt)}
       </div>
       <StepBar m={m} />
-      <RichText text={m.content} />
+      <FileArea owner={{ thread: props.threadId }} known={m.meta?.outputs ?? []}>
+        <RichText text={m.content} />
+      </FileArea>
+      <FileStrip owner={{ thread: props.threadId }} files={m.meta?.outputs ?? []} label="生成和改动的文件" />
       {draft ? <TaskDraftCard draft={draft} overview={props.overview} /> : null}
       <ReplyActions m={m} prev={props.prev} name={props.name} employeeId={props.employeeId} isChief={props.isChief} projectId={props.projectId} threadKey={props.threadKey} onToTask={props.onToTask} />
     </div>

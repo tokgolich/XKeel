@@ -14,6 +14,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'r
 
 import { STATE_LABEL } from '../../lib/actions.ts';
 import { ApiError, apiGet, apiPost } from '../../lib/api.ts';
+import { viewable } from '../../lib/files.ts';
 import { parseHarborHash, routeHash } from '../../lib/route.ts';
 import type { AcceptAndMergeResponse, ApprovalRow, BossOverride, DiffFileStat, Overview, StoredEvent, TaskRow } from '../../lib/types.ts';
 import { CanWrite, ErrorBox, Loadable, StateBadge } from '../common.tsx';
@@ -24,6 +25,7 @@ import {
   isPathInOwnedPaths,
 } from '../DiffFiles.tsx';
 import { go, useCache, useQuery } from '../hooks.tsx';
+import { FileStrip } from '../FilePreview.tsx';
 import { WorktreeActions } from '../HostActions.tsx';
 import {
   IconAlertTriangle,
@@ -632,6 +634,8 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                   </div>
                 </div>
               ) : null}
+
+              <FileStrip owner={{ task: task.id }} files={viewable(evidenceFiles)} label="成品预览：点开看效果" />
 
               {mergeIssue ? (
                 <div ref={intoView} className="merge-issue" role="alert" data-testid="merge-issue">

@@ -9,10 +9,12 @@ import '../../styles/harbor-work.css';
 import { useEffect, useRef } from 'react';
 
 import { apiGet } from '../../lib/api.ts';
+import { viewable } from '../../lib/files.ts';
 import { noteText, questionsOfResult } from '../../lib/questions.ts';
 import { DiffFileList } from '../DiffFiles.tsx';
 import { WorktreeActions } from '../HostActions.tsx';
 import { TaskActionBar } from '../Inbox.tsx';
+import { FileStrip } from '../FilePreview.tsx';
 import { VerifyResult } from '../VerifyResult.tsx';
 import {
   ReviewHistory,
@@ -280,6 +282,7 @@ function TaskModalBody(props: { taskId: string; onClose: () => void }) {
                     ) : t.diffStat ? (
                       <pre className="json">{t.diffStat}</pre>
                     ) : null}
+                    <FileStrip owner={{ task: t.id }} files={viewable(t.diffFiles)} label="点开看效果" />
                     {t.sandboxDenials.length > 0 ? (
                       <div>
                         <div className="small" style={{ color: 'var(--hb-hot)', fontWeight: 600, marginBottom: 4 }}>

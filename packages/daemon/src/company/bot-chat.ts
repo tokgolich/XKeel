@@ -17,6 +17,7 @@ import path from 'node:path';
 
 import type { AgentRuntimeAdapter, ApprovalDecision, QuestionAnswers, TaskState, ToolQuestion } from '@xkeel/core';
 
+import { turnOutputs } from './file-preview.ts';
 import { permissionsOf, type ConfigStore, type EmployeeConfig } from '../config/company-config.ts';
 import { COMPANY_RULES } from '../config/templates.ts';
 import type { BotThreadRow, ChatImageAttachment, ChatMessage, ChatMessageMeta, ChatPermission, ChatRequestRow, ChatStepSummary, Store, TaskDraftRow } from '../db/store.ts';
@@ -671,10 +672,11 @@ export class BotChatDesk {
       type: `${evType}.turn_ended`,
       payload: outcome.ok ? { turnId, threadId, employeeId: emp.id, ok: true } : { turnId, threadId, employeeId: emp.id, ok: false, ...(stopped ? { stopped } : {}), error: outcome.error },
     });
+    const edits = [...changed].filter(([, n]) => n > 0).map(([f]) => f);
+    const outputs = native ? await turnOutputs({ cwd, since: startedAt, text: outcome.ok ? outcome.text : '', edits }) : [];
     if (this.closed) return;
     const now = this.store.getThread(threadId);
     if (!now) return;
-    const edits = [...changed].filter(([, n]) => n > 0).map(([f]) => f);
     const meta: ChatMessageMeta = {
       turnId,
       durationMs: Date.now() - startedAt,
@@ -683,7 +685,7 @@ export class BotChatDesk {
       costUsd: tokens.cost,
       steps,
       files: [...files],
-      ...(native ? { changed: edits } : {}),
+      ...(native ? { changed: edits, outputs } : {}),
     };
     if (outcome.ok) {
       const { text } = outcome;

@@ -215,8 +215,8 @@ export interface UncommittedFiles {
 }
 
 /** 用户目录里没提交的改动（不含已忽略文件），只读 */
-export async function uncommittedFiles(repo: string, max = 200): Promise<UncommittedFiles> {
-  const entries = names(await out(['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=normal'], repo)).map((e) => e.slice(3));
+export async function uncommittedFiles(repo: string, max = 200, everyFile = false): Promise<UncommittedFiles> {
+  const entries = names(await out(['status', '--porcelain=v1', '-z', '--no-renames', `--untracked-files=${everyFile ? 'all' : 'normal'}`], repo)).map((e) => e.slice(3));
   const branch = await out(['symbolic-ref', '--quiet', '--short', 'HEAD'], repo).then((s) => s.trim() || null, () => null);
   return { branch, files: entries.slice(0, max), total: entries.length };
 }
