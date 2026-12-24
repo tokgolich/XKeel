@@ -33,7 +33,7 @@ it('对话里点开本机文件；网页隔离运行；任务成品在弹窗和�
   const link = path.join(repo, 'pelican.svg');
   const chat = {
     steps: [
-      { run: async () => { writeFileSync(link, SVG); writeFileSync(path.join(repo, 'demo.html'), HTML); writeFileSync(path.join(repo, '说明.md'), '# 使用说明\n\n- 打开即可'); } },
+      { run: async () => { writeFileSync(link, SVG); writeFileSync(path.join(repo, 'demo.html'), HTML); writeFileSync(path.join(repo, '说明.md'), '# 使用说明\n\n- 打开即可\n\n| 变量 | 说明 |\n| :-- | :-- |\n| `A` | 第一个 |\n'); } },
       { emit: { type: 'completed', result: null, finalText: `画好了，打开 [pelican.svg](file://${link}) 看看，网页是 \`demo.html\`。旧稿：[old.svg](./old.svg)` } },
     ],
   } as StubScript;
@@ -95,6 +95,7 @@ it('对话里点开本机文件；网页隔离运行；任务成品在弹窗和�
   await shot('chat');
   await strip.getByText('说明.md').click();
   await preview.getByRole('heading', { name: '使用说明' }).waitFor();
+  assert.equal(await preview.getByRole('cell', { name: '第一个' }).count(), 1, '表格渲染成表格');
   await preview.getByLabel('关闭预览').click();
 
   await messages.getByRole('button', { name: 'demo.html', exact: true }).first().click();

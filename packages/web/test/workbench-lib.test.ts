@@ -69,9 +69,10 @@ describe('安全 Markdown 解析', () => {
     ] satisfies Block[]);
   });
 
-  it('未闭合的围栏吃到文末；#### 不是标题', () => {
+  it('未闭合的围栏吃到文末；四级及以下标题按三级显示', () => {
     assert.deepEqual(parseMarkdown('```\nx'), [{ t: 'code', lang: '', v: 'x' }]);
-    assert.equal(parseMarkdown('#### 四级')[0]?.t, 'p');
+    assert.deepEqual(parseMarkdown('#### 四级'), [{ t: 'h', level: 3, c: [text('四级')] }]);
+    assert.equal(parseMarkdown('#标签')[0]?.t, 'p');
   });
 
   it('行内：代码（文件引用打标）、粗体、链接只认 http(s)', () => {
@@ -92,6 +93,31 @@ describe('安全 Markdown 解析', () => {
     for (const bad of ['javascript:x.js', 'file://evil.com/a.png', '//evil.com/a.png', 'data:image/a.png', '#a.b', 'a.php?x=1.png']) assert.equal(localFile(bad), null, bad);
   });
 
+  it('表格：对齐、缺格补空、转义的竖线、紧跟在段落后；只有竖线不算表格', () => {
+    const [p, t, after] = parseMarkdown('说明\n| 变量 | 值 |\n| :--- | ---: |\n| `A` | a\\|b |\n| 只有一格 |\n\n后文') as [Block, Extract<Block, { t: 'table' }>, Block];
+    assert.equal(p.t, 'p');
+    assert.deepEqual(t.align, ['left', 'right']);
+    assert.deepEqual(t.head, [[text('变量')], [text('值')]]);
+    assert.deepEqual(t.rows, [[[{ t: 'code', v: 'A', file: false }], [text('a|b')]], [[text('只有一格')], []]]);
+    assert.equal(after.t, 'p');
+    assert.deepEqual(parseMarkdown('a | b\n---|:-:\n1 | 2').map((b) => b.t), ['table']);
+    assert.deepEqual(parseMarkdown('a | b\n普通文字').map((b) => b.t), ['p']);
+    assert.deepEqual(parseMarkdown('| a | b |\n| --- |').map((b) => b.t), ['p']);
+  });
+
+  it('列表：缩进的子列表归到上一项，编号不断；待办勾选', () => {
+    assert.deepEqual(parseMarkdown('1. 甲\n   - 子一\n   - 子二\n\n2. 乙'), [{ t: 'ol', items: [[text('甲')], [text('乙')]], subs: { 0: [{ t: 'ul', items: [[text('子一')], [text('子二')]] }] } }]);
+    assert.deepEqual(parseMarkdown('3. 从三开始'), [{ t: 'ol', items: [[text('从三开始')]], start: 3 }]);
+    assert.deepEqual(parseMarkdown('- [x] 好了\n- [ ] 没好'), [{ t: 'ul', items: [[text('☑ 好了')], [text('☐ 没好')]] }]);
+    assert.deepEqual(parseMarkdown('- 一\n\n正文').map((b) => b.t), ['ul', 'p']);
+  });
+
+  it('斜体与删除线；乘号、下划线命名和版本号不误判', () => {
+    assert.deepEqual(parseInline('*斜* _体_ ~~删~~'), [{ t: 'em', c: [text('斜')] }, text(' '), { t: 'em', c: [text('体')] }, text(' '), { t: 'del', c: [text('删')] }]);
+    for (const s of ['2*3*4', 'snake_case_name', 'a * b * c', '~5 ~~ 6']) assert.deepEqual(parseInline(s), [text(s)]);
+    assert.deepEqual(parseInline('`0.10`'), [{ t: 'code', v: '0.10', file: false }]);
+  });
+
   it('XSS：HTML 与危险链接一律按原文文本保留，不产生任何可执行节点', () => {
     const evil = '<script>alert(1)</script> <img src=x onerror=alert(1)> [点我](javascript:alert(1)) [x](data:text/html,1) [y](//evil.com)';
     const nodes = parseInline(evil);
@@ -105,6 +131,9 @@ describe('安全 Markdown 解析', () => {
   it('深层嵌套有上限，不会栈溢出', () => {
     assert.ok(parseMarkdown('>'.repeat(5000) + ' x').length >= 1);
     assert.ok(parseInline('**'.repeat(5000)).length >= 1);
+    const t0 = Date.now();
+    for (const s of ['- a\n' + '\n'.repeat(20_000), Array.from({ length: 300 }, (_, i) => ' '.repeat(i * 2) + '- x').join('\n'), '*a '.repeat(5000), '|'.repeat(5000) + '\n' + '|-'.repeat(5000)]) parseMarkdown(s);
+    assert.ok(Date.now() - t0 < 2000, '异常内容不会卡住页面');
   });
 });
 

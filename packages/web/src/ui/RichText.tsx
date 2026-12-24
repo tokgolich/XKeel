@@ -21,9 +21,18 @@ function renderBlock(b: Block, key: number): ReactNode {
     case 'p':
       return <p key={key}>{inlines(b.c)}</p>;
     case 'ul':
-      return <ul key={key}>{b.items.map((it, i) => <li key={i}>{inlines(it)}</li>)}</ul>;
+      return <ul key={key}>{listItems(b)}</ul>;
     case 'ol':
-      return <ol key={key}>{b.items.map((it, i) => <li key={i}>{inlines(it)}</li>)}</ol>;
+      return <ol key={key} start={b.start}>{listItems(b)}</ol>;
+    case 'table':
+      return (
+        <div key={key} className="rich-table" tabIndex={0} role="region" aria-label="表格">
+          <table>
+            <thead><tr>{b.head.map((c, i) => <th key={i} style={{ textAlign: b.align[i] ?? undefined }}>{inlines(c)}</th>)}</tr></thead>
+            <tbody>{b.rows.map((r, k) => <tr key={k}>{r.map((c, i) => <td key={i} style={{ textAlign: b.align[i] ?? undefined }}>{inlines(c)}</td>)}</tr>)}</tbody>
+          </table>
+        </div>
+      );
     case 'quote':
       return <blockquote key={key}>{b.c.map((x, i) => renderBlock(x, i))}</blockquote>;
     case 'code':
@@ -31,6 +40,10 @@ function renderBlock(b: Block, key: number): ReactNode {
     case 'hr':
       return <hr key={key} />;
   }
+}
+
+function listItems(b: Extract<Block, { t: 'ul' | 'ol' }>): ReactNode {
+  return b.items.map((it, i) => <li key={i}>{inlines(it)}{b.subs?.[i]?.map((x, k) => renderBlock(x, k))}</li>);
 }
 
 function inlines(list: readonly Inline[]): ReactNode[] {
@@ -42,6 +55,10 @@ function inlines(list: readonly Inline[]): ReactNode[] {
         return <br key={i} />;
       case 'strong':
         return <strong key={i}>{inlines(n.c)}</strong>;
+      case 'em':
+        return <em key={i}>{inlines(n.c)}</em>;
+      case 'del':
+        return <del key={i}>{inlines(n.c)}</del>;
       case 'code':
         return n.file ? <FileCode key={i} text={n.v} /> : <code key={i}>{n.v}</code>;
       case 'file':
