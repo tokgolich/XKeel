@@ -6,7 +6,9 @@
  * - 员工模式：PreToolUse Hook 拦截每一次工具调用（含只读），转交 Daemon 的 RiskPolicyEngine 判定，
  *   需要老板拍板时 Hook 挂起等待；Hook 本身异常则拒绝（fail closed）；
  *   `dontAsk` + `--permission-prompts none` 兜底：没经过 Hook 放行、又需要授权的调用一律拒绝。
- * - 只加载 `--settings` 注入的配置（`--setting-sources ""`），用户 / 项目里的 settings 与 Hook 不生效。
+ * - 对话模式（chat，ADR-0004）：按原生方式启动，加载用户自己的设置、规则文件、Skills 与 MCP；权限请求和提问走
+ *   stream-json 控制协议（`--permission-prompt-tool stdio`），不经过 Hook 与风控。
+ * - 主管与员工模式只加载 `--settings` 注入的配置（`--setting-sources ""`），用户 / 项目里的 settings 与 Hook 不生效。
  * - 增量信息一律放在 user message（规避 `--system-prompt-snapshot`），续接用 `--resume`。
  */
 import { randomUUID } from 'node:crypto';
@@ -24,13 +26,15 @@ import {
   type AgentRuntimeAdapter,
   type ApprovalDecision,
   type ProbeResult,
+  type QuestionAnswers,
+  type ToolQuestion,
   type TurnHandle,
   type TurnSpec,
 } from '@xkeel/core';
 
 import { isOsSandboxConfiguredAndAvailable, resolveTurnSandboxPlan, wrapInSandbox, type OsSandboxConfig } from './agent-sandbox.ts';
 import { HookBridge, type HookVerdict } from './hook-bridge.ts';
-import { agentEnv, EventQueue, makeTurnDir, onLines, runQuick, spawnAgent, type AgentProcess } from './process.ts';
+import { agentEnv, chatEnv, EventQueue, makeTurnDir, onLines, runQuick, spawnAgent, type AgentProcess } from './process.ts';
 import type { RawLog } from '../runtime/raw-log.ts';
 import { extractTaskResult, parseTaskResult, TASK_RESULT_JSON_SCHEMA } from './task-result.ts';
 
@@ -140,6 +144,7 @@ interface ClaudeTurn {
   readonly proc: AgentProcess;
   readonly queue: EventQueue<AgentEvent>;
   readonly approvals: Map<string, (d: ApprovalDecision) => void>;
+  readonly questions: Map<string, (a: QuestionAnswers | null) => void>;
   cancelled: boolean;
 }
 
@@ -153,6 +158,8 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
   private readonly rawLog: RawLog | null;
   private readonly hookScript: string;
   private readonly turns = new Map<string, ClaudeTurn>();
+  /** 会话 id → 「本会话都允许」的规则；每轮是新进程，续接时要重新带上 */
+  private readonly sessionGrants = new Map<string, PermissionUpdate[]>();
 
   constructor(opts: ClaudeAdapterOptions) {
     this.bin = opts.bin ?? 'claude';
@@ -323,6 +330,7 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
   }
 
   async startTurn(spec: TurnSpec): Promise<TurnHandle> {
+    if (spec.mode === 'chat') return this.startChat(spec);
     const unusable = this.unusableReason();
     if (unusable) throw new Error(unusable);
     const sbxPlan = resolveTurnSandboxPlan({ tool: 'claude', spec, osSandbox: this.osSandbox, supportsMultiMode: true });
@@ -416,7 +424,7 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
     });
     const proc = sbx ? spawnAgent(sbx.bin, sbx.args, { cwd: spec.cwd, env, raw }) : spawnAgent(this.bin, args, { cwd: spec.cwd, env, raw });
     proc.child.stdin.end();
-    const turn: ClaudeTurn = { proc, queue, approvals, cancelled: false };
+    const turn: ClaudeTurn = { proc, queue, approvals, questions: new Map(), cancelled: false };
     this.turns.set(spec.turnId, turn);
 
     let finished = false;
@@ -464,12 +472,131 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
     }
   }
 
+  async respondQuestion(questionId: string, answers: QuestionAnswers | null): Promise<void> {
+    for (const t of this.turns.values()) {
+      const resolve = t.questions.get(questionId);
+      if (resolve) {
+        t.questions.delete(questionId);
+        resolve(answers);
+        return;
+      }
+    }
+  }
+
+  private async startChat(spec: TurnSpec): Promise<TurnHandle> {
+    resolveTurnSandboxPlan({ tool: 'claude', spec, osSandbox: null, supportsMultiMode: true });
+    const queue = new EventQueue<AgentEvent>();
+    const tmp = makeTurnDir('claude');
+    const grants = [...((spec.sessionId && this.sessionGrants.get(spec.sessionId)) || [])];
+    const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--permission-prompts', 'host', '--permission-prompt-tool', 'stdio'];
+    if (spec.model) args.push('--model', spec.model);
+    if (spec.effort) args.push('--effort', spec.effort);
+    if (spec.sessionId) args.push('--resume', spec.sessionId);
+    if (spec.chatPermission === 'full') args.push('--permission-mode', 'bypassPermissions');
+    else if (grants.some((g) => g.type === 'setMode')) args.push('--permission-mode', 'acceptEdits');
+    const dirs = grants.flatMap((g) => (g.type === 'addDirectories' ? g.directories : []));
+    if (dirs.length) args.push('--add-dir', ...dirs);
+    const servers = spec.mcpServers ?? [];
+    const rules = grants.flatMap((g) => (g.type === 'addRules' ? g.rules.map((r) => (r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName)) : []));
+    const allowed = [...servers.map((s) => `mcp__${s.name}__*`), ...rules];
+    if (allowed.length) args.push('--allowedTools', ...allowed);
+    let proc: AgentProcess;
+    try {
+      if (servers.length) {
+        const file = path.join(tmp.dir, 'mcp.json');
+        const mcpServers = Object.fromEntries(servers.map((s) => [s.name, { type: 'http', url: s.url, headers: { Authorization: `Bearer ${s.bearer}` } }]));
+        writeFileSync(file, JSON.stringify({ mcpServers }), { mode: 0o600 });
+        args.push('--mcp-config', file);
+      }
+      const raw = spec.recordRawLog === true ? (this.rawLog?.open(spec.turnId, servers.map((m) => m.bearer)) ?? null) : null;
+      proc = spawnAgent(this.bin, args, { cwd: spec.cwd, env: chatEnv(spec.env), raw });
+    } catch (e) {
+      tmp.dispose();
+      throw e;
+    }
+    const turn: ClaudeTurn = { proc, queue, approvals: new Map(), questions: new Map(), cancelled: false };
+    this.turns.set(spec.turnId, turn);
+    // 进程已退出时写入会报 EPIPE；真正的失败原因由下面的退出处理上报
+    proc.child.stdin.on('error', () => undefined);
+    const send = (msg: unknown): void => {
+      if (proc.child.stdin.writable) proc.child.stdin.write(`${JSON.stringify(msg)}\n`);
+    };
+
+    let sessionId = spec.sessionId ?? null;
+    let finished = false;
+    let lastText = '';
+    const onControl = (requestId: string, req: Record<string, unknown>): void => {
+      const input = (req.input ?? {}) as Record<string, unknown>;
+      const reply = (response: Record<string, unknown>): void => send({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } });
+      if (req.subtype !== 'can_use_tool' || typeof req.tool_name !== 'string') {
+        send({ type: 'control_response', response: { subtype: 'error', request_id: requestId, error: `XKeel 不支持 ${String(req.subtype)}` } });
+        return;
+      }
+      if (turn.cancelled) return reply({ behavior: 'deny', message: '轮次已取消' });
+      const questions = req.tool_name === 'AskUserQuestion' ? claudeQuestions(input) : null;
+      if (questions) {
+        turn.questions.set(requestId, (a) =>
+          reply(
+            a
+              ? { behavior: 'allow', updatedInput: { ...input, answers: Object.fromEntries(questions.map((q) => [q.question, (a[q.id] ?? []).join(', ')])) } }
+              : { behavior: 'deny', message: '用户没有回答这个问题' },
+          ),
+        );
+        queue.push({ type: 'question_required', questionId: requestId, questions });
+        return;
+      }
+      if (spec.chatPermission === 'full') return reply({ behavior: 'allow', updatedInput: input });
+      const updates = sessionUpdates(req.permission_suggestions);
+      turn.approvals.set(requestId, (d) => {
+        if (d.behavior === 'deny') return reply({ behavior: 'deny', message: d.message });
+        const remember = d.scope === 'session' ? updates : [];
+        if (remember.length && sessionId) this.sessionGrants.set(sessionId, [...(this.sessionGrants.get(sessionId) ?? []), ...remember]);
+        reply({ behavior: 'allow', updatedInput: input, ...(remember.length ? { updatedPermissions: remember } : {}) });
+      });
+      queue.push({ type: 'approval_required', request: { approvalId: requestId, toolName: req.tool_name, input, canAllowSession: updates.length > 0 } });
+    };
+    onLines(proc.child.stdout, (line) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (msg.type === 'control_request') return onControl(String(msg.request_id), (msg.request ?? {}) as Record<string, unknown>);
+      for (const ev of translate(msg, (t) => (lastText = t), () => lastText)) {
+        if (ev.type === 'session_started') sessionId = ev.sessionId;
+        if (ev.type === 'completed' || ev.type === 'failed') {
+          finished = true;
+          proc.child.stdin.end();
+        }
+        queue.push(ev.type === 'completed' ? { ...ev, result: null } : ev);
+      }
+    });
+    void proc.exited.then(({ code, signal }) => {
+      if (!finished) {
+        queue.push({
+          type: 'failed',
+          error: turn.cancelled ? '轮次已取消' : `claude 进程退出（code=${code ?? 'null'}，signal=${signal ?? 'null'}）：${proc.stderrTail().slice(-500)}`,
+        });
+      }
+      turn.approvals.clear();
+      turn.questions.clear();
+      queue.close();
+      tmp.dispose();
+      this.turns.delete(spec.turnId);
+    });
+    send({ type: 'user', message: { role: 'user', content: spec.prompt } });
+    return { turnId: spec.turnId, events: queue };
+  }
+
   async cancel(turnId: string): Promise<void> {
     const t = this.turns.get(turnId);
     if (!t) return;
     t.cancelled = true;
     for (const resolve of t.approvals.values()) resolve({ behavior: 'deny', message: '轮次已取消' });
     t.approvals.clear();
+    for (const resolve of t.questions.values()) resolve(null);
+    t.questions.clear();
     await t.proc.kill();
   }
 
@@ -477,6 +604,46 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
     await Promise.all([...this.turns.keys()].map((id) => this.cancel(id)));
     if (this.ownsBridge) await this.bridge.close();
   }
+}
+
+type PermissionUpdate =
+  | { readonly type: 'addRules'; readonly rules: ReadonlyArray<{ readonly toolName: string; readonly ruleContent?: string }>; readonly behavior: 'allow'; readonly destination: 'session' }
+  | { readonly type: 'addDirectories'; readonly directories: readonly string[]; readonly destination: 'session' }
+  | { readonly type: 'setMode'; readonly mode: 'acceptEdits'; readonly destination: 'session' };
+
+/**
+ * 「本会话都允许」要应用的规则：取自 Claude 的建议，但一律只放进本会话，不写用户的设置文件。
+ * 有具体规则时只用规则和目录；只有切换模式的建议（如编辑文件）时才切到 acceptEdits。
+ */
+export function sessionUpdates(suggestions: unknown): PermissionUpdate[] {
+  const out: PermissionUpdate[] = [];
+  for (const s of (Array.isArray(suggestions) ? suggestions : []) as Array<Record<string, unknown>>) {
+    if (s?.type === 'addRules' && s.behavior === 'allow' && Array.isArray(s.rules)) {
+      out.push({ type: 'addRules', rules: s.rules as Array<{ toolName: string; ruleContent?: string }>, behavior: 'allow', destination: 'session' });
+    } else if (s?.type === 'addDirectories' && Array.isArray(s.directories)) {
+      out.push({ type: 'addDirectories', directories: s.directories as string[], destination: 'session' });
+    } else if (s?.type === 'setMode' && s.mode === 'acceptEdits') {
+      out.push({ type: 'setMode', mode: 'acceptEdits', destination: 'session' });
+    }
+  }
+  return out.some((u) => u.type === 'addRules') ? out.filter((u) => u.type !== 'setMode') : out;
+}
+
+/** AskUserQuestion 的输入 → 统一的问题；格式不认识时返回 null，按普通授权处理 */
+function claudeQuestions(input: Record<string, unknown>): ToolQuestion[] | null {
+  if (!Array.isArray(input.questions) || !input.questions.length) return null;
+  const out: ToolQuestion[] = [];
+  for (const [i, q] of (input.questions as Array<Record<string, unknown>>).entries()) {
+    if (typeof q?.question !== 'string') return null;
+    const options = (Array.isArray(q.options) ? q.options : []) as Array<{ label?: unknown; description?: unknown }>;
+    out.push({
+      id: `q${i}`,
+      question: q.question,
+      options: options.flatMap((o) => (typeof o.label === 'string' ? [{ label: o.label, ...(typeof o.description === 'string' ? { detail: o.description } : {}) }] : [])),
+      multiSelect: q.multiSelect === true,
+    });
+  }
+  return out;
 }
 
 /** stream-json 一行 → 0~N 个统一事件 */

@@ -67,7 +67,10 @@ export interface TurnSpec {
   /** 存在时续接原会话 */
   readonly sessionId?: string;
   readonly mcpServers?: readonly McpServerSpec[];
-  readonly mode: 'manager' | 'employee';
+  /** manager：只读；employee：后台任务；chat：用户在场的对话，按工具原生方式运行（ADR-0004） */
+  readonly mode: 'manager' | 'employee' | 'chat';
+  /** 仅 chat：ask 沿用工具自己的权限规则并转达询问；full 对应工具原生的跳过权限模式。缺省 ask */
+  readonly chatPermission?: 'ask' | 'full';
   /** 员工配置中的模型（不填则用工具默认模型） */
   readonly model?: string;
   /** 员工配置中的推理强度（如 low / medium / high / xhigh / max；由具体 Agent 适配器映射） */
@@ -113,7 +116,22 @@ export interface ApprovalRequest {
   readonly approvalId: string;
   readonly toolName: string;
   readonly input: unknown;
+  /** 工具支持「本会话都允许」（仅 chat） */
+  readonly canAllowSession?: boolean;
 }
+
+/** 工具在运行中向用户提的问题（仅 chat）；文字属于不可信数据 */
+export interface ToolQuestion {
+  readonly id: string;
+  readonly question: string;
+  readonly options: ReadonlyArray<{ readonly label: string; readonly detail?: string }>;
+  readonly multiSelect: boolean;
+  /** 不得记录或回显答案 */
+  readonly secret?: boolean;
+}
+
+/** 问题 id → 用户的答案（选项文字或自由填写） */
+export type QuestionAnswers = Readonly<Record<string, readonly string[]>>;
 
 export type AgentEvent =
   | { readonly type: 'session_started'; readonly sessionId: string }
@@ -121,6 +139,7 @@ export type AgentEvent =
   | { readonly type: 'text_delta'; readonly text: string }
   | { readonly type: 'tool_call'; readonly toolName: string; readonly input: unknown }
   | { readonly type: 'approval_required'; readonly request: ApprovalRequest }
+  | { readonly type: 'question_required'; readonly questionId: string; readonly questions: readonly ToolQuestion[] }
   | { readonly type: 'rate_limited'; readonly retryAfterMs: number | null }
   | {
       readonly type: 'usage';
@@ -137,7 +156,7 @@ export type AgentEvent =
   | { readonly type: 'completed'; readonly result: TaskResult | null; readonly finalText: string }
   | { readonly type: 'failed'; readonly error: string };
 
-export type ApprovalDecision = { readonly behavior: 'allow' } | { readonly behavior: 'deny'; readonly message: string };
+export type ApprovalDecision = { readonly behavior: 'allow'; readonly scope?: 'once' | 'session' } | { readonly behavior: 'deny'; readonly message: string };
 
 export interface TurnHandle {
   readonly turnId: string;
@@ -151,6 +170,8 @@ export interface AgentRuntimeAdapter {
   listModels?(refresh?: boolean): Promise<readonly AdapterModelOption[]>;
   startTurn(spec: TurnSpec): Promise<TurnHandle>;
   respondApproval(approvalId: string, decision: ApprovalDecision): Promise<void>;
+  /** 回答 question_required；null 表示用户不回答 */
+  respondQuestion?(questionId: string, answers: QuestionAnswers | null): Promise<void>;
   cancel(turnId: string): Promise<void>;
 }
 

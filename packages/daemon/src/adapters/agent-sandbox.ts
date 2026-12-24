@@ -761,6 +761,7 @@ export interface TurnSandboxPlan {
 /**
  * 逐轮解析适配器的权限档位与外层 OS 沙箱计划（AC-3.1 / AC-5 / AC-6）：
  * - 非多档适配器（5 款国产 ACP）：强制锁定 guarded，收到 auto_in_sandbox / unsandboxed 直接抛错拒绝；
+ * - mode === 'chat'（用户在场的对话，ADR-0004）：不套外层沙箱，权限交给工具自己；仅限支持多档的三款工具；
  * - mode === 'manager'（主管 / 只读咨询）：恒定锁死只读 + guarded，忽略 executionMode（绝不放开 unsandboxed），
  *   只要 OS 沙箱可用就强制包裹外层只读沙箱；
  * - executionMode === 'auto_in_sandbox'：OS 沙箱不可用（非 macOS、未配置或 XKEEL_AGENT_SANDBOX=off）直接报错拒绝，绝不静默降级；
@@ -786,6 +787,11 @@ export function resolveTurnSandboxPlan(opts: {
       requestedMode,
       `适配器 ${tool} 锁定为 guarded 模式，拒绝以 ${requestedMode} 启动`,
     );
+  }
+
+  if (spec.mode === 'chat') {
+    if (!supportsMultiMode) throw new ExecutionModeRejectedError(tool, 'unsandboxed', `适配器 ${tool} 不支持原生对话`);
+    return { effectiveMode: 'unsandboxed', useOsSandbox: false, sandboxConfig: null, readOnly: false, cacheEnv: {} };
   }
 
   const explicitlyDisabled = osSandbox === null || agentSandboxDisabledByEnv(env);

@@ -85,6 +85,15 @@ export function agentEnv(extra: Readonly<Record<string, string>>, source: NodeJS
   return env;
 }
 
+/** 宿主自己的标记：XKeel 的凭据与配置，以及「正运行在 Claude Code 里」的嵌套标记 */
+const HOST_ENV_RE = /^(?:XKEEL_|CLAUDECODE$|CLAUDE_CODE_(?:ENTRYPOINT|SESSION_ID|SSE_PORT)$)/i;
+
+/** 原生对话（chat）的环境：与用户自己在终端里启动工具一致，只去掉宿主标记 */
+export function chatEnv(extra: Readonly<Record<string, string>>, source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const own = Object.entries(source).filter((e): e is [string, string] => e[1] !== undefined && !HOST_ENV_RE.test(e[0]));
+  return { ...Object.fromEntries(own), ...extra };
+}
+
 const CMD_OR_BAT_RE = /\.(?:cmd|bat)$/i;
 const WINDOWS_EXEC_EXT_RE = /\.(?:exe|cmd|bat|com)$/i;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
