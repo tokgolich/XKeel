@@ -24,7 +24,7 @@
 | **M1 过夜续航、三档权限与极简 CLI**：迁移 v9（`project_trust_grants`、`daemon_git_writes`、计划级 `input_trust`/`overnight_*`/`frozen_reason`、任务 `effective_mode`/`session_adapter`/`active_pgid`/`pre_run_git_snapshot_json`/分离限流与崩溃计数器/`sandbox_denials_json`）；Seatbelt 信号/Mach/Unix Socket 加固与全入口 `--disable-sigusr1`；三档权限（`guarded`/`auto_in_sandbox`/`unsandboxed`）与 3×3 适配器逐轮矩阵；`trust-grants.ts` 四项防护与 5 处冻结检查点；`SleepGuard`（macOS `caffeinate`）与两阶段就绪检查；全链路限流冷却与进程身份校验崩溃恢复；`cli.sock` 隔离路由、`xkeel-supervisor` 监督保活与 `xkeel run/status/diff/approve` | M2 交付证据卡 / PR 导出；v0.3 跨引擎接力 / 出网域名代理 |
 | **Harbor 后端轻量观测与配置写入（T014）**：零数据库迁移（保持 v10）；`src/http/harbor-routes.ts` 集中提供活动流倒序分页（`/api/events/recent`）、单计划时间线回放（`/api/plans/:id/timeline`，上限 2000 条）、只读合并预览（`/api/plans/:id/merge-preview`，显式分离已完成与已取消排除任务）、知识库全文（`/api/knowledge`）、交付中心聚合（`/api/deliverables`）、不建计划的项目级就绪预检（`POST /api/projects/:id/readiness`）与严格脱敏诊断（`/api/diagnostics`）；向后兼容扩展 `/api/overview`（按引擎并发槽 `concurrency.perAdapter`、`sleepGuard`、`projectTasks` 增量字段）与 `/api/usage`（缓存与思考 Token，全空返回 `null`）；受 `boss` Cookie + Zod + 路径安全保护的 `PATCH /api/company`、`PATCH /api/projects/:id`（严禁 `unsandboxed`）、`POST /api/projects`（支持 `external` / `managed` 自动初始化），均自动提交公司 Git 并热重载 | — |
 | **任务卡与仓库登记（Bot 优先二期）**：迁移 v11（`task_drafts`）；`src/company/task-drafts.ts`（用户要求放到后台时，Bot 用 `task_draft` 起草 → 轮次成功后随回复显示 → 用户点「开始」时在建计划和任务的同一事务里标记，重复点击只有一个任务；隐藏字符一律拒绝）；`src/company/project-registry.ts`（选仓库、`xkeel run` 与新建项目共用的路径检查、复用与自动补齐，以及首次用到才创建的个人工作区）；由任务卡开始的任务，状态按事件序号去重后回到发起它的对话，不进执行 Bot 的主聊天 | 任务执行提示词未改 |
-| **原生对话（ADR-0004，规格 `20261224-native-chat`）**：普通 Bot 的对话按工具原生方式运行（`TurnSpec.mode = 'chat'`）：直接在关联项目目录（没选项目时为个人工作区）干活，加载用户自己的规则、权限设置、Skills 与 MCP，**不套 OS 沙箱、不经过风控**；提示词只有用户的话，新开会话时才附人设、记忆与之前的对话。迁移 v12（`bot_threads.permission` / `runtime`、`chat_requests`）。`src/company/native-chat.ts`（同目录排队、可暂停计时、步骤与改动文件、脱敏）；授权与提问只能由浏览器会话处理一次，轮次结束或重启后一律失效。协调 Agent 的对话仍只读，后台任务、过夜、自动化与计划的隔离和风控不变 | 对话中的误改、误删不拦截（与直接用原生工具相同） |
+| **原生对话（ADR-0004，规格 `20261224-native-chat`）**：普通 Bot 的对话按工具原生方式运行（`TurnSpec.mode = 'chat'`）：直接在关联项目目录（没选项目时为个人工作区）干活，加载用户自己的规则、权限设置、Skills 与 MCP，**不套 OS 沙箱、不经过风控**；提示词只有用户的话，新开会话时才附人设、记忆与之前的对话。迁移 v12（`bot_threads.permission` / `runtime`、`chat_requests`）。`src/company/native-chat.ts`（同目录排队、可暂停计时、步骤与改动文件、脱敏）；授权与提问只能由浏览器会话处理一次，轮次结束或重启后一律失效。主控 Bot 的对话仍只读，后台任务、过夜、自动化与计划的隔离和风控不变 | 对话中的误改、误删不拦截（与直接用原生工具相同） |
 | **跨平台 OS 沙箱与三端运行态适配（macOS / Linux / Windows，T023–T029）**：`agent-sandbox.ts` 接入 `@xkeel/core` `SandboxProvider`（macOS Seatbelt / Linux `bubblewrap` / Windows `xkeel-win-sandbox.exe`，缺失或受限一律 fail-closed）；`sleep-guard.ts` 支持三端防休眠（`caffeinate` / `systemd-inhibit` / `xkeel-win-sandbox.exe --sleep-guard`）；`readiness.ts` 支持三端电源探测（`pmset` / Linux `/sys/class/power_supply` / Windows `--power-status`）；`trust-grants.ts` 跨平台硬件指纹（macOS `IOPlatformUUID` / Linux `/etc/machine-id` / Windows 注册表 `MachineGuid`）；`cli-socket.ts` 与 `cli/` 兼容 Unix `0600` UDS 与 Windows Named Pipe（`\\.\pipe\xkeel-...`，`PIPE_REJECT_REMOTE_CLIENTS`）；`adapters/process.ts` 支持大小写不敏感环境变量白名单（含 Linux XDG 与 Windows 系统键）、Windows `.cmd`/`.bat` 安全 Node shim 解析（`resolveSpawnCommand`）与 `taskkill /T /F` 进程树清理；`claude-adapter.ts` / `codex-adapter.ts` 适配 Windows Hook 路径与 `cmd.exe`/`powershell`/`pwsh` 解包；`main.ts` / `cli/supervisor.ts` 支持非宿主与宿主双路径经 stdin `shutdown\n` 跨平台优雅停机（保障 Windows SQLite WAL checkpoint）与 `worktree.copy` 反斜杠防穿越 | 出网域名白名单代理（v0.3） |
 
 ## 真实适配器（`src/adapters/`）
@@ -43,16 +43,16 @@
     - **Windows（`xkeel-win-sandbox.exe`）**：通过 `XKEEL_WIN_SANDBOX_BIN`（桌面包由 `<Resources>/runtime/xkeel-win-sandbox.exe` 注入）以 Restricted Token + Low Integrity + 绑定 `KILL_ON_JOB_CLOSE` 的 Job Object 启动子进程（先 `CREATE_SUSPENDED | CREATE_NO_WINDOW` 绑定 Job 再恢复），阻断 Worktree 与白名单外写入、以 `NO_READ_UP` 保护 `~/.ssh` / `~/.xkeel` 等敏感目录并确保超时/取消时整棵子进程树被彻底清理；
     - 三端统一：员工只能写本任务 Worktree、本任务分支与按项目+信任档位隔离的独立缓存目录（`<dataDir>/project-caches/<projectId>/<sandboxed|unsandboxed>/`）；触发拒绝时结构化回传给 Agent 告知禁止绕过重试；
   - `auto_in_sandbox`：保持外层 OS 沙箱开启，仅当无 `HARD_DENY`、无项目附加 `ASK_BOSS` 且全部命中规则均属于安全降噪项（单段 Worktree 内无符号链接/无变量/无花括号的 `rm` 或显式命中 `sandbox.extraRead` 正向白名单的外部只读）时免审批；
-  - `unsandboxed`（仅限 `claude`/`codex`/`agy` 员工轮次；主管与协调 Agent 对话恒定物理只读 + OS 沙箱，普通 Bot 的对话见上文「原生对话」，5 款国产 ACP 锁定 `guarded`）：关闭外层沙箱但保留审批桥仅拦 `HARD_DENY`，强制配套跨平台硬件指纹（macOS `IOPlatformUUID` / Linux `/etc/machine-id` / Windows 注册表 `MachineGuid`）+ 仓库路径 + 脱敏 remote 绑定、30 天绝对租期 + 14 天不活跃回落（仅控制台 `HttpOnly` Cookie 批准计划或显式续期刷新）、本地发布 tag/部署文件变更回落、计划级不可信输入锁定 `guarded`，以及运行前后主仓关键 `.git/config`/hooks/`packed-refs`/受保护分支事后核对异常冻结。规则与边界测试见 `test/agent-sandbox.test.ts`、`test/trust-grants.test.ts`、`test/adapter-mode-matrix.test.ts`。
+  - `unsandboxed`（仅限 `claude`/`codex`/`agy` 员工轮次；主管与主控 Bot 对话恒定物理只读 + OS 沙箱，普通 Bot 的对话见上文「原生对话」，5 款国产 ACP 锁定 `guarded`）：关闭外层沙箱但保留审批桥仅拦 `HARD_DENY`，强制配套跨平台硬件指纹（macOS `IOPlatformUUID` / Linux `/etc/machine-id` / Windows 注册表 `MachineGuid`）+ 仓库路径 + 脱敏 remote 绑定、30 天绝对租期 + 14 天不活跃回落（仅控制台 `HttpOnly` Cookie 批准计划或显式续期刷新）、本地发布 tag/部署文件变更回落、计划级不可信输入锁定 `guarded`，以及运行前后主仓关键 `.git/config`/hooks/`packed-refs`/受保护分支事后核对异常冻结。规则与边界测试见 `test/agent-sandbox.test.ts`、`test/trust-grants.test.ts`、`test/adapter-mode-matrix.test.ts`。
 - **Windows 适配器进程与环境变量适配（`src/adapters/process.ts`）**：`BASE_ENV_KEYS` 按大小写不敏感匹配并增补 Linux XDG 变量与 Windows 系统键（`SystemRoot`/`ComSpec`/`PATHEXT`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA`/`TEMP`/`TMP`）；Windows 上通过 `resolveSpawnCommand` 解析 npm 全局 `.cmd`/`.bat` wrapper 指向的实际 `node.exe` + JS 入口直启（规避 Node 26 `EINVAL` 与 Shell 注入，不可解析时仅走拒绝危险元字符的受控 `ComSpec` 回退）；非沙箱超时清理走 `taskkill /PID <pid> /T /F`（`windowsHide: true`）。
 - 员工配置的 `model` 会传给工具（Claude `--model`，agy `session/set_model`，codex `thread/start.model`）。
-- 主管、协调 Agent 与后台任务里的 Codex 只加载 XKeel 注入的 MCP（原生对话保留用户自己的 MCP）：老板 `~/.codex/config.toml` 里的 MCP 服务器逐个禁用（只读名字），插件 / 应用 / 浏览器 / 电脑控制功能关闭；可用性用 app-server 的 `model/list` 判定（自定义上游渠道下 `codex login status` 不准）。
+- 主管、主控 Bot 与后台任务里的 Codex 只加载 XKeel 注入的 MCP（原生对话保留用户自己的 MCP）：老板 `~/.codex/config.toml` 里的 MCP 服务器逐个禁用（只读名字），插件 / 应用 / 浏览器 / 电脑控制功能关闭；可用性用 app-server 的 `model/list` 判定（自定义上游渠道下 `codex login status` 不准）。
 - 真实总控试跑（会消耗额度，默认跳过）：`XKEEL_LIVE_CHIEF=claude|agy|codex node --test --test-name-pattern=真实总控 packages/daemon/test/live-adapters.test.ts`，向导 → 对话 → 提议 → 批准 → 拆解，2026-12-02 实测：Claude 约 33 秒、折算约 $0.12；Codex 约 114 秒、约 5.6 万输入 Token。
 - 真实工具全链路测试默认跳过（会消耗额度）：`XKEEL_LIVE_ADAPTERS=claude,agy,codex node --test packages/daemon/test/live-adapters.test.ts`。2026-12-02 实测：Claude 4 个轮次约 49 秒、折算约 $0.40；agy 4 个轮次约 3 分钟、约 20 万输入 / 7 千输出 Token；Codex 4 个轮次约 140 秒、约 39 万输入（大部分命中缓存）/ 1 万输出 Token。
 
 ## 公司配置（`<公司目录>/.xkeel/`，配置唯一真相）
 
-第一次启动时如果还没有工作区，Daemon 会**自动准备好**（临时目录写齐、校验、提交后整体改名，失败不留半成品）：名称「我的工作区」，一个用第一个可用工具（Claude → Codex → Antigravity → 其余）创建的普通 Bot，没有协调 Agent。没有可用工具时先建零 Bot 的工作区，装好后点「重新检测」即可。默认目录里已有其他文件或不可写时不动它，改为进入目录冲突模式让用户换目录。手写配置也可以：
+第一次启动时如果还没有工作区，Daemon 会**自动准备好**（临时目录写齐、校验、提交后整体改名，失败不留半成品）：名称「我的工作区」，一个用第一个可用工具（Claude → Codex → Antigravity → 其余）创建的普通 Bot，没有主控 Bot。没有可用工具时先建零 Bot 的工作区，装好后点「重新检测」即可。默认目录里已有其他文件或不可写时不动它，改为进入目录冲突模式让用户换目录。手写配置也可以：
 
 ```yaml
 # company.yaml
@@ -71,7 +71,7 @@ id: web
 name: 官网
 repo: /Users/me/code/web      # 绝对路径
 targetBranch: main
-manager: lead                 # 主管员工 id；不填由协调 Agent 担任，两者都没有时项目只能直派
+manager: lead                 # 主管员工 id；不填由主控 Bot 担任，两者都没有时项目只能直派
 kind: external                # external：关联已有仓库；managed：<公司目录>/workspaces/<id> 托管工作区
 executionMode: guarded        # guarded（默认）| auto_in_sandbox；unsandboxed 绝不写入 YAML，仅存 Daemon SQLite
 sandbox:
@@ -162,8 +162,8 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | POST | `/api/setup` | boss（仅目录冲突模式） | `{ dir }`：换一个目录准备工作区，原地切到正常模式；该模式下其余 `/api/*` 返回 409 `setup_required` |
 | GET | `/api/tools` | read | 本机工具状态与安装 / 登录命令（不含账号信息） |
 | POST | `/api/tools/redetect` | boss | 重新检测工具：只新增可用的，不移除在用的；工作区从未有过 Bot 时顺带建第一个。返回 `{ tools, added, createdBotId }` |
-| POST | `/api/coordinator` | boss | `{ adapter, name?, model? }`：启用协调 Agent（写 `company.chief`；停用过的恢复原 Bot 与对话）。已启用返回 409 |
-| DELETE | `/api/coordinator` | boss | 停用协调 Agent：它负责的计划或分给它的任务未结束时返回 409 `coordinator_busy` 与清单（未启动的草稿计划不算） |
+| POST | `/api/coordinator` | boss | `{ adapter, name?, model? }`：启用主控 Bot（写 `company.chief`；停用过的恢复原 Bot 与对话）。已启用返回 409 |
+| DELETE | `/api/coordinator` | boss | 停用主控 Bot：它负责的计划或分给它的任务未结束时返回 409 `coordinator_busy` 与清单（未启动的草稿计划不算） |
 | GET | `/api/inbox` | read / `cli.sock` | Boss Inbox：待老板拍板的计划、高危审批与任务、安全冻结计划列表 `frozenPlans`（排在高危审批之后、常规审批之前）与待批提议 |
 | GET | `/api/projects/:id/trust` | read / `cli.sock` | 返回项目执行模式与无沙箱信任状态：`{ projectId, yamlMode, effectiveMode, unsandboxedGrant, grantStatus, downgradedReason, evaluation, effectiveExpiresAt }` |
 | POST | `/api/projects/:id/trust/unsandboxed` | **仅 boss Cookie** | 签发或续期项目级无沙箱授权（30 天绝对租期并刷新 `last_used_at`），发 `trust.granted` 事件 |
@@ -177,7 +177,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | GET | `/api/employees/:id/threads` | read | 员工（含总控）的会话线程：主聊天在前（没有就自动建），每项带 `busy` / `messageCount` / `lastPreview`；已归档或不存在 404 |
 | POST | `/api/employees/:id/threads` | boss | `{ title?, projectId? }`：新建专题会话，201；项目不存在 400 |
 | GET | `/api/files/info`、`/api/files/raw` | boss | `?thread=` 或 `?task=` 加 `&path=`：成品预览（`raw` 支持 Range）。可看项目仓库、任务目录里的文件，以及 Bot 在该对话中提到的目录外图片 / 视频 / 网页等；凭据、`.git`、跳出目录的软链接返回 400，文件不在返回 409。网页以 `sandbox` 隔离，读不到控制台接口；网页引用的同目录脚本和样式不加载 |
-| PATCH | `/api/threads/:threadId` | boss | `{ title?, projectId?, resetSession?, permission? }`：改标题 / 关联项目（换项目自动重置会话续接）/ 重置会话 / 权限档位 `ask`（需要时问我）或 `full`（全部允许）；切到 `full` 立刻生效，正在等的授权一并放行，切回 `ask` 从下一轮起生效，新对话沿用上次选择；协调 Agent 的对话没有档位（400） |
+| PATCH | `/api/threads/:threadId` | boss | `{ title?, projectId?, resetSession?, permission? }`：改标题 / 关联项目（换项目自动重置会话续接）/ 重置会话 / 权限档位 `ask`（需要时问我）或 `full`（全部允许）；切到 `full` 立刻生效，正在等的授权一并放行，切回 `ask` 从下一轮起生效，新对话沿用上次选择；主控 Bot 的对话没有档位（400） |
 | POST | `/api/threads/:threadId/stop` | boss | 停止进行中或排队中的轮次，连同子进程；已完成的改动和会话保留，排队的消息不再发送；没有在运行 409 |
 | POST | `/api/threads/:threadId/start-now` | boss | 不等同目录的其他对话，直接开始；没有在排队 409 |
 | POST | `/api/chat-requests/:id/answer` | boss | 授权 `{ decision: 'allow' \| 'allow_session' \| 'deny', message? }`，提问 `{ answers: { [问题 id]: string[] } \| null }`；只能处理一次，已处理或已失效 409 |

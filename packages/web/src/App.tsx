@@ -333,7 +333,7 @@ function GlobalCreateProjectModal(props: { overview: Overview; open: boolean; on
   const [kind, setKind] = useState<'managed' | 'external'>('managed');
   const [repo, setRepo] = useState('');
   const [targetBranch, setTargetBranch] = useState('main');
-  /** 空：交给协调 Agent；没有协调 Agent 时项目只能直接派活 */
+  /** 空：交给主控 Bot；没有主控 Bot 时项目只能直接派活 */
   const [manager, setManager] = useState('');
   const [executionMode, setExecutionMode] = useState<'guarded' | 'auto_in_sandbox'>('guarded');
   const [verifyCmd, setVerifyCmd] = useState('');
@@ -488,14 +488,14 @@ function GlobalCreateProjectModal(props: { overview: Overview; open: boolean; on
                   />
                 </label>
                 <label className="hb-field">
-                  <span>协调 Agent</span>
+                  <span>主控 Bot</span>
                   <select
-                    aria-label="协调 Agent"
+                    aria-label="主控 Bot"
                     value={manager}
                     onChange={(e) => setManager(e.target.value)}
                     disabled={pending}
                   >
-                    <option value="">{o.chief ? `${o.chief.name}（协调 Agent）` : '不用协调 Agent（直接派活）'}</option>
+                    <option value="">{o.chief ? `${o.chief.name}（主控 Bot）` : '不用主控 Bot（直接派活）'}</option>
                     {o.employees
                       .filter((e) => e.id !== o.chief?.id)
                       .map((e) => (
@@ -724,7 +724,7 @@ function GlobalCreateWorkModal(props: {
                   <div className="hb-info small">
                     {mode === 'dispatch'
                       ? '直派任务将在所选项目的独立 Git Worktree 中由指定 Bot 执行，完成后由你验收。'
-                      : '创建后将立即交由协调 Agent 拆解任务 DAG 并在执行前提交 Plan Gate 供你审阅。'}
+                      : '创建后将立即交由主控 Bot 拆解任务 DAG 并在执行前提交 Plan Gate 供你审阅。'}
                   </div>
                   {mode === 'dispatch' ? <UncommittedNotice projectId={projectId} /> : null}
                 </>
@@ -740,7 +740,7 @@ function GlobalCreateWorkModal(props: {
                 className="hb-btn hb-btn-primary"
                 disabled={!canWrite || pending || blocked || noProjects || !projectId || !title.trim() || !bodyText.trim()}
               >
-                {pending ? '提交中…' : mode === 'dispatch' ? '确认直派' : '创建并交给协调 Agent'}
+                {pending ? '提交中…' : mode === 'dispatch' ? '确认直派' : '创建并交给主控 Bot'}
               </button>
             </div>
           </form>

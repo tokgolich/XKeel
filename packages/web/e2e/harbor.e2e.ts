@@ -480,7 +480,7 @@ async function run(): Promise<void> {
   await quickInput.fill('待还原焦点草稿');
   assert.equal(
     await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
-    '快速向协调 Agent 发消息',
+    '快速向主控 Bot 发消息',
     '打开设置前焦点应在工作台快速对话输入框',
   );
 
@@ -500,7 +500,7 @@ async function run(): Promise<void> {
   // 关闭设置弹窗并验证焦点自动还原到原页面输入框
   await page.keyboard.press('Escape');
   await settingsModal.waitFor({ state: 'hidden' });
-  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '快速向协调 Agent 发消息');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '快速向主控 Bot 发消息');
   assert.equal(await quickInput.inputValue(), '待还原焦点草稿', '关闭设置后输入框草稿应保留');
 
   // 刷新页面验证 PATCH /api/company 真正落盘并持久化生效

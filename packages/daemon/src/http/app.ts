@@ -659,7 +659,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
         throw new CommandInvalidError(`岗位「${role}」不存在，可用岗位：${[...snap.roles.keys()].join('、')}`);
       }
       if (snap.roles.get(role)?.permissions.includes('boss_chat')) {
-        throw new CommandInvalidError('一个工作区只能有一个协调 Agent，不能重复添加');
+        throw new CommandInvalidError('一个工作区只能有一个主控 Bot，不能重复添加');
       }
       const model = body.model?.trim() || undefined;
       const files: Record<string, string> = {
@@ -693,9 +693,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
     return deps.config.exclusive(async () => {
       const emp = employeeOf(c);
       const isChief = deps.chief.chief()?.id === emp.id;
-      if (body.archived && isChief) throw new CommandInvalidError('请先停用协调 Agent');
+      if (body.archived && isChief) throw new CommandInvalidError('请先停用主控 Bot');
       if (isChief && body.adapter && isExternalMcpAdapter(body.adapter)) {
-        throw new CommandInvalidError('协调 Agent 需绑定本机 CLI / ACP 引擎以支持主动统筹对话');
+        throw new CommandInvalidError('主控 Bot 需绑定本机 CLI / ACP 引擎以支持主动统筹对话');
       }
       const nextName = body.name ?? emp.name;
       const nextAdapter = body.adapter ?? emp.adapter;
@@ -837,7 +837,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
       sandboxSummary: isMcp
         ? '外部 IDE / 桌面端通过 Streamable HTTP MCP (/mcp/client) 接入：开放 6 项只读查询、1 项立项提议与 2 项隔离 Worktree 任务认领/交卷工具（仍须走 Daemon 客观验证）；高危审批与合入主分支仅限你在控制台操作，绝不对外开放。'
         : isChief
-          ? '协调 Agent 对话物理只读：工作目录为工作区目录，只有读文件工具与工作区 MCP；OS 沙箱禁写、禁读凭据目录。'
+          ? '主控 Bot 对话物理只读：工作目录为工作区目录，只有读文件工具与工作区 MCP；OS 沙箱禁写、禁读凭据目录。'
           : '对话和直接使用这个工具一样：在关联项目的目录里运行（未关联时为个人工作区），使用你自己的配置，按你选的档位询问或全部允许。放到后台跑的任务在独立 Worktree 中按风控规则写入。',
       attention: {
         approvals: mine.filter((t) => t.state === 'APPROVAL_PENDING').map((t) => deps.store.pendingApprovalForTask(t.id)).filter((a) => a !== null),

@@ -118,7 +118,7 @@ export function PlanDetailView(props: { id: string; overview: Overview }) {
                     ) : null}
                   </h1>
                   <p>
-                    {plan.ctx.reviewer === 'boss' ? '直接派活' : `协调 Agent ${project?.manager ?? ''} 统筹 · 唤醒 ${plan.managerWakes} 次`} · 创建于 {fmtTime(plan.createdAt)}
+                    {plan.ctx.reviewer === 'boss' ? '直接派活' : `主控 Bot ${project?.manager ?? ''} 统筹 · 唤醒 ${plan.managerWakes} 次`} · 创建于 {fmtTime(plan.createdAt)}
                   </p>
                 </div>
                 <div className="hb-wrap" style={{ gap: 8 }}>
@@ -285,7 +285,7 @@ export function PlanDetailView(props: { id: string; overview: Overview }) {
 
                 {tasks.length === 0 ? (
                   <div className="hb-card hb-empty">
-                    <p>{plan.state === 'PLANNING' ? '协调 Agent 正在拆解任务…' : '该计划还没有任务。'}</p>
+                    <p>{plan.state === 'PLANNING' ? '主控 Bot 正在拆解任务…' : '该计划还没有任务。'}</p>
                   </div>
                 ) : (
                   <div className="hb-table-wrap">
@@ -690,7 +690,7 @@ function AddPlanTaskForm(props: {
             disabled={pending}
             onChange={(e) => setEmployeeId(e.target.value)}
           >
-            <option value="">暂不指派（由协调 Agent 安排）</option>
+            <option value="">暂不指派（由主控 Bot 安排）</option>
             {o.employees.map((e) => (
               <option key={e.id} value={e.id}>
                 {e.name}（{e.roleName}）

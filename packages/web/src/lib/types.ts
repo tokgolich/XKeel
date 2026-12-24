@@ -133,7 +133,7 @@ export interface OverviewProject {
   readonly id: string;
   readonly name: string;
   readonly kind: string;
-  /** 没有协调 Agent 也没指定主管时为 null：只能直接派活 */
+  /** 没有主控 Bot 也没指定主管时为 null：只能直接派活 */
   readonly manager: string | null;
   readonly repo: string;
   readonly activePlans: number;
@@ -514,7 +514,7 @@ export interface ProjectConfigSummary {
   readonly name: string;
   readonly repo: string;
   readonly targetBranch: string;
-  /** 没有协调 Agent 也没指定主管时为 null：只能直接派活 */
+  /** 没有主控 Bot 也没指定主管时为 null：只能直接派活 */
   readonly manager: string | null;
   readonly kind: 'managed' | 'external';
   readonly verify_cmd?: string;

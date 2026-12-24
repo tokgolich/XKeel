@@ -511,7 +511,7 @@ function AppearanceSection() {
             >
               <option value="home">工作台</option>
               <option value="inbox">收件箱</option>
-              <option value="chat">协调 Agent 对话</option>
+              <option value="chat">主控 Bot 对话</option>
               <option value="flow">协作编排</option>
               <option value="projects">项目与任务</option>
             </select>
@@ -588,7 +588,7 @@ function CompanySection(props: { readonly overview: Overview; readonly canWrite:
               rows={3}
               maxLength={500}
               disabled={!canWrite || pending}
-              placeholder="简述工作目标与协作原则，会注入协调 Agent 与 Bot 上下文…"
+              placeholder="简述工作目标与协作原则，会注入主控 Bot 与 Bot 上下文…"
               value={mission}
               onChange={(e) => setMission(e.target.value)}
             />
@@ -621,7 +621,7 @@ function CompanySection(props: { readonly overview: Overview; readonly canWrite:
             <div className="hb-fill">
               <strong>计划自动审批（autonomy.approvePlans）</strong>
               <small>
-                关闭时（推荐），协调 Agent 拆解完计划必须由你在收件箱批准才会开始执行；开启后新计划拆解完成即自动进入执行。
+                关闭时（推荐），主控 Bot 拆解完计划必须由你在收件箱批准才会开始执行；开启后新计划拆解完成即自动进入执行。
               </small>
             </div>
             <SwitchControl
@@ -668,8 +668,8 @@ function TrustSection(props: { readonly overview: Overview }) {
         <div className="hb-card">
           <div className="hb-rule">
             <div className="hb-fill">
-              <strong>协调 Agent 对话只读</strong>
-              <small>协调 Agent 只负责规划和派活，不直接改文件。普通 Bot 的对话按你在对话里选的权限档位运行，不受这里的护栏约束。</small>
+              <strong>主控 Bot 对话只读</strong>
+              <small>主控 Bot 只负责规划和派活，不直接改文件。普通 Bot 的对话按你在对话里选的权限档位运行，不受这里的护栏约束。</small>
             </div>
             <span className="hb-badge tone-green">强制</span>
           </div>
@@ -788,7 +788,7 @@ function ConcurrencyForm(props: {
         <div className="hb-fill">
           <strong>全局并发上限（1–32）</strong>
           <small>
-            当前占用 {o.concurrency.used} / {o.concurrency.limit} 个槽位；包含协调 Agent、Bot 任务与对话轮次。
+            当前占用 {o.concurrency.used} / {o.concurrency.limit} 个槽位；包含主控 Bot、Bot 任务与对话轮次。
           </small>
         </div>
         <input

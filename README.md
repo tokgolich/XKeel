@@ -38,7 +38,7 @@ xkeel approve [id]
 | `auto_in_sandbox` | 沙箱免打扰（仅 OS 沙箱可用时允许，可在项目 YAML 配置）：外层 OS 沙箱保持开启；仅当无 `HARD_DENY` 且全部命中规则均在允许降噪集（无符号链接/无变量/无花括号的 Worktree 内单段 `rm`，或显式命中 `sandbox.extraRead` 正向白名单的外部只读）时免审批。 |
 | `unsandboxed` | 项目级无沙箱（绝不写入业务仓库 YAML，仅由你经控制台 Cookie 写入本机 Daemon SQLite）：关闭外层 OS 沙箱但保留审批桥拦截全部 `HARD_DENY`，并强制配套 4 项防护：<br>1. 绑定本机硬件指纹 + 仓库真实路径 + 脱敏 Git remote；<br>2. **30 天绝对租期 + 14 天不活跃回落**（仅控制台 Cookie 批准计划或显式续期刷新，CLI/自动化不刷新）+ 新增本地发布 tag 或 CI/CD 部署文件变更自动回落；<br>3. 计划级输入来源取严（`untrusted_external` 或来源不明整盘锁死 `guarded` 且禁外部 MCP 认领）；<br>4. 运行前后主仓关键 `.git/config`、hooks、`packed-refs` 与受保护分支事后核对，发现异常立即**冻结计划**并推送收件箱待核查解冻。 |
 
-- **过夜续航保障**：活跃过夜计划期间自动开启 macOS `caffeinate` 防休眠；两阶段就绪检查（派发前环境/登录/租期覆盖检查 + 开跑前基线 `verify_cmd` 强制在 `guarded` 沙箱与临时 Worktree 试跑）；Bot 与协调 Agent 全链路限流冷却（限流退避覆盖 5 小时以上，与崩溃/网络重试计数彻底分离，账单错误不重试）；崩溃恢复前核对子进程组启动时间与命令特征防 PID 复用误杀；单分支挂起/失败不拖死同计划内无关并行分支。
+- **过夜续航保障**：活跃过夜计划期间自动开启 macOS `caffeinate` 防休眠；两阶段就绪检查（派发前环境/登录/租期覆盖检查 + 开跑前基线 `verify_cmd` 强制在 `guarded` 沙箱与临时 Worktree 试跑）；Bot 与主控 Bot 全链路限流冷却（限流退避覆盖 5 小时以上，与崩溃/网络重试计数彻底分离，账单错误不重试）；崩溃恢复前核对子进程组启动时间与命令特征防 PID 复用误杀；单分支挂起/失败不拖死同计划内无关并行分支。
 - **已知边界（如实声明）**：未接入出网域名白名单代理前，`guarded`/`auto_in_sandbox` 不防具备 Bash 混淆能力的恶意 Prompt 经合法出网渠道外泄 Agent 凭据；`unsandboxed` 不承诺进程级硬隔离，仅用于完全信任的个人本地实验项目；非 macOS 环境当前无等价外层 Seatbelt 沙箱与 `caffeinate` 防休眠。
 
 ---

@@ -254,7 +254,7 @@ export interface AutomationEntry {
 }
 
 export type CompanyConfig = z.infer<typeof CompanySchema>;
-/** manager：未填时取协调 Agent（company.chief）；两者都没有时为 null，此时只能直派，不能新建计划 */
+/** manager：未填时取主控 Bot（company.chief）；两者都没有时为 null，此时只能直派，不能新建计划 */
 export type ProjectConfig = Omit<z.infer<typeof ProjectSchema>, 'manager'> & { readonly manager: string | null };
 export type EmployeeConfig = z.infer<typeof EmployeeSchema>;
 export type RoleConfig = z.infer<typeof RoleSchema>;
@@ -476,9 +476,9 @@ export function loadCompanyConfig(companyDir: string, opts?: LoadCompanyConfigOp
 
   if (company?.chief) {
     const c = employees.get(company.chief);
-    if (!c) issues.push(`company.yaml：协调 Agent「${company.chief}」不在花名册中`);
-    else if (c.archived) issues.push(`company.yaml：协调 Agent「${company.chief}」已归档`);
-    else if (roles.size && !rolePerms(c.id).includes('boss_chat')) issues.push(`company.yaml：协调 Agent「${c.id}」的岗位没有 boss_chat 权限`);
+    if (!c) issues.push(`company.yaml：主控 Bot「${company.chief}」不在花名册中`);
+    else if (c.archived) issues.push(`company.yaml：主控 Bot「${company.chief}」已归档`);
+    else if (roles.size && !rolePerms(c.id).includes('boss_chat')) issues.push(`company.yaml：主控 Bot「${c.id}」的岗位没有 boss_chat 权限`);
   }
 
   const projects = new Map<string, ProjectConfig>();
@@ -486,10 +486,10 @@ export function loadCompanyConfig(companyDir: string, opts?: LoadCompanyConfigOp
     const manager = p.manager ?? company?.chief ?? null;
     const m = manager ? employees.get(manager) : undefined;
     if (!manager) {
-      // 没有协调 Agent：项目只支持直派，合法
-    } else if (!m) issues.push(`projects/${p.id}.yaml：协调 Agent「${manager}」不在花名册中`);
-    else if (m.archived) issues.push(`projects/${p.id}.yaml：协调 Agent「${manager}」已归档`);
-    else if (roles.size && !rolePerms(manager).includes('manage_plan')) issues.push(`projects/${p.id}.yaml：协调 Agent「${manager}」的岗位没有 manage_plan 权限`);
+      // 没有主控 Bot：项目只支持直派，合法
+    } else if (!m) issues.push(`projects/${p.id}.yaml：主控 Bot「${manager}」不在花名册中`);
+    else if (m.archived) issues.push(`projects/${p.id}.yaml：主控 Bot「${manager}」已归档`);
+    else if (roles.size && !rolePerms(manager).includes('manage_plan')) issues.push(`projects/${p.id}.yaml：主控 Bot「${manager}」的岗位没有 manage_plan 权限`);
     validateProjectSandboxPaths(
       p.id,
       p.sandbox,

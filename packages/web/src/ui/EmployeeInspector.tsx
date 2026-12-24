@@ -166,7 +166,7 @@ export function OverviewTab(props: { w: EmployeeWorkspace; onArchived?: () => vo
           <div className="emp-name" style={{ justifyContent: 'space-between' }}>
             <span className="row" style={{ margin: 0, gap: 6 }}>
               <span>{e.name}</span>
-              {e.isChief ? <span className="tag-mini accent">协调 Agent</span> : null}
+              {e.isChief ? <span className="tag-mini accent">主控 Bot</span> : null}
               {mcp ? <span className="tag-mini accent">IDE / MCP</span> : null}
             </span>
             {canWrite && !editing ? (
@@ -336,8 +336,8 @@ export function CapabilityTab(props: { w: EmployeeWorkspace }) {
       </section>
       <section>
         <h4>挂载的工具</h4>
-        <div className="kv-row"><span className="muted">{mcp ? '外部 MCP 工具' : employee.isChief ? '协调 Agent 对话' : '自由咨询'}</span><span className="tags">{toolList(mcpTools.chat)}</span></div>
-        <div className="kv-row"><span className="muted">担任协调 Agent</span><span className="tags">{toolList(mcpTools.manager)}</span></div>
+        <div className="kv-row"><span className="muted">{mcp ? '外部 MCP 工具' : employee.isChief ? '主控 Bot 对话' : '自由咨询'}</span><span className="tags">{toolList(mcpTools.chat)}</span></div>
+        <div className="kv-row"><span className="muted">担任主控 Bot</span><span className="tags">{toolList(mcpTools.manager)}</span></div>
         <div className="kv-row"><span className="muted">执行任务</span><span className="tags">{toolList(mcpTools.task)}</span></div>
       </section>
       <section>

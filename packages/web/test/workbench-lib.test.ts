@@ -137,18 +137,18 @@ describe('安全 Markdown 解析', () => {
   });
 });
 
-describe('没有协调 Agent 时的默认对话对象', () => {
+describe('没有主控 Bot 时的默认对话对象', () => {
   const bot = (id: string, adapter = 'claude', lastActivityAt: string | null = null) => ({ id, adapter, lastActivityAt }) as unknown as OverviewEmployee;
   const bots = [bot('ide', 'mcp-cursor', '2026-12-23T09:00:00Z'), bot('a'), bot('b', 'codex', '2026-12-22T09:00:00Z')];
 
-  it('#/chat：协调 Agent 优先，其次第一个能在这里对话的 Bot，没有 Bot 时为空', () => {
+  it('#/chat：主控 Bot 优先，其次第一个能在这里对话的 Bot，没有 Bot 时为空', () => {
     assert.equal(defaultBotId({ chief: { id: 'chief', name: '总控' }, employees: bots }), 'chief');
     assert.equal(defaultBotId({ chief: null, employees: bots }), 'a');
     assert.equal(defaultBotId({ chief: null, employees: [bots[0]!] }), 'ide');
     assert.equal(defaultBotId({ chief: null, employees: [] }), null);
   });
 
-  it('首页输入框：没有协调 Agent 时发给最近聊过的 Bot，不发给 IDE 挂载的 Bot', () => {
+  it('首页输入框：没有主控 Bot 时发给最近聊过的 Bot，不发给 IDE 挂载的 Bot', () => {
     assert.equal(quickChatTarget({ chief: null, employees: bots })?.id, 'b');
     assert.equal(quickChatTarget({ chief: { id: 'a', name: 'A' }, employees: bots })?.id, 'a');
     assert.equal(quickChatTarget({ chief: null, employees: [bots[0]!] }), null);

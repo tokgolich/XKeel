@@ -1,5 +1,5 @@
 /**
- * 工具检测与协调 Agent 启停。写接口只接受浏览器会话，也不在 cli.sock 白名单里。
+ * 工具检测与主控 Bot 启停。写接口只接受浏览器会话，也不在 cli.sock 白名单里。
  */
 import type { Hono, MiddlewareHandler } from 'hono';
 import { z } from 'zod';
@@ -45,10 +45,10 @@ export function mountWorkspaceRoutes(app: Hono<AppEnv>, deps: AppDeps, need: (le
       // 持有编排锁：检查与停用之间不会有新计划插进来
       deps.orchestrator.withLock(async () => {
         const chiefId = deps.config.snapshot.company.chief;
-        if (!chiefId) throw new CommandRejectedError('协调 Agent 没有启用');
+        if (!chiefId) throw new CommandRejectedError('主控 Bot 没有启用');
         const work = deps.orchestrator.openWorkOf(chiefId);
         if (work.plans.length || work.tasks.length) return { blocked: work };
-        if (deps.chief.employeeBusy(chiefId)) throw new CommandRejectedError('协调 Agent 正在回复，请等它说完再停用');
+        if (deps.chief.employeeBusy(chiefId)) throw new CommandRejectedError('主控 Bot 正在回复，请等它说完再停用');
         return { id: await disableCoordinator(deps.config, deps.dataDir) };
       }),
     );
@@ -56,7 +56,7 @@ export function mountWorkspaceRoutes(app: Hono<AppEnv>, deps: AppDeps, need: (le
       const { plans, tasks } = result.blocked;
       const names = [...plans.map((p) => `计划「${p.title}」`), ...tasks.map((t) => `任务「${t.title}」`)];
       const list = `${names.slice(0, 5).join('、')}${names.length > 5 ? ` 等 ${names.length} 项` : ''}`;
-      return c.json({ error: 'coordinator_busy', message: `协调 Agent 还有没结束的工作，请先处理：${list}`, plans, tasks }, 409);
+      return c.json({ error: 'coordinator_busy', message: `主控 Bot 还有没结束的工作，请先处理：${list}`, plans, tasks }, 409);
     }
     changed('disable_coordinator', result.id);
     return c.json({ ok: true });

@@ -1,5 +1,5 @@
 /**
- * 没有协调 Agent 时，对话入口该落到哪个 Bot。IDE / 桌面端 MCP 挂载的 Bot 不能在这里主动对话，排在最后。
+ * 没有主控 Bot 时，对话入口该落到哪个 Bot。IDE / 桌面端 MCP 挂载的 Bot 不能在这里主动对话，排在最后。
  */
 import { isMcpAdapter } from './adapters.ts';
 import type { Overview, OverviewEmployee } from './types.ts';
@@ -14,12 +14,12 @@ const chattable = (o: Pick2): readonly OverviewEmployee[] => {
 /** 没选项目时 Bot 用的默认目录：随对话自动建好，不算用户自己的项目 */
 export const isPersonalProject = (p: { readonly kind: string; readonly name: string }): boolean => p.kind === 'managed' && p.name === '个人工作区';
 
-/** `#/chat` 打开谁：协调 Agent，没有就第一个 Bot */
+/** `#/chat` 打开谁：主控 Bot，没有就第一个 Bot */
 export function defaultBotId(o: Pick2): string | null {
   return o.chief?.id ?? chattable(o)[0]?.id ?? null;
 }
 
-/** 首页输入框发给谁：协调 Agent，没有就最近聊过的 Bot */
+/** 首页输入框发给谁：主控 Bot，没有就最近聊过的 Bot */
 export function quickChatTarget(o: Pick2): OverviewEmployee | null {
   if (o.chief) return o.employees.find((e) => e.id === o.chief?.id) ?? null;
   const list = chattable(o).filter((e) => !isMcpAdapter(e.adapter));

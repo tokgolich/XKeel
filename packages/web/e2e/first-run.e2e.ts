@@ -1,7 +1,7 @@
 /**
  * 首次使用（规格 20261223-bot-first-workspace AC-1 / 2 / 3 / 6 / 7 / 8 / 15 / 16 / 18）：真实 Daemon + 真实 Git + Chromium，工具用替身（零 Token）。
- * 1. 全新环境直接进 Bot 对话 → 只填名字添加 Bot → 无协调 Agent 建项目与直派 → 启用 / 停用协调 Agent；
- * 2. 全新环境 → 首页选仓库 → 对话 → 任务卡 → 执行 → 验收 → 合并，全程没有协调 Agent、没有旧词；
+ * 1. 全新环境直接进 Bot 对话 → 只填名字添加 Bot → 无主控 Bot 建项目与直派 → 启用 / 停用主控 Bot；
+ * 2. 全新环境 → 首页选仓库 → 对话 → 任务卡 → 执行 → 验收 → 合并，全程没有主控 Bot、没有旧词；
  * 3. 没有工具：能进控制台、不能发送，装好后「重新检测」即可开始；
  * 4. 默认目录被占用：换目录继续，原目录不动。
  */
@@ -90,7 +90,7 @@ async function checked(fn: () => Promise<void>): Promise<void> {
 }
 
 describe('首次使用（Chromium + 真实 Daemon）', () => {
-  it('直接进入 Bot 对话；添加 Bot；无协调 Agent 建项目与直派；启用与停用协调 Agent', { timeout: 90_000 }, () =>
+  it('直接进入 Bot 对话；添加 Bot；无主控 Bot 建项目与直派；启用与停用主控 Bot', { timeout: 90_000 }, () =>
     checked(async () => {
       const companyDir = path.join(root, 'fresh', 'home', 'company');
       const repo = makeRepo(path.join(root, 'fresh', 'repo'));
@@ -101,7 +101,7 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
         tools: [tool('stub-a'), tool('stub-b')],
         adapters: new Map<string, AgentRuntimeAdapter>([
           ['stub-a', new StubAdapter([says('你好，我在。'), work, says('收到第二句。')])],
-          // 协调 Agent：拆解停在半路，放行后以失败收场
+          // 主控 Bot：拆解停在半路，放行后以失败收场
           ['stub-b', new StubAdapter([{ steps: [{ run: () => planning }] }])],
         ]),
       });
@@ -148,13 +148,13 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
       await page.getByTestId('topbar-create-btn').click();
       await page.getByTestId('create-item-project').click();
       const pm = page.getByTestId('global-create-project-modal');
-      assert.equal(await pm.getByLabel('协调 Agent').inputValue(), '');
+      assert.equal(await pm.getByLabel('主控 Bot').inputValue(), '');
       await pm.getByLabel('项目 ID').fill('demo');
       await pm.getByLabel('项目名称').fill('演示');
       await pm.getByRole('button', { name: /关联/ }).or(pm.getByRole('tab', { name: /关联/ })).click();
       await pm.getByLabel('本地仓库绝对路径').fill(repo);
       await pm.locator('button[type=submit]').click();
-      await page.getByText(/没有协调 Agent，直接派活/).first().waitFor();
+      await page.getByText(/没有主控 Bot，直接派活/).first().waitFor();
       await page.getByTestId('topbar-create-btn').click();
       await page.getByTestId('create-item-dispatch').click();
       const direct = page.getByTestId('global-dispatch-modal');
@@ -174,7 +174,7 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
       await page.keyboard.press('Escape');
       await page.getByTestId('task-modal').waitFor({ state: 'hidden' });
 
-      // AC-15：没有协调 Agent 时走一遍各页面和全部设置，不出现旧词；岗位模板与用户内容除外
+      // AC-15：没有主控 Bot 时走一遍各页面和全部设置，不出现旧词；岗位模板与用户内容除外
       const taskId = d.store.listTasks(directPlan.id)[0]?.id as string;
       for (const hash of ['home', 'inbox', 'projects', 'project/demo', 'board', `plan/${directPlan.id}`, 'flow', 'schedule', 'night', 'files', `review/${taskId}`, 'team', 'profile/stub-a', 'kb', 'auto', 'usage', 'tools', 'trust', 'activity', 'bot/stub-a']) {
         await page.goto(`${new URL(page.url()).origin}/#/${hash}`);
@@ -217,8 +217,8 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
       const toggle = page.getByTestId('coordinator-toggle');
       const card = page.getByTestId('coordinator-card');
       await toggle.click();
-      await page.getByLabel('协调 Agent 使用的工具').selectOption('stub-b');
-      await page.getByLabel('协调 Agent 的名字').fill('阿协');
+      await page.getByLabel('主控 Bot 使用的工具').selectOption('stub-b');
+      await page.getByLabel('主控 Bot 的名字').fill('阿协');
       await page.getByTestId('coordinator-enable').click();
       await toggle.filter({ hasText: '停用' }).waitFor();
       await shot(page, 'coordinator-on');
@@ -227,9 +227,9 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
       await toggle.filter({ hasText: '启用' }).waitFor();
       assert.equal(d.config.snapshot.company.chief ?? null, null);
       await toggle.click();
-      await page.getByLabel('协调 Agent 使用的工具').selectOption('stub-b');
+      await page.getByLabel('主控 Bot 使用的工具').selectOption('stub-b');
       await page.getByTestId('coordinator-enable').click();
-      await card.getByText('协调 Agent · 阿协').waitFor();
+      await card.getByText('主控 Bot · 阿协').waitFor();
       const chiefId = d.config.snapshot.company.chief as string;
       await page.getByTestId('topbar-create-btn').click();
       await page.getByTestId('create-item-plan').click();
@@ -249,10 +249,34 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
       await page.getByTestId('coordinator-disable').click();
       await toggle.filter({ hasText: '启用' }).waitFor();
       assert.deepEqual([...d.config.snapshot.employees.values()].filter((e) => !e.archived).map((e) => e.id).sort(), ['stub-a', 'stub-a-2'], '其他 Bot 不受影响');
+
+      // 「添加 Bot」里也能添加主控 Bot：名字可不填（沿用上次的）；已有时不能再加
+      await page.getByTestId('team-hire-btn').click();
+      const hire = page.getByTestId('hire-employee-modal');
+      await hire.getByTestId('preset-coordinator').click();
+      assert.equal(await hire.getByText('更多设置（可选）').count(), 0, '用不上的设置不显示');
+      await hire.getByLabel('使用的工具').selectOption('stub-b');
+      // 高亮跟着选择走（等过渡动画结束）
+      const bg = (id: string) => hire.getByTestId(id).evaluate(async (el) => {
+        await Promise.all(el.getAnimations().map((x) => x.finished));
+        return getComputedStyle(el).backgroundColor;
+      });
+      assert.notEqual(await bg('preset-coordinator'), await bg('preset-custom'));
+      assert.match((await hire.getByTestId('preset-coordinator').getAttribute('class')) ?? '', /active/);
+      assert.doesNotMatch((await hire.getByTestId('preset-custom').getAttribute('class')) ?? '', /active/);
+      await shot(page, 'hire-coordinator');
+      await hire.getByTestId('hire-submit').click();
+      await page.getByLabel('发给主控 Bot').waitFor();
+      assert.equal(d.config.snapshot.company.chief, chiefId);
+      await page.getByTestId('nav-team').click();
+      await card.getByText('主控 Bot · 阿协').waitFor();
+      await page.getByTestId('team-hire-btn').click();
+      await hire.getByTestId('preset-coordinator').filter({ hasText: '已经有了：阿协' }).waitFor();
+      assert.equal(await hire.getByTestId('preset-coordinator').isDisabled(), true);
     }),
   );
 
-  it('AC-18：首页选仓库 → 对话 → 任务卡 → 执行 → 验收 → 合并，全程没有协调 Agent', { timeout: 90_000 }, () =>
+  it('AC-18：首页选仓库 → 对话 → 任务卡 → 执行 → 验收 → 合并，全程没有主控 Bot', { timeout: 90_000 }, () =>
     checked(async () => {
       const repo = makeRepo(path.join(root, 'full', 'my-app'));
       const { page, d } = await open('full', {

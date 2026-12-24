@@ -67,7 +67,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       ...o.employees.map((e) => ({
         id: `bot:${e.id}`,
         label: e.name,
-        hint: e.id === o.chief?.id ? '协调 Agent' : `Bot · ${e.roleName}`,
+        hint: e.id === o.chief?.id ? '主控 Bot' : `Bot · ${e.roleName}`,
         run: () => go({ view: 'bot', id: e.id }),
       })),
       ...o.projects.map((p) => ({

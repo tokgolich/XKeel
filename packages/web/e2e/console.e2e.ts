@@ -2,7 +2,7 @@
  * 浏览器端到端（Web 控制台设计 §5）：真实 Daemon + 真实 Git + 真实 MCP + 构建好的控制台，Chromium 驱动；
  * 总控 / 主管 / 员工用 StubAdapter（零 Token）。
  *
- * 路径：未登录提示 → 登录（工作区与首个 Bot 自动就绪）→ 启用协调 Agent → 空态 → 和总控对话 → 收件箱批准招聘与立项 → 计划卡 → Plan Gate 批准
+ * 路径：未登录提示 → 登录（工作区与首个 Bot 自动就绪）→ 启用主控 Bot → 空态 → 和总控对话 → 收件箱批准招聘与立项 → 计划卡 → Plan Gate 批准
  * → 员工提问升级 → 老板在收件箱回答并存入知识库 → 高危审批先拒后允 → 主管验收 → 老板确认合并
  * → 加载态 / 报错态 / SSE 断线重连 / 已处理提议的 409 原因。
  *
@@ -161,7 +161,7 @@ async function dumpOnFailure(e: unknown): Promise<never> {
 }
 
 describe('Web 控制台（Chromium + 真实 Daemon）', () => {
-  it('启用协调 Agent → 对话 → 提议 → 计划审批 → 问题升级与答复 → 高危审批 → 验收合并；加载 / 空 / 报错 / 重连', { timeout: 120_000 }, () => run().catch(dumpOnFailure));
+  it('启用主控 Bot → 对话 → 提议 → 计划审批 → 问题升级与答复 → 高危审批 → 验收合并；加载 / 空 / 报错 / 重连', { timeout: 120_000 }, () => run().catch(dumpOnFailure));
 });
 
 async function run(): Promise<void> {
@@ -199,7 +199,7 @@ async function run(): Promise<void> {
     assert.equal(await hint.getByRole('link').getAttribute('href'), `${base}/`);
 
     assert.equal(await hint.getByRole('button', { name: '我已登录，刷新' }).count(), 1);
-    // 登录 → 直接进首个 Bot 的对话；本流程要拆解计划，先在团队页启用协调 Agent
+    // 登录 → 直接进首个 Bot 的对话；本流程要拆解计划，先在团队页启用主控 Bot
     await page.goto(d.loginUrl);
     await visible(/还没有对话：可以直接让/);
 
@@ -225,13 +225,13 @@ async function run(): Promise<void> {
     await page.getByTestId('settings-close-btn').click();
     await page.getByTestId('nav-team').click();
     await page.getByTestId('coordinator-toggle').click();
-    await page.getByLabel('协调 Agent 使用的工具').selectOption('stub-chief');
+    await page.getByLabel('主控 Bot 使用的工具').selectOption('stub-chief');
     await page.getByTestId('coordinator-enable').click();
     await page.getByTestId('coordinator-toggle').filter({ hasText: '停用' }).waitFor();
     await page.getByTestId('bot-chief').click();
 
     // 空态
-    await visible('还没有对话：告诉协调 Agent 你想做什么。');
+    await visible('还没有对话：告诉主控 Bot 你想做什么。');
     await page.getByTestId('sse-status').filter({ hasText: '实时' }).waitFor();
     await page.getByTestId('inbox-count').click();
     await visible('没有需要你拍板的事。');
@@ -246,7 +246,7 @@ async function run(): Promise<void> {
 
     // 对话 → 总控提交两个提议（SSE 推送刷新对话）
     await page.getByTestId('bot-chief').click();
-    await page.getByLabel('发给协调 Agent').fill('我想建个官网');
+    await page.getByLabel('发给主控 Bot').fill('我想建个官网');
     await page.getByRole('button', { name: '发送' }).click();
     await visible('收到。我已提交添加 Bot 和立项提议，等你在收件箱批准。');
     // 侧栏收件箱计数随新提议实时刷新
@@ -334,7 +334,7 @@ async function run(): Promise<void> {
     // 主管验收、已完成的任务：审阅页只读（看得到改动，没有批注按钮和操作栏）
     await page.getByTestId('task-drawer').getByTestId('open-review').click();
     const ro = page.getByTestId('review-page');
-    await ro.getByTestId('review-readonly').filter({ hasText: '由协调 Agent 验收' }).waitFor();
+    await ro.getByTestId('review-readonly').filter({ hasText: '由主控 Bot 验收' }).waitFor();
     await ro.getByTestId('diff-table').waitFor();
     assert.equal(await ro.locator('.ln-btn').count(), 0);
     assert.equal(await ro.getByTestId('review-bar').count(), 0);
@@ -352,7 +352,7 @@ async function run(): Promise<void> {
     await page.getByRole('button', { name: '按 Bot' }).click();
     await table.getByRole('row', { name: /小开/ }).waitFor();
     await page.getByRole('button', { name: '按项目' }).click();
-    await table.getByRole('row', { name: /协调 Agent 对话（不属于项目）/ }).waitFor();
+    await table.getByRole('row', { name: /主控 Bot 对话（不属于项目）/ }).waitFor();
     await table.getByRole('button', { name: '官网' }).waitFor();
     const ledger = d.store.usageTotals({});
     await page.getByTestId('usage-totals').filter({ hasText: `合计 ${ledger.turns} 个轮次` }).waitFor();
@@ -361,7 +361,7 @@ async function run(): Promise<void> {
     await page.goto(`${base}/#/plan/${planId}`);
     await page.getByRole('heading', { name: /官网首页/ }).waitFor();
     const planUsage = d.store.usageTotals({ planId });
-    assert.ok(planUsage.turns >= 3, '计划下至少有协调 Agent 拆解、Bot 两轮');
+    assert.ok(planUsage.turns >= 3, '计划下至少有主控 Bot 拆解、Bot 两轮');
     await page.getByTestId('plan-usage').filter({ hasText: `本计划用量：${planUsage.turns} 个轮次` }).waitFor();
     await page.getByTestId('plan-tasks').getByText('写首页').click();
     const drawer = page.getByTestId('task-drawer');
@@ -392,7 +392,7 @@ async function run(): Promise<void> {
 
     // 已处理提议的 409 原因 + SSE 断线锁写与重连自动刷新
     await page.goto(`${base}/#/chat`);
-    await page.getByLabel('发给协调 Agent').fill('再建个官网');
+    await page.getByLabel('发给主控 Bot').fill('再建个官网');
     await page.getByRole('button', { name: '发送' }).click();
     for (let i = 0; i < 100 && d.store.listProposals('pending').length < 2; i++) await new Promise((r) => setTimeout(r, 50));
     assert.equal(d.store.listProposals('pending').length, 2);

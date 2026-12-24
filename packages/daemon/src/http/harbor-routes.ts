@@ -320,7 +320,7 @@ function projectToYamlObject(project: ProjectConfig, chiefId: string | undefined
     name: nextName,
     repo: project.repo,
     targetBranch: project.targetBranch,
-    // 主管就是协调 Agent（或没有主管）时不写死，跟随公司配置
+    // 主管就是主控 Bot（或没有主管）时不写死，跟随公司配置
     ...(project.manager && project.manager !== chiefId ? { manager: project.manager } : {}),
     kind: project.kind,
     executionMode: nextMode,
@@ -637,14 +637,14 @@ export function mountHarborRoutes(
         throw new CommandInvalidError(`目标分支名不合法：${body.targetBranch}`);
       }
 
-      // 校验主管（没有协调 Agent 也没有指定主管时，项目只支持直派）
+      // 校验主管（没有主控 Bot 也没有指定主管时，项目只支持直派）
       const managerId = body.manager ?? snap.company.chief;
       if (managerId) {
         const mgr = snap.employees.get(managerId);
-        if (!mgr) throw new CommandInvalidError(`协调 Agent「${managerId}」不在花名册中`);
-        if (mgr.archived) throw new CommandInvalidError(`协调 Agent「${managerId}」已归档`);
+        if (!mgr) throw new CommandInvalidError(`主控 Bot「${managerId}」不在花名册中`);
+        if (mgr.archived) throw new CommandInvalidError(`主控 Bot「${managerId}」已归档`);
         if (snap.roles.size && !permissionsOf(snap, managerId).has('manage_plan')) {
-          throw new CommandInvalidError(`Bot「${managerId}」的岗位不具备 manage_plan 权限，无法担任协调 Agent`);
+          throw new CommandInvalidError(`Bot「${managerId}」的岗位不具备 manage_plan 权限，无法担任主控 Bot`);
         }
       }
 

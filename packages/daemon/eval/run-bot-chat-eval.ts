@@ -2,7 +2,7 @@
  * 普通 Bot 对话评测运行器（会消耗真实额度，不进 npm test）：
  *   XKEEL_BOT_EVAL=claude node packages/daemon/eval/run-bot-chat-eval.ts
  *
- * 每条用例：新建没有协调 Agent 的工作区 → 真实 Daemon + 真实工具对话 → 记录回复、任务卡和仓库状态 →
+ * 每条用例：新建没有主控 Bot 的工作区 → 真实 Daemon + 真实工具对话 → 记录回复、任务卡和仓库状态 →
  * 确定性评分（bot-chat-score.ts）。不点「开始」，所以不会执行任何任务。
  *
  * 环境变量：

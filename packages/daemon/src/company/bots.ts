@@ -1,6 +1,6 @@
 /**
- * Bot 与协调 Agent 的配置写入：自动创建首个 Bot、分配 id、启用 / 停用协调 Agent。
- * 协调 Agent 就是 `company.chief` 指向的 Bot，可有可无；没有它时只是不能新建需要拆解的计划。
+ * Bot 与主控 Bot 的配置写入：自动创建首个 Bot、分配 id、启用 / 停用主控 Bot。
+ * 主控 Bot 就是 `company.chief` 指向的 Bot，可有可无；没有它时只是不能新建需要拆解的计划。
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -59,10 +59,10 @@ export function ensureFirstBot(config: ConfigStore, availableKeys: readonly stri
   });
 }
 
-/** 启用协调 Agent（须在 config.exclusive 内调用）：曾经停用过的会恢复原 Bot，对话记录随之保留 */
+/** 启用主控 Bot（须在 config.exclusive 内调用）：曾经停用过的会恢复原 Bot，对话记录随之保留 */
 export async function enableCoordinator(config: ConfigStore, input: { adapter: string; name?: string | undefined; model?: string | undefined }, dataDir?: string): Promise<string> {
   const snap = config.snapshot;
-  if (snap.company.chief) throw new CommandRejectedError('协调 Agent 已经启用');
+  if (snap.company.chief) throw new CommandRejectedError('主控 Bot 已经启用');
   const role = [...snap.roles.values()].find((r) => r.permissions.includes('boss_chat')) ?? COORDINATOR_ROLE;
   const clash = snap.roles.get(role.id);
   if (clash && !clash.permissions.includes('boss_chat')) {
@@ -74,7 +74,9 @@ export async function enableCoordinator(config: ConfigStore, input: { adapter: s
   const model = input.model ?? (sameTool ? old?.model : undefined);
   const effort = sameTool ? old?.effort : undefined;
   const id = old?.id ?? (snap.employees.has('chief') ? allocateBotId('coordinator', snap.employees) : 'chief');
-  const name = input.name ?? old?.name ?? '协调 Agent';
+  // 没改过名的旧默认名跟着换成现在的叫法
+  const oldName = old?.name === '协调 Agent' ? undefined : old?.name;
+  const name = input.name ?? oldName ?? '主控 Bot';
   await write(
     config,
     {
@@ -90,17 +92,17 @@ export async function enableCoordinator(config: ConfigStore, input: { adapter: s
       }),
       '.xkeel/company.yaml': toYaml({ ...companyToYamlObject(snap.company), chief: id }),
     },
-    `启用协调 Agent「${name}」`,
+    `启用主控 Bot「${name}」`,
     dataDir,
   );
   return id;
 }
 
-/** 停用协调 Agent（须在 config.exclusive 内、确认没有未结束的工作后调用）：归档 Bot 并清掉所有指向它的引用 */
+/** 停用主控 Bot（须在 config.exclusive 内、确认没有未结束的工作后调用）：归档 Bot 并清掉所有指向它的引用 */
 export async function disableCoordinator(config: ConfigStore, dataDir?: string): Promise<string> {
   const snap = config.snapshot;
   const chief = snap.company.chief ? snap.employees.get(snap.company.chief) : undefined;
-  if (!chief) throw new CommandRejectedError('协调 Agent 没有启用');
+  if (!chief) throw new CommandRejectedError('主控 Bot 没有启用');
   const { chief: _chief, ...company } = companyToYamlObject(snap.company);
   const files: Record<string, string> = {
     '.xkeel/company.yaml': toYaml(company),
@@ -113,6 +115,6 @@ export async function disableCoordinator(config: ConfigStore, dataDir?: string):
     const { manager: _removed, ...rest } = doc;
     files[`.xkeel/projects/${f}`] = toYaml(rest);
   }
-  await write(config, files, `停用协调 Agent「${chief.name}」`, dataDir);
+  await write(config, files, `停用主控 Bot「${chief.name}」`, dataDir);
   return chief.id;
 }

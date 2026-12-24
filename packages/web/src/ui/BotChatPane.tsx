@@ -70,7 +70,7 @@ export function BotChatPane(props: {
         <span className="tabbar-bot-pill">
           <span className={`avatar sm ${avatarTone(emp.id, isChief)}`} aria-hidden="true">{emp.name.slice(0, 1)}</span>
           <span className="truncate">{emp.name}</span>
-          {isChief ? <span className="tag-mini accent">协调 Agent</span> : <span className="tag-mini">{emp.roleName}</span>}
+          {isChief ? <span className="tag-mini accent">主控 Bot</span> : <span className="tag-mini">{emp.roleName}</span>}
           {isMcpAdapter(emp.adapter) ? <span className="tag-mini accent">MCP</span> : null}
         </span>
         <Loadable entry={threads} label="会话" retry={() => cache.invalidate(`threads:${emp.id}`)}>
@@ -222,10 +222,10 @@ function Conversation(props: { overview: Overview; threadId: string; employeeId:
                   <div className="empty-hero-badge">
                     {props.isChief ? <IconSparkles size={24} /> : <IconMessage size={22} />}
                   </div>
-                  <h3>{props.isChief ? `${props.overview.company.name} · 协调 Agent` : `与 ${props.name} 对话`}</h3>
+                  <h3>{props.isChief ? `${props.overview.company.name} · 主控 Bot` : `与 ${props.name} 对话`}</h3>
                   <p>
                     {props.isChief
-                      ? '还没有对话：告诉协调 Agent 你想做什么。'
+                      ? '还没有对话：告诉主控 Bot 你想做什么。'
                       : `还没有对话：可以直接让${props.name}看代码、改文件或执行命令，和平时用这个工具一样。`}
                   </p>
                   <div className="quick-chips">
@@ -351,7 +351,7 @@ function Working(props: { d: ThreadMessages; name: string; isChief: boolean }) {
       {live?.text ? <FileArea owner={{ thread: thread.id }}><RichText text={live.text} /></FileArea> : null}
       <div className="muted thinking">
         <span className="dot busy" aria-hidden="true" />
-        {asking ? '正在等你处理上面的请求' : props.isChief ? '协调 Agent 正在思考…' : `${props.name}正在${steps.length ? '工作' : '思考'}…`}
+        {asking ? '正在等你处理上面的请求' : props.isChief ? '主控 Bot 正在思考…' : `${props.name}正在${steps.length ? '工作' : '思考'}…`}
       </div>
     </div>
   );
@@ -929,7 +929,7 @@ function Composer(props: {
             ) : null}
             <textarea
               ref={textareaRef}
-              aria-label={props.isChief ? '发给协调 Agent' : `发给${props.name}`}
+              aria-label={props.isChief ? '发给主控 Bot' : `发给${props.name}`}
               value={text}
               onChange={(e) => setText(e.target.value)}
               onPaste={onPaste}

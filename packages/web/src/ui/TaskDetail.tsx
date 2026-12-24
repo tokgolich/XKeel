@@ -47,7 +47,7 @@ export function TaskDetail(props: { id: string; onClose: () => void; backLabel?:
                 {t.title} <StateBadge state={t.state} />
               </h2>
               <div className="muted small">
-                负责人 {t.employeeId ?? '未指派'} · 验收 {t.ctx.reviewer === 'boss' ? '你' : '协调 Agent'} · 重做 {t.ctx.reworkCount} 次
+                负责人 {t.employeeId ?? '未指派'} · 验收 {t.ctx.reviewer === 'boss' ? '你' : '主控 Bot'} · 重做 {t.ctx.reworkCount} 次
               </div>
               <div className="pre brief">{t.brief}</div>
               {t.ownedPaths?.length ? (

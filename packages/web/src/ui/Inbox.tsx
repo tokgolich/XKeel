@@ -254,7 +254,7 @@ export function PlanActionBar(props: { plan: PlanRow; onRequestMerge?: () => voi
   return (
     <>
       {questions.length ? (
-        <QuestionForm key={plan.updatedAt} questions={questions} asker="协调 Agent" submit={(body) => apiPost(`/api/plans/${plan.id}/events`, body)} invalidate={invalidate} />
+        <QuestionForm key={plan.updatedAt} questions={questions} asker="主控 Bot" submit={(body) => apiPost(`/api/plans/${plan.id}/events`, body)} invalidate={invalidate} />
       ) : null}
       {hasMergeIntercept ? (
         <div className="row" style={{ marginBottom: barActions.length ? 8 : 0 }}>

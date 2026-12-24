@@ -1,6 +1,6 @@
 /**
  * 任务卡（规格 20261223-bot-first-workspace AC-10、AC-11、AC-12、AC-14）：
- * 真实 Daemon + 真实 Git + 真实 MCP 客户端，Bot 用 StubAdapter（零 Token），全程没有协调 Agent。
+ * 真实 Daemon + 真实 Git + 真实 MCP 客户端，Bot 用 StubAdapter（零 Token），全程没有主控 Bot。
  */
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

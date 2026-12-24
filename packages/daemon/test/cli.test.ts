@@ -430,7 +430,7 @@ describe('AC-11 极简 CLI 端到端链路（run / status / diff / approve）', 
     persistCompanyPointer(dataDir, daemon.companyDir);
   });
 
-  it('AC-5：桌面端先启动后 xkeel run 直接可用，不建协调 Agent，沿用首个 Bot', async () => {
+  it('AC-5：桌面端先启动后 xkeel run 直接可用，不建主控 Bot，沿用首个 Bot', async () => {
     const root = makeTmp('xkeel-cli-desktop-first-');
     const homeDir = path.join(root, 'home');
     const dataDir = path.join(homeDir, '.xkeel');

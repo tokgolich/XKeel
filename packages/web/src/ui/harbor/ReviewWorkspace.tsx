@@ -352,7 +352,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
           const readonlyReason = !canWrite
             ? '当前处于只读或断线状态，仅可查看代码改动与实测证据。'
             : task.ctx.reviewer !== 'boss'
-              ? '该任务由协调 Agent 验收，此处仅提供改动与实测证据只读查看。'
+              ? '该任务由主控 Bot 验收，此处仅提供改动与实测证据只读查看。'
               : task.state !== 'REVIEWING'
                 ? `当前任务状态为「${STATE_LABEL[task.state] ?? task.state}」，下方保留历史改动与审阅批注（只读）。`
                 : null;
@@ -526,7 +526,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                       {employee?.adapter ? `（${employee.adapter}）` : ''}
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span>{task.ctx.reviewer === 'boss' ? '由你验收' : '协调 Agent 验收'}</span>
+                    <span>{task.ctx.reviewer === 'boss' ? '由你验收' : '主控 Bot 验收'}</span>
                     {task.ctx.reworkCount > 0 ? (
                       <>
                         <span aria-hidden="true">·</span>

@@ -1,5 +1,5 @@
 /**
- * 协调 Agent（可选）：替用户拆解大任务并分派给其他 Bot。团队页的启停卡片，以及新建计划时的「需要先启用」提示。
+ * 主控 Bot（可选）：替用户拆解大任务并分派给其他 Bot。团队页的启停卡片，以及新建计划时的「需要先启用」提示。
  */
 import { useContext, useState } from 'react';
 
@@ -16,12 +16,12 @@ const REFRESH = ['overview', 'company', 'company-config', 'inbox'] as const;
 export const needsCoordinator = (o: Overview, projectId: string): boolean => o.projects.find((p) => p.id === projectId)?.manager === null;
 
 export const managerText = (o: Overview, manager: string | null | undefined): string =>
-  manager ? `协调 Agent ${o.employees.find((e) => e.id === manager)?.name ?? manager}` : '没有协调 Agent，直接派活';
+  manager ? `主控 Bot ${o.employees.find((e) => e.id === manager)?.name ?? manager}` : '没有主控 Bot，直接派活';
 
 export function CoordinatorNotice(props: { onNavigate?: () => void }) {
   return (
     <div className="hb-info hb-spread" data-testid="coordinator-required">
-      <span>拆解计划需要先启用协调 Agent。你也可以直接把任务派给某个 Bot。</span>
+      <span>拆解计划需要先启用主控 Bot。你也可以直接把任务派给某个 Bot。</span>
       <button
         type="button"
         className="hb-btn hb-btn-outline"
@@ -65,7 +65,7 @@ export function CoordinatorCard(props: { overview: Overview }) {
         <div className="hb-row" style={{ gap: 10 }}>
           <IconWorkflow size={18} />
           <div>
-            <strong>协调 Agent{o.chief ? ` · ${o.chief.name}` : '（可选）'}</strong>
+            <strong>主控 Bot{o.chief ? ` · ${o.chief.name}` : '（可选）'}</strong>
             <div className="hb-fine">
               {o.chief ? '负责把大任务拆开，分给其他 Bot 并验收。' : '把大任务拆开，分给多个 Bot。不启用也能直接和 Bot 对话、派活。'}
             </div>
@@ -102,7 +102,7 @@ export function CoordinatorCard(props: { overview: Overview }) {
           <div className="hb-form-grid">
             <label className="hb-field">
               <span>使用的工具</span>
-              <select aria-label="协调 Agent 使用的工具" value={chosen} onChange={(e) => setAdapter(e.target.value)} disabled={pending || online.length === 0}>
+              <select aria-label="主控 Bot 使用的工具" value={chosen} onChange={(e) => setAdapter(e.target.value)} disabled={pending || online.length === 0}>
                 {online.map((k) => (
                   <option key={k} value={k}>
                     {adapterLabel(k)}
@@ -112,7 +112,7 @@ export function CoordinatorCard(props: { overview: Overview }) {
             </label>
             <label className="hb-field">
               <span>名字（可选）</span>
-              <input aria-label="协调 Agent 的名字" value={name} onChange={(e) => setName(e.target.value)} maxLength={100} placeholder="协调 Agent" disabled={pending} />
+              <input aria-label="主控 Bot 的名字" value={name} onChange={(e) => setName(e.target.value)} maxLength={100} placeholder="主控 Bot" disabled={pending} />
             </label>
           </div>
           <div className="hb-row" style={{ gap: 8, justifyContent: 'flex-end' }}>

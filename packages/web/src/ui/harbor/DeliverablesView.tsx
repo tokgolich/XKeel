@@ -313,7 +313,7 @@ export function DeliverablesView({ overview }: DeliverablesViewProps) {
                             {item.adapter ? `（${item.adapter}）` : ''}
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span>{item.reviewer === 'boss' ? '由你验收' : '协调 Agent 验收'}</span>
+                          <span>{item.reviewer === 'boss' ? '由你验收' : '主控 Bot 验收'}</span>
                           <span aria-hidden="true">·</span>
                           <span className="hb-tabular">{fmtTime(item.updatedAt)}</span>
                         </div>

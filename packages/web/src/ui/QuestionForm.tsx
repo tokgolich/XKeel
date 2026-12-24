@@ -20,7 +20,7 @@ export interface AnswerBody {
  */
 export function QuestionForm(props: {
   questions: readonly UiQuestion[];
-  asker: 'Bot' | '协调 Agent';
+  asker: 'Bot' | '主控 Bot';
   submit: (body: AnswerBody) => Promise<unknown>;
   invalidate: readonly string[];
   onDone?: () => void;

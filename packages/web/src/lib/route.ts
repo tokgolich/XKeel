@@ -167,7 +167,7 @@ export function routeHash(r: { view: View; id?: string | null; thread?: string |
   return s ? `${base}?${s}` : base;
 }
 
-/** 当前路由对应的 Bot（`#/chat` 解析为协调 Agent，没有时由调用方传入默认 Bot）；非对话视图为 null */
+/** 当前路由对应的 Bot（`#/chat` 解析为主控 Bot，没有时由调用方传入默认 Bot）；非对话视图为 null */
 export function botOf(r: Route, chiefId: string | null): string | null {
   if (r.view === 'bot') return r.id;
   if (r.view === 'chat') return chiefId;

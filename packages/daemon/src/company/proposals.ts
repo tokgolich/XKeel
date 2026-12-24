@@ -120,7 +120,7 @@ export class ProposalDesk {
     const snap = this.config.snapshot;
     if (snap.employees.has(h.employee_id)) throw new CommandInvalidError(`Bot id「${h.employee_id}」已被占用`);
     if (snap.roles.size && !snap.roles.has(h.role)) throw new CommandInvalidError(`岗位「${h.role}」不存在，可用岗位：${[...snap.roles.keys()].join('、')}`);
-    if (snap.roles.get(h.role)?.permissions.includes('boss_chat')) throw new CommandInvalidError('一个工作区只能有一个协调 Agent，不能再添加');
+    if (snap.roles.get(h.role)?.permissions.includes('boss_chat')) throw new CommandInvalidError('一个工作区只能有一个主控 Bot，不能再添加');
   }
 
   /** 总控（经公司 MCP）提交提议：校验权限与内容，登记到收件箱 */

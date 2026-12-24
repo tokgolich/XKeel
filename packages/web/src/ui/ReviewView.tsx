@@ -156,7 +156,7 @@ export function ReviewView(props: { taskId: string }) {
           const reason = !canWrite
             ? '只读访问'
             : t.ctx.reviewer !== 'boss'
-              ? '这个任务由协调 Agent 验收，这里只能查看改动'
+              ? '这个任务由主控 Bot 验收，这里只能查看改动'
               : t.state !== 'REVIEWING'
                 ? '任务不在待验收状态，这里只能查看改动'
                 : null;

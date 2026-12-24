@@ -370,7 +370,7 @@ export function OrchestraCanvas(props: OrchestraCanvasProps) {
       id: PLAN_START_ID,
       kind: 'start',
       title: '确认范围',
-      subtitle: plan.ctx.reviewer === 'boss' ? '直接派活' : managerEmp ? `${managerEmp.name} · ${adapterLabel(managerEmp.adapter)}` : '协调 Agent 统筹',
+      subtitle: plan.ctx.reviewer === 'boss' ? '直接派活' : managerEmp ? `${managerEmp.name} · ${adapterLabel(managerEmp.adapter)}` : '主控 Bot 统筹',
       status: startStatus,
       statusLabel: startDone ? '已确认' : (STATE_LABEL[planStateNow] ?? planStateNow),
       tone: startDone ? 'green' : harborToneForState(planStateNow),
@@ -805,7 +805,7 @@ export function OrchestraCanvas(props: OrchestraCanvasProps) {
                   <IconWorkflow size={24} />
                   <h3>该计划尚未拆解出任务节点</h3>
                   <p>
-                    当前计划状态为「{STATE_LABEL[plan.state] ?? plan.state}」，待协调 Agent 拆解任务或添加任务后将自动呈现协作拓扑图。
+                    当前计划状态为「{STATE_LABEL[plan.state] ?? plan.state}」，待主控 Bot 拆解任务或添加任务后将自动呈现协作拓扑图。
                   </p>
                   <div className="hb-wrap" style={{ justifyContent: 'center', marginTop: 12 }}>
                     <button type="button" className="hb-btn hb-btn-outline" onClick={() => go({ view: 'plan', id: plan.id })}>

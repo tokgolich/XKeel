@@ -182,7 +182,7 @@ export type AcceptAndMergeResult =
 /** 项目没有主管，不能新建需要拆解的计划（映射为 HTTP 409 coordinator_required） */
 export class CoordinatorRequiredError extends CommandRejectedError {
   constructor() {
-    super('这个项目没有协调 Agent，不能拆解计划。请先启用协调 Agent，或者直接把任务派给某个 Bot。');
+    super('这个项目没有主控 Bot，不能拆解计划。请先启用主控 Bot，或者直接把任务派给某个 Bot。');
     this.name = 'CoordinatorRequiredError';
   }
 }
@@ -2727,7 +2727,7 @@ export class Orchestrator {
         if (task.planId !== by.planId) throw new CommandRejectedError('只能审核本计划内的任务');
         if (task.ctx.reviewer !== 'manager') throw new CommandRejectedError('该任务由老板亲自验收，主管无权审核');
       } else if (task.ctx.reviewer !== 'boss') {
-        throw new CommandRejectedError('该任务由协调 Agent 验收；如需介入，请对计划下达指示');
+        throw new CommandRejectedError('该任务由主控 Bot 验收；如需介入，请对计划下达指示');
       }
       if (task.state !== 'REVIEWING') throw new CommandRejectedError(`任务当前状态为 ${task.state}，不在待验收状态`);
 
@@ -4322,7 +4322,7 @@ export class Orchestrator {
         m.summary = false;
         drop();
         // 计划暂停中（如等老板答复）主管不会被唤醒：等答复的任务问题直接转给老板
-        if (plan) this.escalateQuestions(planId, null, `计划处于 ${plan.state}，协调 Agent 暂不处理`);
+        if (plan) this.escalateQuestions(planId, null, `计划处于 ${plan.state}，主控 Bot 暂不处理`);
         continue;
       }
       const project = this.config.snapshot.projects.get(plan.projectId);
@@ -4330,7 +4330,7 @@ export class Orchestrator {
       const adapter = manager ? this.adapters.get(manager.adapter) : undefined;
       if (!project || !manager || !adapter || this.offlineAdapters.has(manager.adapter)) {
         drop();
-        const reason = !project ? '项目不在配置中' : !project.manager ? '项目没有协调 Agent' : !manager ? '协调 Agent 不在花名册中' : `协调 Agent 适配器 ${manager.adapter} 未接入或已熔断`;
+        const reason = !project ? '项目不在配置中' : !project.manager ? '项目没有主控 Bot' : !manager ? '主控 Bot 不在花名册中' : `主控 Bot 适配器 ${manager.adapter} 未接入或已熔断`;
         this.store.appendEvent({ entityType: 'plan', entityId: planId, type: 'plan.manager_unavailable', payload: { reason } });
         // pump 是同步的；需要 await 的转移放到下一个锁周期执行
         void this.lock(() => this.handleManagerUnavailable(planId, reason));
@@ -4347,8 +4347,8 @@ export class Orchestrator {
         m.summary = false;
         void this.lock(async () => {
           if (this.plan(planId).state !== 'EXECUTING') return;
-          this.escalateQuestions(planId, null, '协调 Agent 唤醒次数已达上限');
-          this.store.patchPlan(planId, { bossQuestion: { question: `协调 Agent 唤醒次数已达上限（${this.limits.maxManagerWakes} 次），自动唤醒已暂停。请检查进展后答复以继续。`, options: [] } });
+          this.escalateQuestions(planId, null, '主控 Bot 唤醒次数已达上限');
+          this.store.patchPlan(planId, { bossQuestion: { question: `主控 Bot 唤醒次数已达上限（${this.limits.maxManagerWakes} 次），自动唤醒已暂停。请检查进展后答复以继续。`, options: [] } });
           await this.planEventLocked(planId, { type: 'WAKE_LIMIT_REACHED' });
         });
         continue;
@@ -4374,12 +4374,12 @@ export class Orchestrator {
   }
 
   private async handleManagerUnavailable(planId: string, reason: string): Promise<void> {
-    this.escalateQuestions(planId, null, `协调 Agent 无法启动：${reason}`);
+    this.escalateQuestions(planId, null, `主控 Bot 无法启动：${reason}`);
     const plan = this.plan(planId);
     if (plan.state === 'PLANNING') {
       await this.planEventLocked(planId, { type: 'MANAGER_FAILED' });
     } else if (plan.state === 'EXECUTING') {
-      this.store.patchPlan(planId, { bossQuestion: { question: `协调 Agent 无法启动：${reason}`, options: [] } });
+      this.store.patchPlan(planId, { bossQuestion: { question: `主控 Bot 无法启动：${reason}`, options: [] } });
       await this.planEventLocked(planId, { type: 'ASK_BOSS' });
     }
   }
@@ -4459,7 +4459,7 @@ export class Orchestrator {
           turn.meter.mark('timeout');
           this.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'plan.manager_timeout', payload: { turnId } });
           await this.detachManagerTurn(turn);
-          await this.afterManagerTurn(turn, { ok: false, error: '协调 Agent 轮次超时' });
+          await this.afterManagerTurn(turn, { ok: false, error: '主控 Bot 轮次超时' });
         });
       }),
     };
@@ -4498,7 +4498,7 @@ export class Orchestrator {
           if (ev.type === 'rate_limited') {
             turn.meter.mark('failed');
             await this.lock(() => void this.store.appendEvent({ entityType: 'plan', entityId: plan.id, type: 'agent.rate_limited', payload: ev }));
-            outcome = { ok: false, error: '协调 Agent 触发限流', rateLimited: { retryAfterMs: ev.retryAfterMs } };
+            outcome = { ok: false, error: '主控 Bot 触发限流', rateLimited: { retryAfterMs: ev.retryAfterMs } };
             await adapter.cancel(turnId).catch(() => undefined);
             break;
           }
@@ -4566,7 +4566,7 @@ export class Orchestrator {
     if (turn.detached) return;
     turn.meter.mark('cancelled');
     this.finishManagerTurn(turn);
-    await turn.adapter.cancel(turn.turnId).catch((e: unknown) => console.error('[xkeel] 取消协调 Agent 轮次失败：', e));
+    await turn.adapter.cancel(turn.turnId).catch((e: unknown) => console.error('[xkeel] 取消主控 Bot 轮次失败：', e));
   }
 
   private async afterManagerTurn(
@@ -4665,11 +4665,11 @@ export class Orchestrator {
     }
 
     // 升级链：主管本轮看到了却没有代答的问题，转给老板
-    this.escalateQuestions(plan.id, turn.questions, outcome.ok ? '协调 Agent 无法依据知识库代答' : `协调 Agent 轮次失败：${outcome.error}`);
+    this.escalateQuestions(plan.id, turn.questions, outcome.ok ? '主控 Bot 无法依据知识库代答' : `主控 Bot 轮次失败：${outcome.error}`);
     if (!outcome.ok) {
       if (plan.state === 'PLANNING') await this.planEventLocked(plan.id, { type: 'MANAGER_FAILED' });
       else if (plan.state === 'EXECUTING') {
-        this.store.patchPlan(plan.id, { bossQuestion: { question: `协调 Agent 轮次失败：${outcome.error}。请检查后答复以继续。`, options: [] } });
+        this.store.patchPlan(plan.id, { bossQuestion: { question: `主控 Bot 轮次失败：${outcome.error}。请检查后答复以继续。`, options: [] } });
         await this.planEventLocked(plan.id, { type: 'ASK_BOSS' });
       }
     } else if (plan.state === 'PLANNING') {

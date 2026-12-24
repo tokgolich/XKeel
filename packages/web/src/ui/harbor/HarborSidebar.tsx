@@ -316,7 +316,7 @@ export function HarborSidebar(props: HarborSidebarProps) {
                   type="button"
                   className={`hb-btn hb-navitem hb-person ${isChosen ? 'is-chosen' : ''}`}
                   data-testid={inDrawer ? `drawer-bot-${e.id}` : `bot-${e.id}`}
-                  aria-label={`${e.name} · ${isChief ? '协调 Agent' : e.roleName}`}
+                  aria-label={`${e.name} · ${isChief ? '主控 Bot' : e.roleName}`}
                   aria-current={isChosen ? 'page' : undefined}
                   onClick={() => navigate(isChief ? { view: 'chat' } : { view: 'bot', id: e.id })}
                 >
@@ -326,7 +326,7 @@ export function HarborSidebar(props: HarborSidebarProps) {
                   </span>
                   <span className="hb-person-meta">
                     <span className="hb-clip">{e.name}</span>
-                    <span className="hb-person-role">{isChief ? '协调 Agent' : e.roleName}</span>
+                    <span className="hb-person-role">{isChief ? '主控 Bot' : e.roleName}</span>
                   </span>
                   {e.attentionCount > 0 ? (
                     <span className="hb-dotcount" title={`${e.attentionCount} 项待处理`}>

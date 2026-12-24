@@ -2,6 +2,7 @@
  * 添加 Bot 弹窗：只有工具和名字必填，其余（ID、岗位、标签、人设）可留空；也可以套用内置身份：
  * - 左栏：按分类浏览内置岗位身份卡（AI 原生工程置顶），点选即自动填充专业人设 Prompt、岗位与能力标签；
  * - 右栏：选工具、起名字，按需微调 ID 与 Markdown 人设后一键写入工作区 Git。
+ * - 「主控 Bot」也从这里添加（走 /api/coordinator）：只要工具、名字和模型，一个工作区只有一个。
  */
 import { useContext, useEffect, useRef, useState } from 'react';
 
@@ -11,7 +12,7 @@ import type { Overview } from '../lib/types.ts';
 import { CanWrite, ErrorBox } from './common.tsx';
 import { setDraft } from './draft.ts';
 import { go, useAction, useCache } from './hooks.tsx';
-import { IconPlus, IconSparkles } from './Icons.tsx';
+import { IconPlus, IconSparkles, IconWorkflow } from './Icons.tsx';
 import { captureFocus, restoreFocus, useOptionalHarborShell, type CapturedFocus } from './harbor/shell-context.tsx';
 import '../styles/harbor-chat-settings.css';
 
@@ -85,8 +86,8 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
     setMoreOpen(true);
   };
 
-  const selectCustom = () => {
-    setSelectedId('custom');
+  const selectCustom = (id: 'custom' | 'coordinator' = 'custom') => {
+    setSelectedId(id);
     setEmployeeId('');
     setName('');
     setRole('');
@@ -132,7 +133,31 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
   const personaChars = [...persona.trim()].length;
   const overLimit = personaChars > PERSONA_LIMIT;
   const chiefId = props.overview.chief?.id ?? null;
+  const coordinator = selectedId === 'coordinator' && !chiefId;
+  const toolReady = onlineAdapters.includes(cliAdapter);
+  const finish = (id: string) => {
+    cache.invalidate('overview');
+    if (ref.current?.open) ref.current.close();
+    focusRef.current = null;
+    props.onClose();
+    if (props.onHired) props.onHired(id);
+    else go({ view: 'bot', id });
+  };
   const submit = () => {
+    if (coordinator) {
+      void run(
+        () =>
+          apiPost<{ coordinator: { id: string } }>('/api/coordinator', {
+            adapter: cliAdapter,
+            ...(name.trim() ? { name: name.trim() } : {}),
+            ...(model.trim() ? { model: model.trim() } : {}),
+          }),
+        ['overview', 'company', 'company-config', 'inbox'],
+      ).then((res) => {
+        if (res) finish(res.coordinator.id);
+      });
+      return;
+    }
     const capability_tags = tagsText
       .split(/[,，\s]+/)
       .map((t) => t.trim())
@@ -150,14 +175,7 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
         }),
       ['overview'],
     ).then((res) => {
-      if (res) {
-        cache.invalidate('overview');
-        if (ref.current?.open) ref.current.close();
-        focusRef.current = null;
-        props.onClose();
-        if (props.onHired) props.onHired(res.employeeId);
-        else go({ view: 'bot', id: res.employeeId });
-      }
+      if (res) finish(res.employeeId);
     });
   };
 
@@ -205,7 +223,7 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
                 type="button"
                 className={`hire-card custom ${selectedId === 'custom' ? 'active' : ''}`}
                 data-testid="preset-custom"
-                onClick={selectCustom}
+                onClick={() => selectCustom()}
               >
                 <div className="hire-card-head">
                   <IconPlus size={14} />
@@ -213,6 +231,23 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
                   <span className="tag-mini">默认</span>
                 </div>
                 <div className="small muted">不预设身份，什么都能聊、能做，之后随时可以补充</div>
+              </button>
+
+              <button
+                type="button"
+                className={`hire-card ${coordinator ? 'active' : ''}`}
+                data-testid="preset-coordinator"
+                disabled={chiefId !== null}
+                onClick={() => selectCustom('coordinator')}
+              >
+                <div className="hire-card-head">
+                  <IconWorkflow size={14} />
+                  <strong>主控 Bot</strong>
+                  <span className="tag-mini accent">{chiefId ? '已启用' : '只能有一个'}</span>
+                </div>
+                <div className="small muted">
+                  {chiefId ? `已经有了：${props.overview.chief?.name ?? '主控 Bot'}` : '把大任务拆开，分给其他 Bot 并验收；自己不动手改文件'}
+                </div>
               </button>
 
               {filtered.map((p) => (
@@ -248,8 +283,8 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
           >
             <div className="hire-form-scroll">
             <label className="small">
-              名字
-              <input aria-label="名字" value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：小助手" required maxLength={100} />
+              {coordinator ? '名字（可选）' : '名字'}
+              <input aria-label="名字" value={name} onChange={(e) => setName(e.target.value)} placeholder={coordinator ? '主控 Bot' : '例如：小助手'} required={!coordinator} maxLength={100} />
             </label>
 
             <div className="hire-form-grid" style={{ alignItems: 'start' }}>
@@ -270,7 +305,9 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
               </label>
             </div>
 
-            <details className="hire-more" open={moreOpen} onToggle={(e) => setMoreOpen(e.currentTarget.open)}>
+            {coordinator && !toolReady ? <div className="small muted">这个工具还没准备好，换一个，或先到「工具与模型」检查。</div> : null}
+
+            {coordinator ? null : <details className="hire-more" open={moreOpen} onToggle={(e) => setMoreOpen(e.currentTarget.open)}>
               <summary className="small">更多设置（可选）</summary>
               <label className="small">
                 ID
@@ -310,7 +347,7 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
                   placeholder="选中左侧内置身份自动填充，也可以直接修改或手写专属人设提示词…"
                 />
               </label>
-            </details>
+            </details>}
 
             {error ? <ErrorBox message={error} /> : null}
             </div>
@@ -326,13 +363,13 @@ export function HireEmployeeModal(props: { open: boolean; overview: Overview; on
                     go({ view: 'bot', id: chiefId });
                   }}
                 >
-                  改为让协调 Agent 提议添加 Bot →
+                  改为让主控 Bot 提议添加 Bot →
                 </button>
               ) : <span />}
               <div className="row" style={{ margin: 0 }}>
                 <button type="button" onClick={closeWithFocus}>取消</button>
-                <button type="submit" className="primary" data-testid="hire-submit" disabled={!canWrite || pending || overLimit || !name.trim()}>
-                  {pending ? '添加中…' : '添加 Bot'}
+                <button type="submit" className="primary" data-testid="hire-submit" disabled={!canWrite || pending || (coordinator ? !toolReady : overLimit || !name.trim())}>
+                  {pending ? '添加中…' : coordinator ? '添加主控 Bot' : '添加 Bot'}
                 </button>
               </div>
             </div>

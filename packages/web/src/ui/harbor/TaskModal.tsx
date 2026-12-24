@@ -104,7 +104,7 @@ function TaskModalBody(props: { taskId: string; onClose: () => void }) {
           </div>
           {task ? (
             <small>
-              负责人 {task.employeeId ?? '未指派'} · 验收 {task.ctx.reviewer === 'boss' ? '你' : '协调 Agent'} · 重做{' '}
+              负责人 {task.employeeId ?? '未指派'} · 验收 {task.ctx.reviewer === 'boss' ? '你' : '主控 Bot'} · 重做{' '}
               {task.ctx.reworkCount} 次 · 更新于 {fmtTime(task.updatedAt)}
             </small>
           ) : null}

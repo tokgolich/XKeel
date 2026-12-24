@@ -15,7 +15,7 @@ export interface Action {
 export function planActions(state: string): Action[] {
   switch (state) {
     case 'CREATED':
-      return [{ event: 'BOSS_REQUEST', label: '交给协调 Agent 拆解', primary: true }];
+      return [{ event: 'BOSS_REQUEST', label: '交给主控 Bot 拆解', primary: true }];
     case 'PLAN_PENDING':
       return [
         { event: 'PLAN_APPROVED', label: '批准计划', primary: true },
@@ -24,7 +24,7 @@ export function planActions(state: string): Action[] {
       ];
     case 'AWAITING_BOSS':
       return [
-        { event: 'BOSS_ANSWERED', label: '答复协调 Agent', note: 'required', kb: true, primary: true },
+        { event: 'BOSS_ANSWERED', label: '答复主控 Bot', note: 'required', kb: true, primary: true },
         { event: 'BOSS_CANCEL', label: '取消计划', danger: true },
       ];
     case 'EXECUTING':

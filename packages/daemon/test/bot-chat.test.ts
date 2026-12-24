@@ -4,7 +4,7 @@
  *
  * 1. 迁移：v4 老库（历史总控消息 + kv 会话）升级到 v5 后归并进总控主聊天，/api/chat 一致；
  * 2. 普通 Bot 对话全链路：线程 CRUD、关联项目决定 cwd、mode=chat、MCP 只有检索与起草，propose_* 根本不存在；
- * 3. 协调 Agent 的对话仍然物理只读：Write / Edit / Bash(rm -rf) / 读凭据 → 全部拒绝并留痕，零改动
+ * 3. 主控 Bot 的对话仍然物理只读：Write / Edit / Bash(rm -rf) / 读凭据 → 全部拒绝并留痕，零改动
  *    （普通 Bot 的授权、排队与停止见 native-chat.test.ts）；
  * 4. 排队合并、超时重置会话、用量 kind=employee_chat、步骤摘要脱敏；
  * 5. POST /api/knowledge 只有老板会话能写，写盘并提交公司仓库，随后 kb_search 立即可搜到；
@@ -332,7 +332,7 @@ describe('员工自由咨询（设计 §5.3、§5.4、§5.6-2）', () => {
   });
 });
 
-describe('协调 Agent 的对话仍然物理只读', () => {
+describe('主控 Bot 的对话仍然物理只读', () => {
   it('写文件 / 改文件 / 删库 / 读凭据全部拒绝并留痕，只读放行；公司目录与仓库零改动；没有权限档位', async () => {
     const b = await boot({
       chief: [

@@ -254,11 +254,11 @@ export function summarizeTimelineEvent(
     case 'plan.final_merge':
       return { label: '计划完成合并', detail: '集成分支已并入目标分支' };
     case 'plan.manager_turn_started':
-      return { label: '协调 Agent 开始统筹', detail: asStr(p.summary) ?? '协调 Agent 检查计划与任务进度' };
+      return { label: '主控 Bot 开始统筹', detail: asStr(p.summary) ?? '主控 Bot 检查计划与任务进度' };
     case 'plan.manager_turn_ended':
-      return { label: '协调 Agent 完成本轮统筹', detail: asStr(p.status) ?? '本轮统筹结束' };
+      return { label: '主控 Bot 完成本轮统筹', detail: asStr(p.status) ?? '本轮统筹结束' };
     case 'plan.manager_rate_limited':
-      return { label: '协调 Agent 触发限流', detail: '等待引擎限流冷却后自动恢复' };
+      return { label: '主控 Bot 触发限流', detail: '等待引擎限流冷却后自动恢复' };
     case 'task.created':
       return { label: `新建任务「${taskName ?? '未命名'}」`, detail: '已纳入计划 DAG 编排' };
     case 'task.transition': {
