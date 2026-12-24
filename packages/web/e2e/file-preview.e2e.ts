@@ -99,6 +99,38 @@ it('对话里点开本机文件；网页隔离运行；任务成品在弹窗和�
 
   await messages.getByRole('button', { name: 'demo.html', exact: true }).first().click();
   await preview.frameLocator('iframe').getByText('隔离|连不上').waitFor();
+  // 拖动左边缘调宽度：拖过网页也不断，有上下限，换文件和刷新页面后还在，双击恢复默认
+  const width = async () => Math.round((await preview.boundingBox())?.width ?? 0);
+  const drag = async (dx: number) => {
+    const h = await page.getByTestId('preview-resize').boundingBox();
+    assert.ok(h);
+    await page.mouse.move(h.x + 5, 450);
+    await page.mouse.down();
+    await page.mouse.move(h.x + 5 + dx / 2, 450, { steps: 4 });
+    await page.mouse.move(h.x + 5 + dx, 450, { steps: 4 });
+    await page.mouse.up();
+  };
+  const initial = await width();
+  await drag(-120);
+  assert.ok(Math.abs((await width()) - initial - 120) <= 6, `变宽 ${initial} → ${await width()}`);
+  await drag(200);
+  const narrower = await width();
+  assert.ok(Math.abs(narrower - initial + 80) <= 6, `变窄 ${initial} → ${narrower}`);
+  await messages.getByRole('button', { name: 'pelican.svg', exact: true }).first().click();
+  await loaded();
+  assert.equal(await width(), narrower);
+  await page.reload();
+  await messages.getByRole('button', { name: 'demo.html', exact: true }).first().click();
+  await preview.locator('iframe').waitFor();
+  assert.equal(await width(), narrower);
+  await drag(-2000);
+  assert.ok(((await page.locator('.hb-main').boundingBox())?.width ?? 0) >= 418, '左边内容留得住');
+  await page.getByTestId('preview-resize').press('ArrowRight');
+  await drag(2000);
+  assert.equal(await width(), 320);
+  await page.getByTestId('preview-resize').dblclick();
+  assert.equal(await width(), initial);
+
   // 点信息栏按钮：收起预览，换回信息栏
   await page.getByTestId('inspector-toggle').click();
   await preview.waitFor({ state: 'detached' });

@@ -1476,11 +1476,11 @@ dialog.xkharbor-modal.hb-modal.hb-task-modal[open] {
 
 @container (min-width: 1001px) {
   .xkharbor .hb-shell.has-preview {
-    grid-template-columns: 208px minmax(0, 1fr) clamp(380px, 40cqw, 820px);
+    grid-template-columns: 208px minmax(0, 1fr) clamp(320px, var(--preview-width, clamp(380px, 40cqw, 820px)), calc(100cqw - 208px - 420px));
   }
 
   .xkharbor .hb-shell.is-folded.has-preview {
-    grid-template-columns: 62px minmax(0, 1fr) clamp(380px, 40cqw, 820px);
+    grid-template-columns: 62px minmax(0, 1fr) clamp(320px, var(--preview-width, clamp(380px, 40cqw, 820px)), calc(100cqw - 62px - 420px));
   }
 
   .hb-shell.has-preview .file-preview {
@@ -1493,6 +1493,39 @@ dialog.xkharbor-modal.hb-modal.hb-task-modal[open] {
   /* 主内容变窄后，页面按剩下的宽度排版 */
   .hb-shell.has-preview .hb-main {
     container-type: inline-size;
+  }
+}
+
+/* 只有并排时才能拖 */
+.file-preview-resize {
+  display: none;
+}
+
+@container (min-width: 1001px) {
+  .file-preview-resize {
+    display: block;
+    position: absolute;
+    inset: 0 auto 0 -5px;
+    width: 10px;
+    z-index: 2;
+    cursor: col-resize;
+    touch-action: none;
+  }
+
+  .file-preview-resize::after {
+    content: '';
+    position: absolute;
+    inset: 0 4px;
+    background: transparent;
+    transition: background 0.15s;
+  }
+
+  .file-preview-resize:is(:hover, :focus-visible, .on)::after {
+    background: var(--hb-green);
+  }
+
+  .file-preview-resize:focus-visible {
+    outline: none;
   }
 }
 

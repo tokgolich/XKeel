@@ -2,7 +2,7 @@
  * 成品预览（右侧栏）：图片、视频、网页、PDF、文字直接在页面里看。
  * 文件由 Bot 生成：图片用 <img>（SVG 动画能播、脚本不执行），网页放进隔离的 iframe。
  */
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 import { apiGet } from '../lib/api.ts';
 import { fileKind, fileName, fileUrl, type FileOwner } from '../lib/files.ts';
@@ -60,6 +60,93 @@ export function FilePreviewPanel() {
   return target ? <Panel key={fileUrl(target.owner, target.path, 'raw')} target={target} onClose={shell.closePreview} onBack={shell.openTask} /> : null;
 }
 
+const WIDTH_KEY = 'xkeel_preview_width';
+const MIN_WIDTH = 320;
+/** 左边内容至少留这么宽 */
+const MIN_MAIN = 420;
+
+function savedWidth(): number | null {
+  try {
+    return Number(localStorage.getItem(WIDTH_KEY)) || null;
+  } catch {
+    return null;
+  }
+}
+
+/** 预览栏左边缘：拖动或按左右方向键调整宽度，双击恢复默认；宽度记在本浏览器 */
+function ResizeHandle() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const [now, setNow] = useState<number | null>(savedWidth);
+  const shell = () => ref.current?.closest<HTMLElement>('.hb-shell') ?? null;
+
+  useLayoutEffect(() => {
+    const el = shell();
+    if (now) el?.style.setProperty('--preview-width', `${now}px`);
+    return () => {
+      el?.style.removeProperty('--preview-width');
+    };
+  }, [now]);
+
+  const current = () => ref.current?.parentElement?.getBoundingClientRect().width ?? MIN_WIDTH;
+  const fit = (w: number) => {
+    const main = shell()?.querySelector('.hb-main')?.getBoundingClientRect().width ?? 0;
+    return Math.round(Math.max(MIN_WIDTH, Math.min(w, main + current() - MIN_MAIN)));
+  };
+  const save = (w: number | null) => {
+    try {
+      if (w) localStorage.setItem(WIDTH_KEY, String(w));
+      else localStorage.removeItem(WIDTH_KEY);
+    } catch {
+      /* 存不了就只在这次有效 */
+    }
+  };
+  const stop = () => {
+    if (!dragging) return;
+    setDragging(false);
+    save(now);
+  };
+  return (
+    <div
+      ref={ref}
+      className={`file-preview-resize ${dragging ? 'on' : ''}`}
+      data-testid="preview-resize"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="调整预览宽度"
+      aria-valuemin={MIN_WIDTH}
+      {...(now ? { 'aria-valuenow': now } : {})}
+      tabIndex={0}
+      title="拖动调整宽度，双击恢复默认"
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        // 捕获指针：拖过预览里的网页时也不会断
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setDragging(true);
+      }}
+      onPointerMove={(e) => {
+        const right = ref.current?.parentElement?.getBoundingClientRect().right;
+        if (dragging && right) setNow(fit(right - e.clientX));
+      }}
+      onPointerUp={stop}
+      onPointerCancel={stop}
+      onLostPointerCapture={stop}
+      onDoubleClick={() => {
+        setNow(null);
+        save(null);
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        const w = fit(current() + (e.key === 'ArrowLeft' ? 24 : -24));
+        setNow(w);
+        save(w);
+      }}
+    />
+  );
+}
+
 function Panel(props: { target: FilePreviewTarget; onClose: () => void; onBack: (taskId: string) => void }) {
   const { owner, path, backTask } = props.target;
   const [version, setVersion] = useState(0);
@@ -89,6 +176,7 @@ function Panel(props: { target: FilePreviewTarget; onClose: () => void; onBack: 
         if (e.key === 'Escape') props.onClose();
       }}
     >
+      <ResizeHandle />
       <div className="file-preview-head">
         <h2 title={info?.path ?? path}>{info?.name ?? fileName(path)}</h2>
         <button type="button" className="hb-btn hb-btn-sq" aria-label="刷新预览" title="刷新" onClick={() => setVersion((v) => v + 1)}><IconRefresh size={15} /></button>
