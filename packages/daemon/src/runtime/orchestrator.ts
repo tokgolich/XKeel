@@ -4198,6 +4198,7 @@ export class Orchestrator {
   private async failEmployeeTurn(turn: EmployeeTurn, error: string, opts?: { readonly nonRetryable?: boolean }): Promise<void> {
     if (!this.isCurrent(turn)) return;
     const taskId = turn.taskId;
+    await this.expireEndedApproval(taskId);
     this.finishEmployeeTurn(turn);
     this.captureSandboxDenials(taskId, error, turn.textBuffer);
 
@@ -4263,6 +4264,11 @@ export class Orchestrator {
     if (!scheduled) {
       await this.checkOvernightPlanClosureLocked(curPlan.id);
     }
+  }
+
+  /** 等审批时轮次已经结束：先按到时未批准收尾，回到 RUNNING，后面的结束事件才能照常推进（须在 finishEmployeeTurn 之前调用） */
+  private async expireEndedApproval(taskId: string): Promise<void> {
+    if (this.task(taskId).state === 'APPROVAL_PENDING') await this.taskEventLocked(taskId, { type: 'APPROVAL_WAIT_EXPIRED' });
   }
 
   private finishEmployeeTurn(turn: EmployeeTurn): void {
@@ -4348,6 +4354,7 @@ export class Orchestrator {
       }
       case 'rate_limited': {
         turn.meter.mark('failed');
+        await this.expireEndedApproval(taskId);
         this.captureSandboxDenials(taskId, turn.textBuffer);
         await this.detachEmployeeTurn(turn);
         await this.verifyUnsandboxedPostRunLocked(taskId);
@@ -4359,6 +4366,7 @@ export class Orchestrator {
         return true;
       }
       case 'completed': {
+        await this.expireEndedApproval(taskId);
         this.finishEmployeeTurn(turn);
         this.adapterFailures.delete(turn.adapterType);
         this.captureSandboxDenials(taskId, turn.textBuffer, ev.finalText, ev.result?.summary, ev.result?.verification_notes);
