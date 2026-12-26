@@ -172,6 +172,8 @@ export interface PlanRuntimePatch {
 /** 一个文件相对集成分支的改动行数；二进制文件为 null */
 export interface DiffFile {
   readonly path: string;
+  /** 改名前的路径 */
+  readonly oldPath?: string;
   readonly added: number | null;
   readonly deleted: number | null;
 }
@@ -964,6 +966,18 @@ export class Store {
 
   listEntityEventsOfType(entityType: StoredEvent['entityType'], entityId: string, type: string): StoredEvent[] {
     return (this.db.prepare('SELECT * FROM events WHERE entity_type = ? AND entity_id = ? AND type = ? ORDER BY seq').all(entityType, entityId, type) as unknown as RawEvent[]).map(toEvent);
+  }
+
+  /** 交付越出声明范围、正等用户允许或退回（以最近一次核对或允许的记录为准） */
+  scopeWaiting(task: TaskRow): boolean {
+    if (task.state !== 'REVIEWING' || !task.ownedPaths?.length) return false;
+    const row = this.db
+      .prepare("SELECT * FROM events WHERE entity_type = 'task' AND entity_id = ? AND type IN ('task.scope_checked', 'task.scope_exception') ORDER BY seq DESC LIMIT 1")
+      .get(task.id) as unknown as RawEvent | undefined;
+    if (!row) return false;
+    const e = toEvent(row);
+    const status = (e.payload as { status?: string }).status;
+    return e.type === 'task.scope_checked' && (status === 'outside' || status === 'unknown');
   }
 
   /** 某个实体最近的事件（任务详情抽屉用），按时间正序 */

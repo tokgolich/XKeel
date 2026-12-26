@@ -193,27 +193,29 @@ export const DIFF_FILES_MAX = 300;
 
 /**
  * 逐文件改动行数（`git diff --numstat -z`，Daemon 客观采集）。解析规则：
- * 普通文件 `added\tdeleted\tpath\0`；改名 `added\tdeleted\t\0旧路径\0新路径\0`（记新路径）；二进制文件行数为 `-`（记 null）。
+ * 普通文件 `added\tdeleted\tpath\0`；改名 `added\tdeleted\t\0旧路径\0新路径\0`（另记 oldPath）；二进制文件行数为 `-`（记 null）。
  */
-export function parseNumstatZ(out: string): Array<{ path: string; added: number | null; deleted: number | null }> {
+export function parseNumstatZ(out: string): Array<{ path: string; oldPath?: string; added: number | null; deleted: number | null }> {
   const parts = out.split('\0');
-  const files: Array<{ path: string; added: number | null; deleted: number | null }> = [];
+  const files: Array<{ path: string; oldPath?: string; added: number | null; deleted: number | null }> = [];
   for (let i = 0; i < parts.length; i++) {
     const m = /^(-|\d+)\t(-|\d+)\t(.*)$/s.exec(parts[i] ?? '');
     if (!m) continue;
     let file = m[3] as string;
+    let oldPath: string | undefined;
     if (file === '') {
       // 改名 / 复制：后面两段是旧路径、新路径
+      oldPath = parts[i + 1];
       file = parts[i + 2] ?? '';
       i += 2;
     }
     if (!file) continue;
-    files.push({ path: file, added: m[1] === '-' ? null : Number(m[1]), deleted: m[2] === '-' ? null : Number(m[2]) });
+    files.push({ path: file, ...(oldPath ? { oldPath } : {}), added: m[1] === '-' ? null : Number(m[1]), deleted: m[2] === '-' ? null : Number(m[2]) });
   }
   return files;
 }
 
-export async function diffFiles(taskWorktree: string, planId: string): Promise<Array<{ path: string; added: number | null; deleted: number | null }>> {
+export async function diffFiles(taskWorktree: string, planId: string): Promise<Array<{ path: string; oldPath?: string; added: number | null; deleted: number | null }>> {
   const out = (await runSafeGit(['diff', '--numstat', '-z', '-M', `${planBranch(planId)}...HEAD`], { cwd: taskWorktree })).stdout;
   return parseNumstatZ(out).slice(0, DIFF_FILES_MAX);
 }

@@ -253,6 +253,14 @@ const ReviewBody = z
   })
   .strict();
 const AcceptAndMergeBody = z.object({ head: z.string().regex(/^[0-9a-f]{40,64}$/), acknowledgeRisks: z.boolean().default(false) }).strict();
+const ScopeDecisionBody = z
+  .object({
+    decision: z.enum(['allow', 'return']),
+    head: z.string().regex(/^[0-9a-f]{40,64}$/).nullable(),
+    files: z.array(z.string().min(1).max(4096)).max(20_000),
+    note: z.string().trim().max(5000).optional(),
+  })
+  .strict();
 const IdParam = z.uuid();
 const UPLOAD_FILE_RE = /^[0-9]{8}-[a-f0-9]{12}\.(png|jpg|webp|gif)$/;
 const UPLOAD_MIME_TO_EXT = {
@@ -565,7 +573,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const status = z.enum(['pending', 'approved', 'rejected']).optional().parse(c.req.query('status'));
     return c.json({ proposals: deps.store.listProposals(status) });
   });
-  app.get('/api/tasks/:id', need('read'), (c) => {
+  app.get('/api/tasks/:id', need('read'), async (c) => {
     const task = deps.store.getTask(id(c));
     if (!task) throw new NotFoundError('Task', c.req.param('id'));
     return c.json({
@@ -574,6 +582,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
       bossOverrides: deps.store.listBossOverrides(task.planId, task.id),
       // Daemon 客观核对（公司模型修订 §7.2），与主管 task_inspect 同源
       suspicions: evidenceSuspicions(task),
+      scope: await deps.orchestrator.taskScope(task.id),
       acceptAndMerge: deps.orchestrator.acceptAndMergeTarget(task.id),
       events: deps.store.listEntityEvents('task', task.id),
     });
@@ -1489,6 +1498,11 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const body = AcceptAndMergeBody.parse(await c.req.json());
     const result = await deps.orchestrator.acceptAndMerge(id(c), body);
     return c.json({ ...result, task: deps.store.getTask(id(c)) });
+  });
+  // 越界文件：允许（只对当前这份改动有效）或退回（只有浏览器会话）
+  app.post('/api/tasks/:id/scope-exception', need('boss'), async (c) => {
+    const body = ScopeDecisionBody.parse(await c.req.json());
+    return c.json({ task: await deps.orchestrator.decideScope(id(c), body) });
   });
   // 放到后台前的提醒：没提交的改动后台看不到
   app.get('/api/projects/:id/uncommitted', need('read'), async (c) => c.json(await deps.orchestrator.uncommitted(ProjectId.parse(c.req.param('id')))));

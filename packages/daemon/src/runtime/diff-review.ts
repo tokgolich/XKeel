@@ -118,12 +118,18 @@ async function diffBase(repo: string, plan: string, head: string): Promise<strin
   return mergeBase; // 快进合并等找不到合并提交的情况：如实返回空 diff
 }
 
-/** 任务 diff 的文件列表与头信息；任务分支或集成分支不存在时返回 null */
-export async function taskDiff(repo: string, planId: string, taskId: string): Promise<TaskDiff | null> {
+/** 任务改动的起止提交；任务分支或集成分支不存在时返回 null */
+export async function taskRange(repo: string, planId: string, taskId: string): Promise<{ base: string; head: string } | null> {
   const head = await revParse(repo, taskBranch(taskId));
   const plan = await revParse(repo, planBranch(planId));
-  if (!head || !plan) return null;
-  const base = await diffBase(repo, plan, head);
+  return head && plan ? { base: await diffBase(repo, plan, head), head } : null;
+}
+
+/** 任务 diff 的文件列表与头信息；任务分支或集成分支不存在时返回 null */
+export async function taskDiff(repo: string, planId: string, taskId: string): Promise<TaskDiff | null> {
+  const range = await taskRange(repo, planId, taskId);
+  if (!range) return null;
+  const { base, head } = range;
   const out = (await runGit(['diff', '--numstat', '-z', '-M', '--no-ext-diff', base, head], { cwd: repo })).stdout;
   const files = parseNumstatZFull(out)
     .slice(0, 300)

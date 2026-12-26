@@ -21,6 +21,7 @@ export type MergeBlockCode =
   | 'conflict'
   | 'verify_failed'
   | 'risks_unacknowledged'
+  | 'out_of_scope'
   | 'delivery_changed'
   | 'target_kept_moving'
   | 'git_refused';
