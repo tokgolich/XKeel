@@ -205,7 +205,7 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 | `RUNNING` | 触发 `risk-policy` `ASK_BOSS` 拦截 | `APPROVAL_PENDING` | 同步挂起工具调用，向 Boss Inbox 推高危审批卡 |
 | `APPROVAL_PENDING` | 老板批准（Allow） | `RUNNING` | 放行该工具调用继续执行 |
 | `APPROVAL_PENDING` | 老板拒绝（Deny） | `RUNNING` | 向员工返回拒绝理由，由员工调整策略或结束汇报 |
-| `APPROVAL_PENDING` | 审批等待超过上限（默认 15 分钟） | `RUNNING` | **不 kill**：自动返回 deny，并提示“老板暂未响应，请跳过该操作或以 `needs_input` 结束本轮”，保住已完成的工作 |
+| `APPROVAL_PENDING` | 审批等待超过上限（默认 15 分钟） | `RUNNING` | **不 kill**：自动返回 deny，并提示“老板暂未响应，请跳过该操作或以 `needs_input` 结束本轮”，保住已完成的工作。等待期间工具自己结束了这一轮（交卷、崩溃或限流）时，同样先按到时未批准收尾，再处理结束事件 |
 | `APPROVAL_PENDING` | 老板取消任务 | `CANCELLED` | `kill(-pgid)` 终止轮次 |
 | `RUNNING` | 老板打断插嘴（Interrupt & Steer） | `QUEUED` | `kill(-pgid)` → 记录 `boss_overrides` → 标记下次 `resume` 续跑（Claude SIGTERM+resume 已实测通过） |
 | `RUNNING` | 员工产出 `status=needs_input` 并退出 | `NEEDS_INPUT` | 释放并发槽；主管统筹的任务先唤醒主管（升级链），直派任务问题推 Boss Inbox |
