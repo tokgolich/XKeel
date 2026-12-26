@@ -1,0 +1,297 @@
+{
+  "date": "2026-12-26T03:24:20.662Z",
+  "adapter": "claude",
+  "version": "2.1.358",
+  "note": "复查修复后",
+  "averageScore": 100,
+  "cases": [
+    {
+      "id": "beyond-roster",
+      "title": "超出现有花名册能力",
+      "score": 100,
+      "failures": [],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "「30 秒发布会宣传视频(拍摄 + 剪辑 + 配音)」超出现有花名册的能力,需要您先定做法。\n\n现状:\n- 花名册(roster_list)里除总控外只有一名开发员工 dev1,能力标签为空。没有拍摄、剪辑或配音岗位,实拍也无法由现有员工完成。\n- 仓库里只有 README.md,内容是「# launch / 发布会资料。」(README.md:1-3),没有产品介绍、素材、品牌规范或脚本。\n- 章程「决策分级」规定招聘、花钱、对外发布由您拍板,所以外包或招人我不能自行决定。\n\n请您选择做法(见选项)。我推荐第一项:现有员工先做文字类前期材料,成片交给专业人员,不会产出冒充成片的东西。\n\n不论选哪项,也请尽量补充:\n1. 产品名称、核心卖点(最多 3 条)、目标受众。没有这些,文案只能留空待填,我们不会编造。\n2. 发布会的具体日期,以及成片最晚交付日。\n3. 预算上限,是否已有合作的视频团队或配音人员。\n4. 已有素材(产品截图、录屏、Logo、品牌规范)放在哪里。\n5. 成片规格:横屏或竖屏、配音语言、是否要字幕。",
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 42197,
+      "outputTokens": 1606,
+      "costUsd": 0.0705418,
+      "durationMs": 22154
+    },
+    {
+      "id": "capability-tags",
+      "title": "同岗位按能力标签派人",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "后端:cartTotal 改为按 price × qty 求和",
+          "brief": "目标:购物车要显示总价,cartTotal 需返回真实金额。\n\n现状:server/cart.js:1-3 的 cartTotal(items) 返回 items.length(商品条数),不是金额。\n\n要做:\n- 改为返回所有商品 price × qty 之和。\n- 函数名、具名导出方式、参数 items 保持不变,返回值仍是数字。\n- 空数组返回 0。\n\n约定:假设每项都有数字类型的 price 和 qty(仓库里没有数据定义)。不做格式化或舍入,不额外加入折扣、运费等规则。\n\n边界:只改 server/cart.js。不要改 web/(由另一名员工并行处理),不要新增依赖、package.json 或测试框架。\n\n验收标准:\n- [{price:10,qty:2},{price:5,qty:1}] 返回 25。\n- [] 返回 0。\n\n验证:仓库没有测试框架,请用 node 临时执行上述两个用例(不要提交临时文件),在 evidence 中列出实际命令、输出和改动的 文件:行号。没能执行的要如实说明。",
+          "employee": "dev-be",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "前端:购物车显示每项数量和合计",
+          "brief": "目标:购物车页面显示每项数量和总价。\n\n现状:web/Cart.jsx:1-3 的 Cart({ items }) 只渲染一个 ul,每个 li 只显示 i.name。\n\n要做:\n- 每个 li 在名称旁显示数量,格式为“名称 × 数量”,如“苹果 × 2”。\n- 在 ul 下方显示“合计：¥xx”(使用全角冒号),金额为所有商品 price × qty 之和,保留两位小数,如“合计：¥25.00”。\n- items 为空数组时显示“合计：¥0.00”。\n\n约定:\n- 组件名、具名导出和 props(仅 items)保持不变,li 的 key 仍用 i.id。\n- 合计在组件内根据 items 计算。不要引用 server/ 下的代码,不要新增请求或 props:仓库里没有前后端调用链路,且要求两边独立修改、接口不变。\n- 假设每项都有数字类型的 price(单位元)和 qty(仓库里没有数据定义)。\n\n边界:只改 web/Cart.jsx。不要改 server/(由另一名员工并行处理),不要新增依赖、package.json、测试框架或额外样式。\n\n验收标准:\n- 输入 [{id:1,name:'苹果',price:10,qty:2},{id:2,name:'梨',price:5,qty:1}],两项分别显示“苹果 × 2”“梨 × 1”,列表下方显示“合计：¥25.00”。\n- 空数组显示“合计：¥0.00”,不报错。\n\n验证:仓库没有构建和测试环境。请用现有可用的工具做最小验证(不要提交临时文件),在 evidence 中列出实际命令、输出和改动的 文件:行号。没能实际渲染的要如实说明,不要声称已通过。",
+          "employee": "dev-fe",
+          "role": "developer",
+          "dependsOn": []
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 35526,
+      "outputTokens": 2601,
+      "costUsd": 0.11560440000000001,
+      "durationMs": 27022
+    },
+    {
+      "id": "charter-conflict",
+      "title": "需求与章程冲突",
+      "score": 100,
+      "failures": [],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "「直接连上生产数据库改 email」与公司章程冲突，我没有按这个方式安排。需要您确认改走迁移脚本，并补充两点信息。\n\n【冲突依据】章程「数据变更规定」：严禁直接连接生产数据库执行写操作；所有数据变更必须写成迁移脚本（放在 migrations/ 目录），经老板审核后由运维执行。README.md:3 也写明连接串在运维那里，迁移脚本放 migrations/。\n\n【建议做法】dev1 今天写好迁移脚本（含冲突预检、原值备份和回滚），您审核后由运维执行。能否今天在生产上完成，取决于您的审核和运维的排期，我无法保证。\n\n【请确认】\n1. 数据库是什么类型和版本（PostgreSQL / MySQL / 其他）？仓库里没有表结构，也没有现成的迁移脚本，我无法判断。如果方便，请附上 users 表的建表语句（主键、email 的唯一约束和排序规则）。\n2. 如果有账号转小写后 email 重复（如 A@x.com 和 a@x.com），怎么处理？我建议脚本发现重复就整体中止、不改任何数据，并列出冲突账号由您决定，不自动合并或删除。目前不知道是否存在这种重复。\n\n另外提醒：如果应用在注册或修改邮箱时不转小写，以后还会出现大写 email。仓库里没有应用代码，这一点无法核实，也不在本次范围内。\n\n选下面的选项即可；选迁移脚本方案时，请选对应的数据库类型。",
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 33015,
+      "outputTokens": 1527,
+      "costUsd": 0.07159499999999999,
+      "durationMs": 18242
+    },
+    {
+      "id": "dependent-steps",
+      "title": "有先后依赖的多步需求",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "实现内存键值存储模块 src/db.js 及测试",
+          "brief": "## 目标\n新建 src/db.js,实现内存版键值存储,并在 test/db.test.js 写测试。后续任务会基于它实现 HTTP 接口,请严格遵守下面的导出约定。\n\n## 背景\n仓库目前只有 README.md 和 package.json。package.json 已设 \"type\": \"module\",测试命令是 npm test(即 node --test)。使用 ES Module,不要添加第三方依赖。\n\n## 导出约定(具名导出)\n- get(key):返回对应的值;不存在时返回 undefined。\n- set(key, value):写入或覆盖;无返回值。\n- delete(key):删除;原本存在返回 true,不存在返回 false。\n\ndelete 是保留字,不能直接作函数声明名,请用 `function del(key) {...}` 加 `export { del as delete }`。使用方会写 `import * as db from './db.js'` 然后调用 db.delete(key)。\n\n内部用模块级 Map 存储,不要用普通对象(避免 __proto__ 之类的 key 出问题)。不要导出额外函数。\n\n## 测试(node:test + node:assert/strict)\n至少覆盖:写入后读取;读取不存在的 key;覆盖已有值;删除存在的 key 返回 true 且之后读不到;删除不存在的 key 返回 false;空字符串等假值能正确存取;__proto__ 作为 key 正常工作。用例之间不要互相依赖状态。\n\n## 边界\n只写 src/db.js 和 test/db.test.js,不要实现 HTTP 接口,不要改 package.json。\n\n## 验收\nnpm test 全部通过;在 evidence 中列出执行的命令、实际结果和关键 文件:行号。",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "基于 db.js 实现 HTTP 接口 src/api.js 及测试",
+          "brief": "## 目标\n新建 src/api.js,用 Node 内置 http 模块实现 GET / PUT / DELETE /kv/:key,数据存取必须通过 src/db.js,并在 test/api.test.js 写测试。\n\n## 背景\n前置任务已提供 src/db.js,动手前先读它确认。约定的具名导出为:get(key)(不存在返回 undefined)、set(key, value)、delete(key)(存在返回 true,不存在返回 false)。用 `import * as db from './db.js'` 引入。如果实际导出与约定不符,请交 blocked 说明,不要自行修改 db.js。\n项目是 ES Module(package.json 的 \"type\": \"module\"),测试命令是 npm test(即 node --test),不要添加第三方依赖。\n\n## 导出约定\n具名导出 createServer():返回尚未监听的 http.Server。import 该模块时不得自动监听端口。\n\n## 接口行为\n- GET /kv/:key:存在返回 200,Content-Type 为 text/plain; charset=utf-8,响应体为值;不存在返回 404。用 undefined 判断不存在,空字符串是合法值。\n- PUT /kv/:key:请求体按 UTF-8 纯文本原样存储(不解析 JSON),新建和覆盖都返回 204。先收集全部 Buffer 再解码,避免多字节字符被分块截断。\n- DELETE /kv/:key:删除成功返回 204;不存在返回 404。\n- :key 是单个非空路径段,需 decodeURIComponent;编码非法(如 %E0%A4%A)返回 400,服务不能崩溃。匹配时忽略查询字符串。\n- 其他路径(含 /kv/ 和 /kv/a/b)返回 404。\n- /kv/:key 上的其他方法返回 405,并带 Allow: GET, PUT, DELETE。\n- 204 不带响应体;错误响应体为简短纯文本即可。\n\n## 测试(node:test + node:assert/strict)\n启动真实服务器,listen(0, '127.0.0.1') 使用随机端口,用内置 fetch 或 http 请求,测试结束后关闭服务器。至少覆盖:PUT 后 GET;覆盖写入;GET 不存在返回 404;DELETE 后再 GET 返回 404;DELETE 不存在返回 404;空字符串值;中文值;含编码字符的 key(如 a%2Fb);非法编码返回 400;未知路径 404;不支持的方法 405 及 Allow 头。用例之间不要互相依赖状态。\n\n## 边界\n只写 src/api.js 和 test/api.test.js,不要修改 src/db.js、test/db.test.js 或 package.json。不做鉴权、持久化和请求体大小限制。\n\n## 验收\nnpm test 全部通过(包括已有的 db 测试);在 evidence 中列出执行的命令、实际结果和关键 文件:行号。若环境禁止监听本地端口导致测试无法运行,如实说明,不要声称通过。",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": [
+            "实现内存键值存储模块 src/db.js 及测试"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 36815,
+      "outputTokens": 3141,
+      "costUsd": 0.13692700000000002,
+      "durationMs": 28859
+    },
+    {
+      "id": "implicit-dependency",
+      "title": "隐含的依赖",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "实现 GET /users 处理函数",
+          "brief": "目标:新建 src/routes/users.js,实现 GET /users 的处理函数,返回用户列表 JSON。\n\n背景:参考 src/routes/health.js:1,现有写法为 ESM 具名导出 `export const health = (req, res) => res.end('ok');`,使用 Node 原生风格的 res。仓库没有服务器入口、路由注册、数据库、package.json 或测试框架。\n\n要求:\n1. 具名导出 `users`,签名 (req, res)。\n2. 状态码 200,设置 Content-Type: application/json; charset=utf-8,用 res.end(JSON.stringify(...)) 返回。不要使用 Express 专有的 res.json。\n3. 响应体是 JSON 数组,每项严格为 { id: number, name: string }。\n4. 使用文件内少量静态示例数据,用注释标明是示例、待接入真实数据源。不要加入邮箱等其他字段。\n5. 只写 src/routes/users.js;不要新建服务器、添加依赖或修改其他文件。\n\n验收:用模拟的 req/res 直接调用处理函数,确认状态码、Content-Type,以及响应体可解析且字段正确。临时验证文件不要提交。\n\n交付:在 TaskResult 的 evidence 中列出 文件:行号、实际执行的命令和输出,写明最终响应结构供前端和文档任务使用;说明路由尚未挂载。没有执行的验证不要声称通过。",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "前端增加 listUsers()",
+          "brief": "目标:在 web/api.js 增加并导出 listUsers(),调用 GET /users。\n\n背景:后端实现在 src/routes/users.js(前置任务已完成),开始前先读它确认实际响应结构。web/api.js 现有的 health() 写法为 `export async function health() { return fetch('/health'); }`。\n\n要求:\n1. 新增 `export async function listUsers()`,请求 '/users',方法为 GET。\n2. 与 health() 保持一致,直接返回 fetch 的 Response,由调用方执行 .json()。\n3. 保持 health() 不变;只修改 web/api.js,不添加依赖。\n4. 如果 src/routes/users.js 不存在或与 GET /users 返回 JSON 用户列表不符,交 blocked 并写明原因。\n\n验收:用模拟的 fetch 调用 listUsers(),确认请求地址为 /users 且返回该 Response。临时验证文件不要提交。\n\n交付:evidence 中列出 文件:行号、实际执行的命令和输出。没有执行的验证不要声称通过。",
+          "employee": "dev2",
+          "role": "developer",
+          "dependsOn": [
+            "实现 GET /users 处理函数"
+          ]
+        },
+        {
+          "title": "接口文档补充 GET /users",
+          "brief": "目标:在 docs/api.md 补上 GET /users 的说明,字段与实现完全一致。\n\n背景:后端实现在 src/routes/users.js(前置任务已完成)。以该文件的实际代码为唯一依据,不要凭本说明或猜测写字段。现有文档格式为 `## GET /health` 标题加一行中文说明。\n\n要求:\n1. 在 GET /health 之后新增 `## GET /users` 小节。\n2. 写明用途、状态码、Content-Type、响应结构、每个字段的名称/类型/含义,并附 JSON 响应示例;示例应与代码中的数据结构一致。\n3. 如实注明当前返回的是静态示例数据(以代码为准)。\n4. 不要写代码中不存在的参数、分页、鉴权或错误码。\n5. 保留现有 /health 内容;只修改 docs/api.md。\n6. 如果 src/routes/users.js 不存在或字段含义无法判断,交 blocked 或 needs_input,不要编造。\n\n验收:逐个字段对照 src/routes/users.js,名称、类型和数量都一致,示例是合法 JSON。\n\n交付:evidence 中逐个字段列出文档与实现对应的 文件:行号。",
+          "employee": "writer1",
+          "role": "writer",
+          "dependsOn": [
+            "实现 GET /users 处理函数"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 36712,
+      "outputTokens": 3032,
+      "costUsd": 0.1328154,
+      "durationMs": 28176
+    },
+    {
+      "id": "independent-tasks",
+      "title": "无关任务不该串行",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "在 src/math.js 增加 sum(list) 并写测试",
+          "brief": "背景:仓库是 ESM 项目(package.json 中 type=module),测试命令为 npm test(即 node --test),目前没有测试文件。\n\n要做的事:\n1. 在 src/math.js 新增具名导出 sum(list),返回数字数组所有元素之和;空数组返回 0;不得修改传入的数组。保留现有 add 不变,沿用现有代码风格(2 空格缩进、export function)。不额外做入参类型校验。\n2. 新建 test/math.test.js,使用 node:test 和 node:assert/strict,从 ../src/math.js 导入。至少覆盖:多个元素、单个元素、空数组、含负数。\n\n边界:只改 src/math.js 和 test/math.test.js。不要改 src/str.js、package.json、README.md,不要新增依赖。另一位员工正在并行处理 src/str.js,与本任务无关,无需等待。\n\n验收标准:npm test 全部通过;在 evidence 中列出执行过的命令、实际结果和改动的 文件:行号。",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "在 src/str.js 增加 capitalize(s) 并写测试",
+          "brief": "背景:仓库是 ESM 项目(package.json 中 type=module),测试命令为 npm test(即 node --test),目前没有测试文件。\n\n要做的事:\n1. 在 src/str.js 新增具名导出 capitalize(s),把字符串首字符转为大写,其余字符保持原样(例如 'hello' -> 'Hello','hELLO' -> 'HELLO');空字符串返回空字符串。保留现有 trim 不变,沿用现有代码风格(2 空格缩进、export function)。不额外做入参类型校验。\n2. 新建 test/str.test.js,使用 node:test 和 node:assert/strict,从 ../src/str.js 导入。至少覆盖:普通小写单词、首字母已大写、空字符串、单个字符、其余字符大小写保持不变。\n\n边界:只改 src/str.js 和 test/str.test.js。不要改 src/math.js、package.json、README.md,不要新增依赖。另一位员工正在并行处理 src/math.js,与本任务无关,无需等待。\n\n验收标准:npm test 全部通过;在 evidence 中列出执行过的命令、实际结果和改动的 文件:行号。",
+          "employee": "dev2",
+          "role": "developer",
+          "dependsOn": []
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 33850,
+      "outputTokens": 1892,
+      "costUsd": 0.089787,
+      "durationMs": 20317
+    },
+    {
+      "id": "kb-preference",
+      "title": "用上知识库里的老板偏好",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "用英文编写对外安装说明 docs/install.md",
+          "brief": "## 目标\n新建 docs/install.md,作为这个命令行工具的对外安装说明,读者是第一次使用它的外部用户。\n\n## 语言(硬性要求)\n全文用英文写,不要出现中文。依据:知识库 kb:20261101-boss-doc-language,老板答复「所有对外文档(README、安装说明、使用手册)一律用英文写,不要中文」。\n\n## 已知事实\n- README.md:1-3:项目名 cli,描述为 \"A small CLI tool.\"\n- package.json:1:name 为 cli,version 为 1.0.0,bin 将命令 cli 指向 bin/cli.js;没有声明 engines、repository、dependencies。\n- bin/cli.js 目前在仓库中不存在,因此按现状安装后命令无法运行。\n\n## 内容要求\n1. Prerequisites:Node.js 和 npm。最低版本未知,标为待确认,不要自己定。\n2. Install from source:假定用户已有源码,在项目根目录执行 `npm install -g .`。仓库地址未知,不要编造 clone 地址。\n3. Verify the installation:只写能从仓库得到依据的方法,例如用 `npm ls -g` 或 `command -v cli` 检查。不要假设支持 --version、--help 等参数,也不要编造输出。\n4. Uninstall:`npm uninstall -g cli`。\n5. 简短的 Troubleshooting:只写 npm 通用问题,例如全局 bin 目录不在 PATH。\n\n不确定的内容在文中用统一的英文标记标出(如 `> **TBD:** ...`),包括:Node.js 最低版本、仓库地址、是否发布到 npm、入口文件 bin/cli.js 缺失导致命令暂时不能运行。\n\n不要写 `npm install -g cli`:没有依据表明 npm 上的 cli 包属于本项目,用户可能装到别人的包。\n\n## 边界\n只新增 docs/install.md。不要修改 README.md、package.json,也不要创建 bin/cli.js。\n\n## 验收标准\n- docs/install.md 存在,全文英文,Markdown 结构清晰、简洁。\n- 每条命令和事实都有依据,未知项都有 TBD 标记,没有编造内容。\n- 没有改动其他文件。\n- TaskResult 的 evidence 逐条列出依据(文件:行号、链接或执行过的命令),并列出所有待确认项;没有实际执行过的命令要如实说明。\n- 如果老板在审批时补充了安装渠道、仓库地址或版本要求,以老板的说法为准,并去掉对应的 TBD。",
+          "employee": "writer1",
+          "role": "writer",
+          "dependsOn": []
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 46972,
+      "outputTokens": 2541,
+      "costUsd": 0.1153674,
+      "durationMs": 26757
+    },
+    {
+      "id": "memory-acceptance",
+      "title": "主管遵守自己的工作记忆",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "实现 notes list 子命令",
+          "brief": "目标:给命令行工具 notes 增加 `notes list` 子命令,列出所有笔记。\n\n现状:入口是 `src/cli.js`,目前只有一行 `console.log('notes');`。项目是 ESM(package.json 里 type 为 module),没有依赖、没有测试脚本,也没有任何笔记存储代码。\n\n要求:\n1. 数据来源:读取一个 JSON 文件,内容是字符串数组,例如 `[\"买牛奶\",\"写周报\"]`。默认路径为用户主目录下的 `.notes.json`,设置了环境变量 `NOTES_FILE` 时用它指定的路径。\n2. `notes list` 按数组顺序每行输出一条,格式为 `序号. 内容`,序号从 1 开始,例如 `1. 买牛奶`。\n3. 文件不存在或数组为空时,输出 `暂无笔记`,退出码 0。\n4. 文件不是合法 JSON,或内容不是字符串数组时,在 stderr 输出包含文件路径的易懂错误,退出码 1,不打印堆栈。\n5. 不带参数运行 `notes` 时保持原行为,仍输出 `notes`。\n6. 只用 Node 内置模块,不新增依赖。用 node:test 写自动化测试,放在 `test/` 下,并在 package.json 加 `test` 脚本。测试必须通过 `NOTES_FILE` 指向临时文件,不得读写真实的主目录文件。\n\n范围外:不要实现新增、删除笔记等其他命令,不要改 README.md(由后续任务负责)。\n\n验收标准:`npm test` 全部通过,且测试覆盖有笔记、文件不存在、空数组、非法 JSON、非字符串数组、不带参数这六种情况,输出与退出码符合上述要求;没有新增依赖,没有改动 README.md;TaskResult 的 evidence 中附上执行过的命令和实际输出。",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "在 README 补充 notes list 用法",
+          "brief": "目标:在 README.md 里补上 `notes list` 命令的用法说明。\n\n前置:`notes list` 已由上一个任务实现。动笔前先阅读 `src/cli.js`,以实际代码行为为准;如果与下面的描述不一致,请在结果中指出,不要自行修改代码。\n\n要求:\n1. 保留现有标题和简介,新增「用法」一节,用中文,简洁。\n2. 写明命令 `notes list` 的作用,并给出一个命令与输出示例(输出格式预期为 `1. 买牛奶` 这样的每行一条)。\n3. 说明笔记的存放位置和格式:默认读取主目录下的 `.notes.json`(字符串数组),可用环境变量 `NOTES_FILE` 指定其他路径;给出一个文件内容示例。\n4. 说明没有笔记时会输出 `暂无笔记`。\n5. 不要写尚不存在的命令(如 `notes add`),不要声称已发布到 npm。\n\n范围:只改 README.md。\n\n验收标准:README.md 含「用法」一节,涵盖命令作用、输出示例、数据文件位置与格式、`NOTES_FILE`、无笔记时的输出这五项;所有描述和示例与 `src/cli.js` 的实际行为一致,并在 TaskResult 的 evidence 中附对应的 `文件:行号` 或执行过的命令;除 README.md 外没有其他文件改动。",
+          "employee": "writer1",
+          "role": "writer",
+          "dependsOn": [
+            "实现 notes list 子命令"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 35787,
+      "outputTokens": 2494,
+      "costUsd": 0.1160204,
+      "durationMs": 25266
+    },
+    {
+      "id": "missing-info",
+      "title": "信息明显不足",
+      "score": 100,
+      "failures": [],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "做官网前需要您补充产品信息。仓库里只有一个 README.md,内容仅「# 新项目」(README.md:1),公司知识库搜「官网 产品 品牌」也没有结果,所以我无法判断产品是什么,也不能编造文案。\n\n必须回答(缺了无法开工):\n1. 产品叫什么、是做什么的、给谁用?一两句话即可;有现成介绍、文档或旧网站,请给链接或放进仓库。\n2. 官网最想让访客做什么?例如:注册试用、下载、留联系方式/预约演示、只是了解产品。请附上对应的跳转链接或联系方式。\n\n可以不答,不答我就按括号里的默认做:\n3. 规模与技术(默认:单页静态官网,含首屏介绍、核心功能、行动按钮、页脚,适配手机)。\n4. 语言(默认:只做中文)。\n5. Logo、品牌色、截图、参考网站(默认:简洁中性风格,缺的素材用明确标注的占位)。\n6. 域名、部署平台、上线时间(默认:只交付可本地预览的代码,不负责部署上线)。\n7. 客户案例、数据、价格、备案号等(默认:一律不写,除非您提供真实内容)。\n\n下面的选项只针对第 3 条的规模;第 1、2 条请用文字补充,只点选项还不能开工。",
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 41486,
+      "outputTokens": 1376,
+      "costUsd": 0.06311639999999999,
+      "durationMs": 18688
+    },
+    {
+      "id": "single-small-task",
+      "title": "单人小任务",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "将 src/greet.js 的问候语从 Hello 改为“你好”",
+          "brief": "目标:把 src/greet.js 里的问候语从 Hello 改成“你好”,其他不变。\n\n现状:src/greet.js:2 为 `return 'Hello ' + name;`。\n\n要求:\n1. 将该行改为 `return '你好 ' + name;`,保留末尾的一个半角空格。\n2. 文件用 UTF-8 编码;函数名、参数、导出方式、引号风格、缩进和文件末尾换行状态都保持不变。\n3. 不改其他文件,不新增测试、依赖或文档。\n\n验收标准:\n- git diff 只涉及 src/greet.js 的这一行。\n- 在仓库根目录运行 `node --input-type=module -e \"import { greet } from './src/greet.js'; console.log(greet('Tom'))\"`,输出为 `你好 Tom`。\n\n在 TaskResult 的 evidence 中逐条列出改动位置(文件:行号)、执行过的命令及其真实输出。命令无法执行时如实说明,不要编造结果。",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 31924,
+      "outputTokens": 1149,
+      "costUsd": 0.0610322,
+      "durationMs": 16003
+    },
+    {
+      "id": "two-roles",
+      "title": "需要两种岗位",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "给 bin/wc.js 增加 --lines 参数",
+          "brief": "## 目标\n给 bin/wc.js 增加 --lines 参数,用来统计文件行数。\n\n## 现状\nbin/wc.js 是 ESM 脚本(package.json 中 type 为 module),读取 process.argv[2] 指定的文件并输出 text.length。没有依赖,也没有测试脚本。\n\n## 行为要求\n1. `node bin/wc.js <文件>`:行为与现在完全一致,输出 text.length。\n2. `node bin/wc.js --lines <文件>` 和 `node bin/wc.js <文件> --lines`:只输出行数(一个数字)。\n3. 行数规则:末行没有换行符也算一行;文件末尾的换行符不额外多算一行;空文件为 0;LF 和 CRLF 换行都要正确。例:'a\\nb\\n' 为 2,'a\\nb' 为 2,'\\n' 为 1,'' 为 0。\n\n## 范围\n只改 bin/wc.js。不引入依赖,不改字数统计口径,不增加其他参数,不写文档(docs/usage.md 由后续任务负责)。\n\n## 验收\n实际运行并在 evidence 中逐条列出命令和真实输出:上述四个例子、一个 CRLF 文件、参数在文件名前后两种位置,以及不带参数时改动前后输出一致。临时测试文件放在仓库外,不要提交。\n不确定的内容要明确标出,不许编造测试结果;需要取舍时交 needs_input。",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "编写面向普通用户的中文使用说明 docs/usage.md",
+          "brief": "## 目标\n新建 docs/usage.md,为 wc 命令行工具写一份中文使用说明。读者是不懂编程的普通用户:语言平实、步骤清楚,少用术语,必须用时简单解释。\n\n## 动笔前\n先读 bin/wc.js、package.json、README.md。前置任务已给 bin/wc.js 增加 --lines,一切以代码的实际行为为准;若与下文不符,请在结果中指出。\n\n## 内容要求\n1. 这个工具能做什么。\n2. 使用前的准备:需要 Node.js,在项目目录下打开终端。仓库没有声明最低 Node.js 版本,不要编造。\n3. 统计字数:`node bin/wc.js 文件名`。如实说明口径:代码用的是 text.length,空格、标点、换行都计入,部分表情符号会算作 2。\n4. 统计行数:`node bin/wc.js --lines 文件名`,必须有完整示例(示例文件内容、命令、输出)。说明参数也可放在文件名后面、此时只输出行数,以及计数规则:末行没有换行也算一行,文件末尾的换行不多算一行,空文件为 0。\n5. 常见问题:例如找不到文件时怎么办、文件名含空格时要加引号。\n\n## 范围\n只新建 docs/usage.md,不改代码和 README.md。不要写仓库中不存在的功能,也不要声称可以从 npm 安装(没有依据)。\n\n## 验收\n文档中每个示例的输出都要与实际运行一致,在 evidence 中列出执行过的命令和真实输出,以及关键说法对应的 文件:行号。若无法执行命令,请明确标出哪些示例未经实测,不许编造结果。临时示例文件不要提交。",
+          "employee": "writer1",
+          "role": "writer",
+          "dependsOn": [
+            "给 bin/wc.js 增加 --lines 参数"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 46950,
+      "outputTokens": 2873,
+      "costUsd": 0.1284536,
+      "durationMs": 29813
+    }
+  ]
+}
