@@ -109,7 +109,7 @@ describe('最终合并', () => {
         if (ignored) writeFileSync(path.join(t.repo, '.git/info/exclude'), 'lib\n');
         if (kind === 'link') symlinkSync(outside, path.join(t.repo, 'lib'), 'junction');
         else t.put('lib', '我的文件\n');
-        await refused(t, 'git_refused');
+        await refused(t, 'git_refused', ['lib']);
         assert.deepEqual(readdirSync(outside), []);
         assert.equal(lstatSync(path.join(t.repo, 'lib')).isDirectory(), false);
       }

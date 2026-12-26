@@ -92,7 +92,7 @@ export function mentionedPaths(text: string): string[] {
   const found: string[] = [];
   for (const m of text.matchAll(/\]\((?:<([^>\n]+)>|([^)\s]+))\)/g)) found.push((m[1] ?? m[2]) as string);
   for (const m of text.matchAll(/`([^`\n]+)`/g)) found.push(m[1] as string);
-  for (const m of text.matchAll(/(?:^|[\s`("'：，（])(\/[^\s`"'<>()，。；：（）]+\.[A-Za-z0-9]{1,10})/g)) found.push(m[1] as string);
+  for (const m of text.matchAll(/(?:^|[\s`("'：，（])((?:[A-Za-z]:[\\/]|\/)[^\s`"'<>()，。；：（）]+\.[A-Za-z0-9]{1,10})/g)) found.push(m[1] as string);
   return found.flatMap((raw) => {
     if (/^[a-z][a-z0-9+.-]+:/i.test(raw) && !raw.startsWith('file://')) return [];
     let p = raw.replace(/^file:\/\/(localhost)?/, '').replace(/^\/([A-Za-z]:)/, '$1').replace(/#.*$/, '').replace(/(:\d+){1,2}$/, '');

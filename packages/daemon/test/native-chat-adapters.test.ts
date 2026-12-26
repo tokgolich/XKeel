@@ -3,11 +3,10 @@
  * 用户自己的配置照常加载、授权只转达不拦截、「本会话」跨轮有效、提问可回答、取消后不留子进程。
  */
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
 
 import type { AgentEvent, AgentRuntimeAdapter, ApprovalDecision, QuestionAnswers, TurnSpec } from '@xkeel/core';
 
@@ -16,11 +15,10 @@ import { AgyAcpAdapter } from '../src/adapters/agy-acp-adapter.ts';
 import { ClaudeAdapter, sessionUpdates } from '../src/adapters/claude-adapter.ts';
 import { CodexAdapter } from '../src/adapters/codex-adapter.ts';
 import { chatEnv } from '../src/adapters/process.ts';
+import { fakeNativeCli } from './helpers.ts';
 
 const root = mkdtempSync(path.join(tmpdir(), 'xkeel-native-'));
-const bin = path.join(root, 'fake');
-writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${fileURLToPath(new URL('./fixtures/fake-native.ts', import.meta.url))}' "$@"\n`);
-chmodSync(bin, 0o755);
+const bin = fakeNativeCli(root);
 async function waitFor(what: string, ok: () => boolean): Promise<void> {
   for (let i = 0; i < 200; i++) {
     if (ok()) return;

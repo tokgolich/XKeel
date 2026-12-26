@@ -3,12 +3,11 @@
  * 授权、提问与停止用真实适配器 + 假进程；排队、档位、迁移用 StubAdapter。零 Token。
  */
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
 
 import { StubAdapter, type AgentRuntimeAdapter, type StubScript, type StubStep } from '@xkeel/core';
 
@@ -20,7 +19,7 @@ import { createCompany, writeCompanyFiles } from '../src/config/company-repo.ts'
 import { MIGRATIONS, migrate } from '../src/db/migrations.ts';
 import { startDaemon, type RunningDaemon } from '../src/index.ts';
 import type { OrchestratorLimits } from '../src/runtime/orchestrator.ts';
-import { makeRepo } from './helpers.ts';
+import { fakeNativeCli, makeRepo } from './helpers.ts';
 
 const roots: string[] = [];
 const daemons: RunningDaemon[] = [];
@@ -38,9 +37,7 @@ const newRoot = (): string => {
 };
 
 function fakeTools(root: string): Map<string, AgentRuntimeAdapter> {
-  const bin = path.join(root, 'fake');
-  writeFileSync(bin, `#!/bin/sh\nexport FAKE_PID_FILE='${root}/child.pid'\nexec '${process.execPath}' '${fileURLToPath(new URL('./fixtures/fake-native.ts', import.meta.url))}' "$@"\n`);
-  chmodSync(bin, 0o755);
+  const bin = fakeNativeCli(root, { FAKE_PID_FILE: path.join(root, 'child.pid') });
   return new Map<string, AgentRuntimeAdapter>([
     ['claude', new ClaudeAdapter({ bin, hookTimeoutSec: 30 })],
     ['codex', new CodexAdapter({ bin, codexHome: root })],

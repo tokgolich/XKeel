@@ -2,8 +2,9 @@
  * 测试夹具：临时 Git 仓库 + 公司配置目录。
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
@@ -24,6 +25,7 @@ export function git(cwd: string, ...args: string[]): string {
 export function makeRepo(dir: string): string {
   mkdirSync(dir, { recursive: true });
   git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'core.autocrlf', 'false'); // Windows 上 Git 默认会改换行符，按字节比较内容的用例会误判
   writeFileSync(path.join(dir, 'README.md'), '# demo\n');
   writeFileSync(path.join(dir, '.gitignore'), '.env.local\n');
   git(dir, 'add', '-A');
@@ -71,4 +73,22 @@ export function makeCompany(
     );
   }
   return { companyDir, repo };
+}
+
+/** 三款工具原生对话的假 CLI（fixtures/fake-native.ts）。Windows 用 .cmd 包一层，与 npm 装的工具一致 */
+export function fakeNativeCli(dir: string, env: Record<string, string> = {}): string {
+  const fixture = fileURLToPath(new URL('./fixtures/fake-native.ts', import.meta.url));
+  if (process.platform === 'win32') {
+    // 适配器会把 .cmd 解包成 node + 脚本，写在 .cmd 里的 set 不会生效，环境变量放进脚本
+    const entry = path.join(dir, 'fake-entry.mjs');
+    writeFileSync(entry, `Object.assign(process.env, ${JSON.stringify(env)});\nawait import(${JSON.stringify(pathToFileURL(fixture).href)});\n`);
+    const cmd = path.join(dir, 'fake.cmd');
+    writeFileSync(cmd, `@echo off\r\n"${process.execPath}" "${entry}" %*\r\n`);
+    return cmd;
+  }
+  const bin = path.join(dir, 'fake');
+  const vars = Object.entries(env).map(([k, v]) => `export ${k}='${v}'\n`).join('');
+  writeFileSync(bin, `#!/bin/sh\n${vars}exec '${process.execPath}' '${fixture}' "$@"\n`);
+  chmodSync(bin, 0o755);
+  return bin;
 }

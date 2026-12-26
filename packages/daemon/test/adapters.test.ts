@@ -312,6 +312,12 @@ describe('AgyAcpAdapter（假 ACP Server）', () => {
     assert.deepEqual(normalizeAcpToolCall({ kind: 'execute', rawInput: { CommandLine: 'ls' } }).input.command, 'ls');
     assert.equal(normalizeAcpToolCall({ kind: 'execute', title: 'x', rawInput: {} }).toolName, 'agy:x', '没有命令文本 → 未分类，转老板');
     assert.equal(normalizeAcpToolCall({ name: 'mcp_other_x', kind: 'other', title: 't' }, ['xkeel']).toolName, 'agy:t', '只归一本轮注入的 MCP');
+    // agy 1.6.4 实测：没有 mcp_ 前缀的 name，服务器和工具写在 rawInput 里
+    const mcp = (ServerName: string, title = 'MCP Tool review_submit', more = {}) => normalizeAcpToolCall({ title, rawInput: { Arguments: { findings: [] }, ServerName, ToolName: 'review_submit', ...more } }, ['xkeel']);
+    assert.deepEqual(mcp('xkeel'), { toolName: 'mcp__xkeel__review_submit', input: { findings: [] } });
+    assert.equal(mcp('other').toolName, 'agy:MCP Tool review_submit', '别的服务器不算');
+    assert.equal(mcp('xkeel', 'Run command').toolName, 'agy:Run command', '标题对不上不算');
+    assert.equal(mcp('xkeel', undefined, { CommandLine: 'rm -rf /' }).toolName, 'agy:MCP Tool review_submit', '带命令或路径的不算');
   });
 
   it('限流与账单致命错误分类工具（AC-9.1 / B1 / L1）：精确时长边界、不误杀 Gemini 真实 429，强账单信号优先', () => {

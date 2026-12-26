@@ -293,7 +293,8 @@ interface AgyTurn {
 
 /**
  * ACP 工具调用 → Claude 风格的工具名与参数（供 toToolCall / RiskPolicyEngine 使用）。
- * 实测 agy 的 MCP 工具名形如 `mcp_<服务器>_<工具>`，只对本轮注入的服务器名归一为 `mcp__<服务器>__<工具>`。
+ * MCP 工具只对本轮注入的服务器名归一为 `mcp__<服务器>__<工具>`：旧版 agy 的 name 形如 `mcp_<服务器>_<工具>`；
+ * 1.6.4 实测改为标题 `MCP Tool <工具>`，服务器、工具和参数在 rawInput 的 ServerName / ToolName / Arguments 里。
  */
 export function normalizeAcpToolCall(
   toolCall: Record<string, unknown>,
@@ -314,6 +315,9 @@ export function normalizeAcpToolCall(
   const filePath = pick('Path', 'path', 'file_path', 'filePath', 'AbsolutePath', 'TargetFile', 'File') ?? locPath;
   const command = pick('CommandLine', 'command', 'Command', 'cmd');
   const title = typeof toolCall.title === 'string' ? toolCall.title : 'unknown';
+  if (typeof raw.ToolName === 'string' && raw.ToolName && title === `MCP Tool ${raw.ToolName}` && mcpServerNames.includes(raw.ServerName as string) && !filePath && !command) {
+    return { toolName: `mcp__${String(raw.ServerName)}__${raw.ToolName}`, input: (raw.Arguments ?? {}) as Record<string, unknown> };
+  }
   switch (toolCall.kind) {
     case 'read':
       return filePath ? { toolName: 'Read', input: { file_path: filePath, raw } } : { toolName: `agy:${title}`, input: { raw } };

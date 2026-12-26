@@ -102,8 +102,23 @@ const onDisk = (p: string): boolean => {
   }
 };
 
-/** 交付会写到的文件里，用户目录中有本地内容的那些（已改 / 已暂存 / 未跟踪 / 已忽略） */
-async function overlappingFiles(dir: string, targetOid: string, source: string): Promise<string[]> {
+/** 交付要写的文件，上级目录在本地却是链接或文件：写下去会落到别处。Windows 的目录联接 Git 不一定会拦，必须自己查 */
+function misplacedParents(dir: string, files: readonly string[], gone: ReadonlySet<string>): string[] {
+  const bad = new Set<string>();
+  const checked = new Set<string>();
+  for (const f of files) {
+    for (let p = path.posix.dirname(f); p !== '.' && !checked.has(p); p = path.posix.dirname(p)) {
+      checked.add(p);
+      if (gone.has(p.toLowerCase())) continue; // 交付自己删掉的，由 Git 处理
+      const st = lstatSync(path.join(dir, p), { throwIfNoEntry: false });
+      if (st && !st.isDirectory()) bad.add(p);
+    }
+  }
+  return [...bad].sort();
+}
+
+/** 交付会写到的文件里，用户目录中有本地内容的那些（已改 / 已暂存 / 未跟踪 / 已忽略），以及位置被占的上级目录 */
+async function overlappingFiles(dir: string, targetOid: string, source: string): Promise<{ files: string[]; parents: string[] }> {
   const diff = (extra: readonly string[], range: readonly string[]): Promise<string[]> =>
     out(['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', ...extra, ...range], dir).then(names);
   const [incoming, added, deleted, local] = await Promise.all([
@@ -115,7 +130,10 @@ async function overlappingFiles(dir: string, targetOid: string, source: string):
   const changed = new Set(local);
   // 只改大小写的重命名：不区分大小写的磁盘上旧文件就是新文件，交给 Git 判断
   const gone = new Set(deleted.map((f) => f.toLowerCase()));
-  return [...new Set([...incoming.filter((f) => changed.has(f)), ...added.filter((f) => !gone.has(f.toLowerCase()) && onDisk(path.join(dir, f)))])].sort();
+  const parents = misplacedParents(dir, incoming, gone);
+  const under = (f: string): boolean => parents.some((p) => f.startsWith(`${p}/`));
+  const files = [...new Set([...incoming.filter((f) => changed.has(f)), ...added.filter((f) => !gone.has(f.toLowerCase()) && !under(f) && onDisk(path.join(dir, f)))])].sort();
+  return { files, parents };
 }
 
 const overlap = (files: readonly string[]): MergeBlock => ({
@@ -142,8 +160,9 @@ export async function inspectTarget(repo: string, targetBranch: string, source: 
   if (checkedOutAt) {
     const who = busy?.(checkedOutAt);
     if (who) return blocked({ code: 'repo_busy', reason: `「${who}」正在这个项目目录里干活。等它结束后再点一次。`, files: [] });
-    const files = await overlappingFiles(checkedOutAt, targetOid, source);
+    const { files, parents } = await overlappingFiles(checkedOutAt, targetOid, source);
     if (files.length) return blocked(overlap(files));
+    if (parents.length) return blocked({ code: 'git_refused', reason: `这次交付要在 ${parents.slice(0, 3).join('、')} 里写文件，但你本地这个位置是链接或文件，不是普通目录。请先移走它，再点一次。`, files: parents.slice(0, FILES_MAX) });
   }
   return { ...base, alreadyMerged: false, targetMoved, block: null };
 }

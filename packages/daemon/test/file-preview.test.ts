@@ -123,5 +123,6 @@ describe('成品预览', () => {
 
   it('从回复里找路径', () => {
     assert.deepEqual(mentionedPaths('[a](file:///x/%E5%9B%BE.svg) [w](https://a.com/x.png) `src/a.ts:12` 在 /tmp/b.png，[s](</a b/c.png>)').sort(), ['/a b/c.png', '/tmp/b.png', '/x/图.svg', 'src/a.ts'].sort());
+    assert.deepEqual(mentionedPaths('看 C:\\out\\shot.png 和 D:/x/b.svg'), ['C:\\out\\shot.png', 'D:/x/b.svg'], 'Windows 路径');
   });
 });
