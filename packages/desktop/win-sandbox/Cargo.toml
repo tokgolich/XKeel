@@ -1,6 +1,6 @@
 [package]
 name = "xkeel-win-sandbox"
-version = "0.2.2"
+version = "0.3.0"
 description = "XKeel Windows 原生沙箱与电源辅助程序（Restricted Token / Low Integrity / Job Object / 防休眠 / 电源状态）"
 edition = "2021"
 rust-version = "1.85"

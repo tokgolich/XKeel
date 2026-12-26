@@ -3,14 +3,14 @@
 - **日期**：2026-12-01（2026-12-02 融合二审安全/状态机/集成分支修订与第二轮 Spike 实证；同日按三审补：安全保证边界与 OS 级沙箱 §6.4、FSM 缺口）
 - **状态**：`A 档定稿 v1.0 —— 老板已于 2026-12-02 签字确认（已吸收三轮 Claude 红队评审与本机 8 项实测摸底/Spike）；进入 v0.1 脚手架开发。后续变更须走 A 档增量修订`
 - **增量修订**：
-  - 2026-12-02 老板确认《[公司模型与 v0.1 产品闭环设计](./20261202-公司模型与v0.1产品闭环设计.md)》（下称“公司模型修订”），涉及 §1.1、§3.3、§4.2、§7.3、§8.1、§8.2，各处已就地标注；
+  - 2026-12-02 老板确认《公司模型与 v0.1 产品闭环设计》（下称“公司模型修订”），涉及 §1.1、§3.3、§4.2、§7.3、§8.1、§8.2，各处已就地标注；
   - 2026-12-16 经 `ADR-0001` 与 M1 过夜续航设计确认增量修订（下称“M1 增量”）：定位校准为“睡前派活，醒来验收”的本机多 Agent 无人值守协作与编排控制平面，涉及 §4.2（`AUTO_RESUME`）、§5（v9 信任与续跑表列）、§6.3（风控漏判修复与三档执行模式）与 §6.4（H4 信号/Mach/Unix Socket 加固与隔离缓存原语），各处已就地标注。
-- **前置依据与评审链**：
-  - 全景生态调研：[20261201-同类开源项目调研.md](./20261201-同类开源项目调研.md)
-  - 双巨头（Paperclip / Orca）拆解：[20261201-头部标杆拆解-Paperclip与Orca.md](./20261201-头部标杆拆解-Paperclip与Orca.md)
-  - 进阶标杆拆解：[20261201-进阶标杆拆解-OpenRig-AgentTeams-cchaha.md](./20261201-进阶标杆拆解-OpenRig-AgentTeams-cchaha.md)
-  - 跨 AI 两轮红队评审（Claude）：[20261201-架构RFC评审意见-Claude.md](./20261201-架构RFC评审意见-Claude.md)
-  - 本机工具实测与安全 Spike 报告：[20261201-本机Agent适配能力摸底.md](./20261201-本机Agent适配能力摸底.md)
+- **前置依据与评审链**（内部过程文档，未随仓库公开，下同）：
+  - 全景生态调研：20261201-同类开源项目调研.md
+  - 双巨头（Paperclip / Orca）拆解：20261201-头部标杆拆解-Paperclip与Orca.md
+  - 进阶标杆拆解：20261201-进阶标杆拆解-OpenRig-AgentTeams-cchaha.md
+  - 跨 AI 两轮红队评审（Claude）：20261201-架构RFC评审意见-Claude.md
+  - 本机工具实测与安全 Spike 报告：20261201-本机Agent适配能力摸底.md
 
 ---
 
@@ -143,7 +143,7 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
   8. 员工交卷时如有未提交改动，由 Daemon 以 `XKeel Daemon` 身份代提交；
   9. 最终合并只做快进（2026-12-24 用户确认，修订原“永不改动老板工作区”）：仅在老板于浏览器点击后执行。目标分支未检出时用带旧值校验的 `update-ref`；已检出时在该目录执行 `merge --ff-only --no-autostash --no-overwrite-ignore`（禁钩子）。本地未提交、未跟踪或已忽略的文件与交付重叠、有没做完的 Git 操作、或有 Bot 正在该目录对话时一律不合并并说明原因。目标分支有新提交时，先在 XKeel 自己的 Worktree 里合好并重跑 `verify_cmd`，通过后再快进；不推送、不强制、不 stash、不替用户提交；
   10. 并发公平性 v0.1 仅实现“主管优先 + 全局 FIFO”，“按项目轮转 + 老板置顶”待控制台落地后补充。
-- **第 3 批实现期判定（2026-12-02，`packages/daemon/src/adapters/`，实测依据见[摸底报告 §6](./20261201-本机Agent适配能力摸底.md)）**：
+- **第 3 批实现期判定（2026-12-02，`packages/daemon/src/adapters/`，实测依据见摸底报告 §6）**：
   11. **Claude 员工改为单层 Hook 拦截**：`PreToolUse` Hook 把每次工具调用（含只读）转交 Daemon 的 `RiskPolicyEngine`，需要老板拍板时 Hook 挂起等待（实测挂起 75 秒正常放行；Hook 超时设为审批等待上限 + 120 秒，保证先由 Daemon 答复）；Hook 异常一律拒绝；`--permission-mode dontAsk --permission-prompts none` 兜底拒绝一切未经 Hook 放行的授权请求；`--setting-sources ""` 不加载用户 / 项目 settings。§7.3-2 原定的 Guard MCP（`--permission-prompt-tool`）不再需要：单一判定入口更简单，且两者都属意图层，硬隔离仍靠 §6.4。
   12. **主管物理只读由 Daemon 执行**：主管轮次的每次工具审批只放行本轮注入的 `xkeel` MCP 工具和风控判定为 `ALLOW` 的只读文件工具，其余一律拒绝且不打扰老板（Claude 另加 `--tools Read,Glob,Grep`）。
   13. **agy 被拒后续跑**：实测 agy 在任何工具调用被拒绝后会直接结束本轮。适配器把拒绝原因作为新消息续跑（每轮最多 3 次）；员工结束时仍没有 TaskResult 则追问一次（最多 1 次）。
@@ -393,10 +393,10 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 员工交卷主路径优先通过原生 `--json-schema` 或约定 JSON 尾块产出标准 `TaskResult`：
 `{ status: "completed" | "needs_input" | "blocked", summary, changed_files[], verification_notes, open_questions[], evidence?[] }`；
 `evidence` 为“结论 + 依据”列表（公司模型修订 §7.2，第 4 批新增）：Daemon 核对其中引用的文件是否存在于任务 Worktree、是否越界，并在“自述验证通过但实测 `verify_cmd` 失败”或“完成却没有依据”时生成疑点（`task_inspect` 的 `suspicions`），供主管验收参考；
-`open_questions[]` 的每一项是字符串（开放式问题），或结构化提问对象 `{ question, options?[2~6]{label, detail?}, recommended?, why_recommended? }`（2026-12-03 结构化提问修订，见 [结构化提问选项设计](./20261203-结构化提问选项设计.md)）：推荐项越界、选项数量不对、label 重复都按校验失败处理；老板 / 主管以 `answers[]` 选择选项或自己写，注入员工的文字由 Daemon 确定性生成，状态机不变；
+`open_questions[]` 的每一项是字符串（开放式问题），或结构化提问对象 `{ question, options?[2~6]{label, detail?}, recommended?, why_recommended? }`（2026-12-03 结构化提问修订，见 结构化提问选项设计）：推荐项越界、选项数量不对、label 重复都按校验失败处理；老板 / 主管以 `answers[]` 选择选项或自己写，注入员工的文字由 Daemon 确定性生成，状态机不变；
 兜底由 Daemon 客观采集的 `git diff --stat`（2026-12-03 起另存逐文件 `--numstat`）+ 沙箱 `verify_cmd` 输出 + 末尾文本自动封装，绝不丢单。
 
-### 7.3 本机全项实测适配器清单（详见 [本机摸底与 Spike 报告](./20261201-本机Agent适配能力摸底.md)）
+### 7.3 本机全项实测适配器清单（详见 本机摸底与 Spike 报告）
 1. **`AgyAcpAdapter`（Tier 1 · v0.1 首发，主管 + 员工全能 ✅）**：
    - 基于实测全通的 `agy acp --stdio --sandbox`（ACP Server `1.5.21`）：`session/new` 原生动态注入带 Bearer 的本地 HTTP MCP、`session/set_model` 动态切模型、`session/update` 实时事件与 `usage`、**`session/request_permission` 同步双向审批回调并附精确 `rawInput.Path`（接入 `RiskPolicyEngine`）**、**跨进程 `session/resume` 实测通过**；
    - 注：XKeel MCP Server 宽容 ACP 握手初期 1~2 次无 Header 探针（正常返回 `401`，勿误熔断）。
@@ -407,7 +407,7 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
      - **中断续接实测通过 ✅**：工具执行中被 `kill(-pgid, SIGTERM)` 强杀后再 `--resume` 无 dangling `tool_use` 报错，可稳健承载降级版打断插嘴；增量信息一律放 user message 避开 `--system-prompt-snapshot`；原生流含 `rate_limit_event` 与 `structured_output`。
 3. **`StubAdapter`（v0.1 首发，零成本状态机与风控回归替身）**：
    - 确定性脚本化模拟全量 Plan/Task FSM 路径与 `risk-policy` 安全拦截，驱动 `samples/fsm-golden/`。
-4. **`CodexAdapter`（v0.1 首批，第 6 批已落地，2026-12-02；设计见《[第 6 批设计](./20261202-第6批-Codex适配器与主管评测设计.md)》，Spike 见摸底报告 §6.6）**：
+4. **`CodexAdapter`（v0.1 首批，第 6 批已落地，2026-12-02；设计见《第 6 批设计》，Spike 见摸底报告 §6.6）**：
    - **判定 24（改走 app-server 路线）**：不用 `codex exec`，改用 `codex app-server`（stdio JSON-RPC v2，CLI 标注 experimental）。它有同步审批回调，因此 Codex 员工与 Claude 一样每条命令、每次文件修改都过 `RiskPolicyEngine`，不再按“无审批回调 → 强沙箱 + 禁 Bash”降级。
    - 每轮一个 app-server 进程：`thread/start` / `thread/resume` → `turn/start`；`approvalPolicy: "untrusted"`；从不回答 `acceptForSession`。Codex 解析出的纯读取动作拆成 Read / Glob / Grep 判定（主管因此能读仓库），其余命令剥掉 `zsh -lc` 外壳后按 Bash 判定。
    - MCP 与 Bearer 经 `thread/start.config.mcp_servers.<名>.http_headers` 从 stdin 传入，不进命令行、不进环境变量；老板自己配置的 MCP 服务器逐个禁用，插件 / 应用 / 浏览器 / 电脑控制功能关闭。

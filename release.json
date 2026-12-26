@@ -1,0 +1,37 @@
+{
+  "version_files": [
+    {
+      "path": "package.json",
+      "pattern": "(?m)^  \"version\": \"(?P<version>[^\"]+)\""
+    },
+    {
+      "path": "packages/core/package.json",
+      "pattern": "(?m)^  \"version\": \"(?P<version>[^\"]+)\""
+    },
+    {
+      "path": "packages/daemon/package.json",
+      "pattern": "(?m)^  \"version\": \"(?P<version>[^\"]+)\""
+    },
+    {
+      "path": "packages/web/package.json",
+      "pattern": "(?m)^  \"version\": \"(?P<version>[^\"]+)\""
+    },
+    {
+      "path": "packages/desktop/src-tauri/tauri.conf.json",
+      "pattern": "(?m)^  \"version\": \"(?P<version>[^\"]+)\""
+    },
+    {
+      "path": "packages/daemon/src/version.ts",
+      "pattern": "XKEEL_VERSION = '(?P<version>[^']+)'"
+    },
+    {
+      "path": "packages/desktop/src-tauri/Cargo.toml",
+      "pattern": "(?m)^version = \"(?P<version>[^\"]+)\""
+    },
+    {
+      "path": "packages/desktop/win-sandbox/Cargo.toml",
+      "pattern": "(?m)^version = \"(?P<version>[^\"]+)\""
+    }
+  ],
+  "changelog": "CHANGELOG.md"
+}

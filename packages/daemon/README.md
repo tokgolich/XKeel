@@ -121,7 +121,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 
 ## 宿主模式（`XKEEL_HOST=desktop`，桌面壳专用）
 
-由 `packages/desktop` 作为子进程拉起时设置，契约见 [Phase 3 设计 §5](../../docs/20261203-Phase3-Tauri桌面壳设计.md)。不设时行为与输出完全不变。
+由 `packages/desktop` 作为子进程拉起时设置，契约见 Phase 3 设计 §5（内部文档，未随仓库公开）。不设时行为与输出完全不变。
 
 | 方向 | 内容 |
 | --- | --- |
@@ -132,7 +132,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 
 登录链接只走「Daemon stdout → 壳内存 → 窗口导航」，壳写日志前打码。测试：`test/host-mode.test.ts`（单测 + 真实子进程）。
 
-## 安装包相关（[Phase 3c 设计 §6](../../docs/20261203-Phase3c-独立安装包设计.md)）
+## 安装包相关（Phase 3c 设计 §6）
 
 - **`XKEEL_WEB_DIR`**：Web 控制台目录；不设时用仓库里的 `packages/web/dist`。桌面安装包会把它指向包内的产物。
 - **`XKEEL_WIN_SANDBOX_BIN`**：Windows 原生沙箱与电源辅助程序 `xkeel-win-sandbox.exe` 路径；Windows 桌面安装包启动时由壳指向 `<Resources>/runtime/xkeel-win-sandbox.exe`，缺失即 fail-closed 拒绝启动。

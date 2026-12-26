@@ -1,6 +1,6 @@
 # packages/desktop — XKeel 桌面壳（Tauri v2，macOS / Linux / Windows）
 
-设计与决策：[Phase 3：Tauri v2 桌面壳设计](../../docs/20261203-Phase3-Tauri桌面壳设计.md)、[Phase 3c：独立安装包设计](../../docs/20261203-Phase3c-独立安装包设计.md)（3c-1 为 macOS arm64 独立包，3c-3 经 `ADR-0002` 扩展至全 4 平台）。
+设计与决策（内部文档，未随仓库公开）：Phase 3：Tauri v2 桌面壳设计、Phase 3c：独立安装包设计（3c-1 为 macOS arm64 独立包，3c-3 经 `ADR-0002` 扩展至全 4 平台）。
 
 桌面壳**不复制任何业务逻辑**：它把 Daemon 作为子进程拉起（宿主模式），用原生窗口加载 Daemon 同源提供的控制台，并自动登录。浏览器模式照常可用。
 
