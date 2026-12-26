@@ -1920,9 +1920,9 @@ export class Orchestrator {
       if (this.closed) return;
       void this.lock(() => {
         const cur = this.adapterCooldownUntil.get(adapterType);
-        if (cur !== undefined && cur <= this.now()) {
-          this.adapterCooldownUntil.delete(adapterType);
-        }
+        // 定时器可能比系统时钟早到约 1 毫秒：没到点就重新定时，否则排队的任务没人再唤醒
+        if (cur !== undefined && cur > this.now()) return this.setAdapterCooldown(adapterType, cur);
+        this.adapterCooldownUntil.delete(adapterType);
         this.pump();
       });
     }, Math.min(delayMs, 2_147_000_000));

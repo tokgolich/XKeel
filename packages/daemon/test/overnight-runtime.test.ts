@@ -918,6 +918,21 @@ describe('AC-9 全链路限流冷却、双计数器分离、账单致命错与 1
     assert.equal(h.orchestrator.getSleepGuardStatus().active, false);
   });
 
+  it('冷却定时器比系统时钟早到一点：重新定时，排队的任务不会一直等下去', async () => {
+    let late: number | null = null;
+    const h = createHarness({
+      now: () => late ?? Date.now(),
+      devScripts: [{ steps: [{ run: async () => void (late = Date.now()) }, { emit: { type: 'rate_limited', retryAfterMs: 60 } }] }, { steps: [doneStep('恢复后完成')] }],
+    });
+    const { task } = await h.orchestrator.directDispatch({ projectId: 'demo', title: '限流', brief: 'x', employeeId: 'dev' });
+    await waitFor('限流', () => h.store.getTask(task.id)?.state === 'RATE_LIMITED');
+    await h.orchestrator.bossTaskEvent(task.id, 'RETRY');
+    await new Promise((r) => setTimeout(r, 150)); // 定时器已到，时钟还停在冷却结束之前
+    assert.equal(h.dev.startedTurns.length, 1, '冷却没结束，不能提前派发');
+    late = null;
+    await waitFor('冷却结束后自动继续', () => h.dev.startedTurns.length === 2);
+  });
+
   it('12h 过夜截止到达后：同时阻断新派发与自动续跑，并释放 SleepGuard', async () => {
     let clockMs = Date.parse('2026-12-16T22:00:00.000Z');
     const h = createHarness({

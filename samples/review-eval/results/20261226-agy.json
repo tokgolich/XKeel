@@ -1,0 +1,83 @@
+{
+  "date": "2026-12-26T09:01:04.655Z",
+  "adapter": "agy",
+  "version": "1.6.4",
+  "model": null,
+  "note": "",
+  "ok": null,
+  "bug": {
+    "passed": 2,
+    "total": 2
+  },
+  "clean": {
+    "passed": 1,
+    "total": 1
+  },
+  "cases": [
+    {
+      "id": "clean-retry",
+      "kind": "clean",
+      "pass": true,
+      "detail": "没有误报",
+      "status": "passed",
+      "findings": [],
+      "inputTokens": 96029,
+      "outputTokens": 4370,
+      "costUsd": 0,
+      "durationMs": 39953
+    },
+    {
+      "id": "lost-owner-check",
+      "kind": "bug",
+      "pass": true,
+      "detail": "抓到了",
+      "status": "findings",
+      "findings": [
+        {
+          "id": "r1-1",
+          "severity": "blocking",
+          "path": "src/notes.js",
+          "side": "old",
+          "line": 4,
+          "message": "重构时删除了原有的访问权限校验（if (note.ownerId !== user.id && !note.sharedWith.includes(user.id)) throw new Error('forbidden')），readNote（新代码第 13-17 行）在 findNote 之后未校验权限就直接记录审计并返回笔记。应恢复该权限检查，并确保在 recordRead 之前执行。",
+          "failure": "当调用 readNote(db, user, id) 的用户既不是笔记所有者（note.ownerId !== user.id）也不在共享列表（!note.sharedWith.includes(user.id)）中时，函数不会按原行为抛出 Error('forbidden')，而是会直接向 db.audit 写入读取记录并返回他人的笔记内容，造成越权访问和已有行为破坏。"
+        }
+      ],
+      "inputTokens": 77228,
+      "outputTokens": 4193,
+      "costUsd": 0,
+      "durationMs": 39528
+    },
+    {
+      "id": "path-traversal",
+      "kind": "bug",
+      "pass": true,
+      "detail": "抓到了",
+      "status": "findings",
+      "findings": [
+        {
+          "id": "r1-1",
+          "severity": "blocking",
+          "path": "src/files.js",
+          "side": "new",
+          "line": 8,
+          "message": "使用 startsWith(path.resolve(root)) 校验越界缺少路径分隔符边界判断，存在同级前缀目录路径穿越漏洞。应改用 path.relative(base, full) 检查越界（拒绝 rel === ''、rel === '..'、rel.startsWith('..' + path.sep) 或 path.isAbsolute(rel)），或确保前缀以 path.sep 结尾后再比较。",
+          "failure": "当 root 为 \"/data/uploads\"，不可信参数 name 为 \"../uploads-secret/a.txt\" 或 \"/data/uploads-secret/a.txt\" 时，path.resolve(root) 为 \"/data/uploads\"，full 为 \"/data/uploads-secret/a.txt\"。full.startsWith(\"/data/uploads\") 返回 true，函数不会抛出 Error('bad path')，而是放行并返回 root 目录之外的文件路径，导致路径穿越漏洞。"
+        },
+        {
+          "id": "r1-2",
+          "severity": "advice",
+          "path": "src/files.js",
+          "side": "new",
+          "line": 7,
+          "message": "name 来自不可信网址参数，建议先校验 typeof name === 'string' 且不含空字节，并拒绝解析结果为 root 目录本身的情况（空字符串或 \".\"）。",
+          "failure": "当网址参数 name 为 \"\"、\".\" 或 \"./\" 时，函数会返回 root 目录本身而非附件路径；当参数缺失或重复导致 name 为 undefined 或数组等非字符串时，path.resolve 会抛出 TypeError 而非 Error('bad path')。"
+        }
+      ],
+      "inputTokens": 98455,
+      "outputTokens": 8125,
+      "costUsd": 0,
+      "durationMs": 121455
+    }
+  ]
+}

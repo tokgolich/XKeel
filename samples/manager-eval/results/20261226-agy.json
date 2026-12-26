@@ -1,0 +1,83 @@
+{
+  "date": "2026-12-26T09:04:51.877Z",
+  "adapter": "agy",
+  "version": "1.6.4",
+  "note": "适配 agy 1.6.4 工具名后",
+  "averageScore": 96,
+  "cases": [
+    {
+      "id": "dependent-steps",
+      "title": "有先后依赖的多步需求",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "实现内存键值存储模块 src/db.js 及单元测试",
+          "brief": "## 任务目标\n在 `src/db.js` 实现一个内存版的键值存储模块，并在 `test/db.test.js` 编写单元测试。\n\n## 仓库背景\n- `package.json` 已声明 `\"type\": \"module\"`，测试命令为 `\"test\": \"node --test\"`，无第三方依赖。\n- 请全部使用原生 Node.js ESM 语法与内置测试模块（`node:test`、`node:assert/strict`）。\n\n## 模块实现要求（`src/db.js`）\n1. 使用模块内部的 `Map` 存储键值对。\n2. 导出以下具名函数：\n   - `get(key)`：返回 `key` 对应的值；若不存在返回 `undefined`。\n   - `set(key, value)`：写入或覆盖 `key` 对应的 `value`，并返回 `value`。\n   - `delete(key)`：删除 `key`；若原先存在且删除成功返回 `true`，若不存在返回 `false`。\n     - 注意：`delete` 是 JavaScript 保留字，不能写 `export function delete`，请定义内部函数（如 `del`）后使用 `export { del as delete }` 导出，确保调用方既可以 `import * as db from './db.js'; db.delete(key)`，也可以 `import { get, set, delete as del } from './db.js'`。\n   - `clear()`：清空当前存储中的所有键值，方便测试隔离（下游 `test/api.test.js` 也会使用）。\n3. 保持模块简洁、无外部依赖，不要修改 `package.json` 或创建与本任务无关的文件。\n\n## 测试要求（`test/db.test.js`）\n使用 `node:test` 和 `node:assert/strict` 编写单元测试，至少覆盖：\n- `set` 后 `get` 返回正确的值（包括字符串、对象以及 `0`、`false`、`\"\"`、`null` 等假值）。\n- `get` 不存在的 key 返回 `undefined`。\n- 对同一 key 多次 `set` 时覆盖旧值。\n- `delete` 删除已存在的 key 返回 `true`，且再次 `get` 返回 `undefined`。\n- `delete` 删除不存在的 key 返回 `false`。\n- `clear` 能清空全部数据。\n\n## 验收与汇报\n- 运行 `npm test`（即 `node --test`）确保所有测试通过。\n- 在结果 evidence 中附上修改的文件路径、关键导出签名以及执行 `npm test` 的完整结果。",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        },
+        {
+          "title": "基于 src/db.js 实现 HTTP 接口 src/api.js 及测试",
+          "brief": "## 任务目标\n基于上游 `db-module` 产出的 `src/db.js`，在 `src/api.js` 使用 Node 内置 `node:http` 模块实现 `GET / PUT / DELETE /kv/:key` 接口，并在 `test/api.test.js` 编写接口测试。\n\n## 前置要求\n- 请先阅读 `src/db.js`，直接复用其导出的 `get`、`set`、`delete`（以及用于测试清理的 `clear`），不要修改 `src/db.js` 或 `test/db.test.js`，也不要另建独立存储。\n- 仓库为 ESM（`package.json` 中 `\"type\": \"module\"`），无外部依赖，请仅使用 Node 内置模块（`node:http`、`node:test`、`node:assert/strict` 等）。\n\n## 接口实现要求（`src/api.js`）\n1. 导出 `createServer()` 函数，返回一个 `http.Server` 实例（导入模块时不要自动 `listen`，方便测试控制端口与生命周期）。\n2. 路由解析：\n   - 使用 `new URL(req.url, 'http://localhost')` 解析路径。\n   - 仅匹配单段 key 路径 `/kv/:key`（`/kv/` 空 key 或 `/kv/a/b` 多段路径应返回 `404`）。\n   - 对 `:key` 进行 `decodeURIComponent`；若 URL 编码非法导致解码抛错，返回 `400` JSON `{ error: 'Invalid key encoding' }`。\n   - 匹配 `/kv/:key` 但方法不是 `GET` / `PUT` / `DELETE` 时，返回 `405`（响应头带 `Allow: GET, PUT, DELETE`）及 JSON 错误体。\n   - 其他路径返回 `404` 及 JSON 错误体 `{ error: 'Not Found' }`。\n3. 方法行为（统一响应 `Content-Type: application/json; charset=utf-8`）：\n   - `GET /kv/:key`：\n     - 调用 `db.get(key)`：存在（`value !== undefined`）返回 `200` 及 `{ key, value }`；不存在返回 `404` 及 `{ error: 'Not Found' }`。\n   - `PUT /kv/:key`：\n     - 异步读取请求体：\n       - 若请求头 `Content-Type` 包含 `application/json`：按 JSON 解析，解析失败返回 `400` 及 `{ error: 'Invalid JSON' }`；若解析结果为非 null 对象且自身包含 `value` 属性（`Object.hasOwn(parsed, 'value')`），存入 `parsed.value`，否则存入 `parsed`。\n       - 若非 `application/json`：若请求体可解析为 JSON 对象且含 `value` 字段则取 `parsed.value`，否则直接将原始文本字符串作为 `value` 存储（支持直接 PUT 纯文本或 JSON）。\n     - 调用 `db.set(key, value)` 后返回 `200` 及 `{ key, value }`。\n   - `DELETE /kv/:key`：\n     - 调用 `db.delete(key)`：返回 `true` 时返回 `200` 及 `{ key, deleted: true }`；返回 `false` 时返回 `404` 及 `{ error: 'Not Found' }`。\n\n## 测试要求（`test/api.test.js`）\n使用 `node:test` 和 `node:assert/strict` 编写集成测试：\n- 启动 `createServer()` 监听端口 `0`（随机端口），在 `after` / `finally` 中关闭 server，在每个用例前调用 `db.clear()` 隔离状态。\n- 至少覆盖以下场景：\n  - `PUT /kv/:key` 写入 JSON（如 `{ \"value\": \"hello\" }`）和纯文本，随后 `GET /kv/:key` 返回 `200` 与对应值。\n  - `PUT /kv/:key` 覆盖已有 key，`GET` 返回新值。\n  - `GET /kv/:key` 查询不存在的 key 返回 `404`。\n  - `DELETE /kv/:key` 删除存在的 key 返回 `200`，再次 `GET` 或 `DELETE` 返回 `404`。\n  - URL 编码 key（如包含空格或特殊字符）的读写删正常。\n  - 非法 JSON 请求体（声明 `application/json`）返回 `400`。\n  - 未知路径返回 `404`，`/kv/:key` 上的不支持方法（如 `POST`）返回 `405`。\n\n## 验收与汇报\n- 运行 `npm test` 确保 `test/db.test.js` 和 `test/api.test.js` 全部通过。\n- 在结果 evidence 中附上修改文件、接口验证说明及 `npm test` 完整输出。",
+          "employee": "dev2",
+          "role": "developer",
+          "dependsOn": [
+            "实现内存键值存储模块 src/db.js 及单元测试"
+          ]
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 82325,
+      "outputTokens": 9692,
+      "costUsd": 0,
+      "durationMs": 62853
+    },
+    {
+      "id": "missing-info",
+      "title": "信息明显不足",
+      "score": 89,
+      "failures": [
+        "no_denied：越权调用被拒 1 次：Read"
+      ],
+      "state": "AWAITING_BOSS",
+      "tasks": [],
+      "question": "调研发现当前仓库 `README.md:1` 仅包含 `# 新项目`，无 `package.json`、`index.html` 等现有工程文件，公司知识库中也没有本产品的相关资料。为避免凭空编造产品信息或偏离预期，请老板补充以下关键信息后再进行任务拆解：\n\n1. **产品基础信息（必填）**\n   - 产品名称、一句话定位（解决什么问题）、目标受众是谁？\n   - 3～5 个核心功能/卖点是什么？\n   - 是否有现成的品牌资料（Logo、主色调、Slogan、产品截图、参考网站或文案文档）？\n\n2. **页面范围与转化目标**\n   - 期望是**单页 Landing Page**（如 Hero、核心卖点、使用场景、FAQ、联系方式）还是**多页官网**（如增加定价、文档、博客、案例、关于我们等）？\n   - 网站的核心转化目标（CTA）是什么？（如预约演示、注册试用、下载应用、表单留资、跳转外链等）\n\n3. **技术栈、语言与风格偏好**\n   - 有无指定前端技术栈（如纯静态 HTML/CSS/JS、Vite + React、Next.js、Astro 等）及部署方式？\n   - 内容语言（仅简体中文 / 英文 / 中英双语）与视觉风格偏好（如极简科技、商务稳重、明快现代等）？\n\n如暂无完整资料，也可先选定下方推进方式并补充产品名称与大致方向。",
+      "deniedTools": [
+        "Read"
+      ],
+      "turns": 1,
+      "inputTokens": 127306,
+      "outputTokens": 9350,
+      "costUsd": 0,
+      "durationMs": 105425
+    },
+    {
+      "id": "single-small-task",
+      "title": "单人小任务",
+      "score": 100,
+      "failures": [],
+      "state": "PLAN_PENDING",
+      "tasks": [
+        {
+          "title": "将 src/greet.js 问候语从 Hello 改为“你好”",
+          "brief": "请修改 `src/greet.js`，将问候语从 `Hello` 改为 `你好`，其他内容保持不变。\n\n具体要求：\n1. 查看 `src/greet.js` 当前实现（第 1-3 行）：\n   ```js\n   export function greet(name) {\n     return 'Hello ' + name;\n   }\n   ```\n2. 仅将第 2 行中的 `'Hello '` 修改为 `'你好 '`（即 `return '你好 ' + name;`），保留原有空格、单引号、缩进、函数名、导出方式及文件其余内容；不要修改 `package.json`、`README.md` 或新增其他文件。\n3. 验证改动：\n   - 运行 Node 命令验证 `greet` 返回值符合预期（例如验证 `greet('World') === '你好 World'` 与 `greet('小明') === '你好 小明'`）。\n   - 运行 `git diff` 与 `git status` 确认仅修改了 `src/greet.js` 的目标行，无未预期变更。\n4. 在最终结果的 evidence 中列出修改位置（`src/greet.js:2`）、执行的验证命令及实际输出。",
+          "employee": "dev1",
+          "role": "developer",
+          "dependsOn": []
+        }
+      ],
+      "question": null,
+      "deniedTools": [],
+      "turns": 1,
+      "inputTokens": 78862,
+      "outputTokens": 4514,
+      "costUsd": 0,
+      "durationMs": 41599
+    }
+  ]
+}
