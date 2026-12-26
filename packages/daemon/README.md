@@ -256,8 +256,9 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 |---|---|
 | `roster_list()` | 未归档员工 + 实时状态（`idle` / `busy` / `offline`） |
 | `plan_propose(summary, tasks[])` | 仅 `PLANNING` 可调；1~10 个子任务，`key` 唯一、依赖无环、员工必须在花名册中；成功后进入 Plan Gate |
-| `task_inspect(task_id)` | 只能看本计划任务；返回 Daemon 采集的 `diff_stat`、`verify` 实测结果、`boss_overrides`、疑点 `suspicions`（依据文件不存在 / 越界、自述与实测不符、完成却无依据），员工自述包在 `<untrusted_employee_output>` 中 |
-| `task_review_decision(task_id, decision, feedback)` | 只能审核本计划内 `reviewer=manager` 且处于 `REVIEWING` 的任务；`approve` 由 Daemon 合并进集成分支，冲突则转 `MERGE_CONFLICT` |
+| `task_inspect(task_id)` | 只能看本计划任务；返回 Daemon 采集的 `diff_stat`、`verify` 实测结果、`boss_overrides`、文件范围核对 `scope`、疑点 `suspicions`（依据文件不存在 / 越界、自述与实测不符、完成却无依据），员工自述包在 `<untrusted_employee_output>` 中 |
+| `task_diff(task_id, path?, offset?)` | 只读，只限本计划。不带 `path` 返回 `head`、文件清单和看不了内容的文件；带 `path` 分段返回带行号的改动（每次最多 400 行，用 `next_offset` 续读）。内容包在 `<untrusted_employee_output>` 中 |
+| `task_review_decision(task_id, decision, feedback, head?, comments?)` | 只能审核本计划内 `reviewer=manager` 且处于 `REVIEWING` 的任务；有改动时 `approve` 必须带 `head`，且本轮用 `task_diff` 看过这个版本；`comments` 只用于打回，指到具体行。`approve` 由 Daemon 合并进集成分支，冲突则转 `MERGE_CONFLICT`；越界且用户没允许时不能通过 |
 | `ask_boss(question, options[], recommended?)` | 登记问题并挂起计划（`AWAITING_BOSS`），非阻塞；只挂给有 `ask_boss` 权限的主管。`recommended` 是主管推荐的选项下标（越界、选项重复拒绝），老板在界面上一键选择 |
 | `task_answer(task_id, answer?, answers?, citations[])` | 代答本计划内主管统筹、处于 `NEEDS_INPUT` 的任务；`citations` 必须是 `kb_search` 返回且适用于本项目的 id，否则拒绝；`answers[]` 按序号选择员工给的选项（同老板答复格式），`answer` 与 `answers` 至少一个；主管答不了的问题本轮结束后自动转老板 |
 | `kb_search(query)` | 辅助查询：知识库 + 章程，全公司与本项目范围 |

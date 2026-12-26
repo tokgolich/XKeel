@@ -6,6 +6,7 @@
  * - 权限：不含任何审批 / 合并主分支能力；task_review_decision 只能验收 reviewer=manager 的任务；
  *   ask_boss 只挂给岗位有 ask_boss 权限的主管（公司模型修订 §5）；
  * - 第 6 个原语 task_answer：带知识库 / 章程依据代答员工的澄清问题，无依据不得代答（§7.3）。
+ * - task_diff：只读查看本计划任务的实际改动；有改动的任务必须看过当前版本才能 approve（规格 20261226）。
  * - 无状态模式：每个 HTTP 请求新建一个 Server 实例，不维护 MCP 会话。
  */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -13,12 +14,12 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
 import { z } from 'zod';
 
 import { NotFoundError } from '../domain/workflow.ts';
-import { CommandInvalidError, CommandRejectedError, type Orchestrator } from '../runtime/orchestrator.ts';
+import { CommandInvalidError, CommandRejectedError, type McpGrant, type Orchestrator } from '../runtime/orchestrator.ts';
 import { wrapUntrusted } from '../runtime/prompts.ts';
 import { AnswersSchema } from '../company/questions.ts';
 
 /** 主管轮次挂载的工具（ask_boss 另按岗位权限挂载）：控制台「能力」页展示用 */
-export const MANAGER_MCP_TOOLS = ['roster_list', 'plan_propose', 'task_inspect', 'task_review_decision', 'kb_search', 'task_answer'] as const;
+export const MANAGER_MCP_TOOLS = ['roster_list', 'plan_propose', 'task_inspect', 'task_diff', 'task_review_decision', 'kb_search', 'task_answer'] as const;
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
 
@@ -35,7 +36,8 @@ async function guarded(fn: () => Promise<unknown>): Promise<ToolResult> {
   }
 }
 
-function buildServer(orch: Orchestrator, planId: string): McpServer {
+function buildServer(orch: Orchestrator, grant: McpGrant): McpServer {
+  const { planId } = grant;
   const server = new McpServer({ name: 'xkeel', version: '0.1.0' });
   const perms = orch.managerPermissions(planId);
 
@@ -92,6 +94,20 @@ function buildServer(orch: Orchestrator, planId: string): McpServer {
   );
 
   server.registerTool(
+    'task_diff',
+    {
+      description:
+        '查看任务的实际改动（只读）。不带 path：返回 head、文件清单和看不了内容的文件；带 path：分段返回该文件的改动，每行前面是旧行号和新行号。next_offset 不为 null 时，用它作为 offset 继续读。',
+      inputSchema: { task_id: z.uuid(), path: z.string().min(1).max(4096).optional(), offset: z.number().int().min(0).default(0) },
+    },
+    (args) =>
+      guarded(async () => {
+        const r = await orch.managerTaskDiff(grant, args.task_id, args.path, args.offset);
+        return { ...r, content: wrapUntrusted(r.content) };
+      }),
+  );
+
+  server.registerTool(
     'task_review_decision',
     {
       description: '验收出口：approve 由 Daemon 合并进集成分支；request_changes 附反馈打回原员工（受重做上限约束）；escalate_boss 升级老板。',
@@ -99,11 +115,33 @@ function buildServer(orch: Orchestrator, planId: string): McpServer {
         task_id: z.uuid(),
         decision: z.enum(['approve', 'request_changes', 'escalate_boss']),
         feedback: z.string().max(20_000).default(''),
+        head: z.string().regex(/^[0-9a-f]{40,64}$/).optional().describe('task_diff 返回的 head；有改动时 approve 必填，带 comments 时也必填'),
+        comments: z
+          .array(
+            z.object({
+              path: z.string().min(1).max(1000),
+              side: z.enum(['new', 'old']).default('new').describe('new = 改后的行号；old = 被删除的行，用旧行号'),
+              line: z.number().int().min(1),
+              end_line: z.number().int().min(1).optional(),
+              body: z.string().trim().min(1).max(5000),
+            }),
+          )
+          .max(50)
+          .default([])
+          .describe('只用于 request_changes：指到具体行的意见'),
       },
     },
     (args) =>
       guarded(async () => {
-        const t = await orch.reviewDecision(args.task_id, args.decision, args.feedback, { kind: 'manager', planId });
+        const t = await orch.reviewDecision(
+          args.task_id,
+          args.decision,
+          args.feedback,
+          { kind: 'manager', planId, grant },
+          args.head || args.comments.length
+            ? { head: args.head ?? '', comments: args.comments.map((c) => ({ path: c.path, side: c.side, line: c.line, endLine: c.end_line, body: c.body })) }
+            : undefined,
+        );
         return { task_id: t.id, state: t.state, rework_count: t.ctx.reworkCount };
       }),
   );
@@ -166,7 +204,7 @@ export async function handleManagerMcp(orch: Orchestrator, req: Request): Promis
   const auth = req.headers.get('authorization');
   const grant = auth?.startsWith('Bearer ') ? orch.grantFor(auth.slice(7)) : null;
   if (!grant) return Response.json({ error: 'invalid_turn_token' }, { status: 401 });
-  const server = buildServer(orch, grant.planId);
+  const server = buildServer(orch, grant);
   const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
   await server.connect(transport);
   try {

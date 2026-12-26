@@ -126,13 +126,13 @@ export async function taskRange(repo: string, planId: string, taskId: string): P
 }
 
 /** 任务 diff 的文件列表与头信息；任务分支或集成分支不存在时返回 null */
-export async function taskDiff(repo: string, planId: string, taskId: string): Promise<TaskDiff | null> {
+export async function taskDiff(repo: string, planId: string, taskId: string, maxFiles = 300): Promise<TaskDiff | null> {
   const range = await taskRange(repo, planId, taskId);
   if (!range) return null;
   const { base, head } = range;
   const out = (await runGit(['diff', '--numstat', '-z', '-M', '--no-ext-diff', base, head], { cwd: repo })).stdout;
   const files = parseNumstatZFull(out)
-    .slice(0, 300)
+    .slice(0, maxFiles)
     .map((f) => {
       const binary = f.added === null || f.deleted === null;
       return { ...f, binary, tooLarge: !binary && (f.added ?? 0) + (f.deleted ?? 0) > DIFF_FILE_MAX_LINES };
@@ -147,6 +147,29 @@ export async function fileHunks(repo: string, diff: TaskDiff, file: DiffFileEntr
   const out = (await runGit(['diff', '--no-color', '--no-ext-diff', '-M', `-U${context}`, from, to, '--', ...paths], { cwd: repo })).stdout;
   if (Buffer.byteLength(out) > DIFF_FILE_MAX_BYTES) return null;
   return parseUnifiedDiff(out);
+}
+
+/** 给主管 / 审查员分段阅读的文本；行首是旧行号与新行号，过长的行截断 */
+export const DIFF_PAGE_LINES = 400;
+export const DIFF_PAGE_CHARS = 60_000;
+const DIFF_LINE_CHARS = 1000;
+
+export function renderHunks(hunks: readonly DiffHunk[]): string[] {
+  const sign = { add: '+', del: '-', ctx: ' ' } as const;
+  const no = (n: number | null): string => String(n ?? '').padStart(5);
+  return hunks.flatMap((h) => [
+    h.header.slice(0, DIFF_LINE_CHARS),
+    ...h.lines.map((l) => `${no(l.old)} ${no(l.new)} ${sign[l.kind]}${l.text.length > DIFF_LINE_CHARS ? `${l.text.slice(0, DIFF_LINE_CHARS)}…（本行过长，已截断）` : l.text}`),
+  ]);
+}
+
+export function pageLines(lines: readonly string[], offset: number): { content: string; total: number; next: number | null } {
+  let end = offset;
+  for (let size = 0; end < lines.length && end - offset < DIFF_PAGE_LINES; end++) {
+    size += (lines[end] as string).length + 1;
+    if (size > DIFF_PAGE_CHARS && end > offset) break;
+  }
+  return { content: lines.slice(offset, end).join('\n'), total: lines.length, next: end < lines.length ? end : null };
 }
 
 export interface ReviewCommentInput {

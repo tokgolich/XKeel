@@ -52,6 +52,11 @@ async function mcp(spec: TurnSpec, name: string, args: Record<string, unknown> =
     await client.close();
   }
 }
+/** 先看改动再通过 */
+const approve = async (spec: TurnSpec, taskId: string) => {
+  const head = JSON.parse((await mcp(spec, 'task_diff', { task_id: taskId })).text).head as string;
+  return mcp(spec, 'task_review_decision', { task_id: taskId, decision: 'approve', head });
+};
 const manager = (run: (spec: TurnSpec) => Promise<void>): StubScript =>
   ({ steps: [{ run }, { emit: { type: 'completed', finalText: '好', result: { status: 'completed', summary: '好', changed_files: [], verification_notes: '', open_questions: [] } } }] }) as StubScript;
 
@@ -289,11 +294,11 @@ describe('越界强制拦截', () => {
         const tasks = b.d.store.listTasks(planId);
         const bad = tasks.find((t) => b.d.store.scopeWaiting(t));
         const good = tasks.find((t) => t.state === 'REVIEWING' && !b.d.store.scopeWaiting(t));
-        if (bad) early = await mcp(spec, 'task_review_decision', { task_id: bad.id, decision: 'approve' });
-        if (good) await mcp(spec, 'task_review_decision', { task_id: good.id, decision: 'approve' });
+        if (bad) early = await approve(spec, bad.id);
+        if (good) await approve(spec, good.id);
       }),
       manager(async (spec) => {
-        const r = await mcp(spec, 'task_review_decision', { task_id: taskId, decision: 'approve' });
+        const r = await approve(spec, taskId);
         assert.equal(r.isError, false, r.text);
       }),
       manager(async () => undefined),

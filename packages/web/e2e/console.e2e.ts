@@ -98,7 +98,8 @@ const chiefTurn = (): StubScript => ({
             await call(c, 'plan_propose', { summary: '一个任务', tasks: [{ key: 'home', title: '写首页', brief: '写 index.html', employee: 'dev' }] });
           }
           for (const t of tasks.filter((x) => x.state === 'REVIEWING' && x.ctx.reviewer === 'manager')) {
-            await call(c, 'task_review_decision', { task_id: t.id, decision: 'approve' });
+            const { head } = await call(c, 'task_diff', { task_id: t.id });
+            await call(c, 'task_review_decision', { task_id: t.id, decision: 'approve', head });
           }
         });
       },

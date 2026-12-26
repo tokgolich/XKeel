@@ -61,9 +61,12 @@ import {
   fileHunks,
   formatReviewFeedback,
   outdatedFlags,
+  pageLines,
+  renderHunks,
   resolveComments,
   ReviewCommentError,
   taskDiff,
+  type DiffFileEntry,
   type DiffHunk,
   type ResolvedComment,
   type ReviewCommentInput,
@@ -105,6 +108,7 @@ import {
   type TaskPhase,
   type TurnPurpose,
 } from './audit.ts';
+import { buildHandoff, type Handoff } from './handoff.ts';
 import { readTaskScope, SCOPE_FILES_SAMPLE, type TaskScope } from './scope-gate.ts';
 import { detectParallelPathConflicts, normalizeOwnedPath, type PathConflictWarning } from './path-conflict.ts';
 import { buildEmployeePrompt, buildManagerPrompt, promptTemplateHash, type ColdStartRecoveryContext } from './prompts.ts';
@@ -654,6 +658,8 @@ interface ManagerState {
 export interface McpGrant {
   readonly planId: string;
   readonly turnId: string;
+  /** 本轮用 task_diff 看过清单的交付（`任务 id:head`） */
+  readonly seenDiffs: Set<string>;
 }
 
 export interface ConcurrencySnapshot {
@@ -2798,7 +2804,7 @@ export class Orchestrator {
     taskId: string,
     decision: 'approve' | 'request_changes' | 'escalate_boss',
     feedback: string,
-    by: { kind: 'boss' } | { kind: 'manager'; planId: string },
+    by: { kind: 'boss' } | { kind: 'manager'; planId: string; grant: McpGrant },
     lines?: { head: string; comments: readonly ReviewCommentInput[] },
     reasonCode?: ReasonCode,
   ): Promise<TaskRow> {
@@ -2813,7 +2819,6 @@ export class Orchestrator {
       if (task.state !== 'REVIEWING') throw new CommandRejectedError(`任务当前状态为 ${task.state}，不在待验收状态`);
 
       if (lines?.comments.length && decision !== 'request_changes') throw new CommandInvalidError('只有「要求修改」可以带逐行批注');
-      if (lines?.comments.length && by.kind !== 'boss') throw new CommandInvalidError('逐行批注目前只开放给你');
 
       if (decision === 'approve') {
         const plan = this.plan(task.planId);
@@ -2822,6 +2827,7 @@ export class Orchestrator {
           throw new CommandRejectedError(`计划已因安全事后核对异常冻结，禁止批准合并到集成分支：${plan.frozenReason}`);
         }
         if (!plan.integrationPath) throw new CommandRejectedError('集成分支尚未创建');
+        if (by.kind === 'manager') await this.assertDiffSeen(task, by.grant, lines?.head);
         await this.assertInScope(task.id);
         const merged = await mergeTaskIntoIntegration(plan.integrationPath, task.id, task.title, this.gitWriteCtx(plan.projectId));
         this.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.merge', payload: { by: by.kind, ...merged } });
@@ -2839,7 +2845,7 @@ export class Orchestrator {
           ({ resolved, head } = await this.resolveReviewComments(task, lines?.head ?? '', comments));
           note = formatReviewFeedback({ who, round, feedback, comments: resolved, head });
         }
-        if (by.kind === 'boss') {
+        if (by.kind === 'boss' || comments.length) {
           // 批注历史（设计 §3.3）：不加表，事件只追加
           this.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.review_comments', payload: { planId: task.planId, round, by: by.kind, head, feedback, comments: resolved } });
         }
@@ -2891,6 +2897,56 @@ export class Orchestrator {
     const file = diff.files.find((f) => f.path === path);
     if (!file) throw new NotFoundError('文件', path);
     return { ...diff, hunks: await fileHunks(repo, diff, file) };
+  }
+
+  /** 主管只读查看本计划任务的改动；读过清单才记为“看过”，approve 时核对 */
+  async managerTaskDiff(
+    grant: McpGrant,
+    taskId: string,
+    path: string | undefined,
+    offset: number,
+  ): Promise<{ head: string | null; content: string; total_lines: number; next_offset: number | null; unreadable: Array<{ path: string; reason: string }> }> {
+    const task = this.task(taskId);
+    if (task.planId !== grant.planId) throw new CommandRejectedError('只能查看本计划内的任务');
+    const repo = this.repoOf(task);
+    const diff = await taskDiff(repo, task.planId, task.id, Infinity);
+    if (!diff) return { head: null, content: '（这个任务还没有任何改动）', total_lines: 0, next_offset: null, unreadable: [] };
+    const reasonOf = (f: DiffFileEntry): string | null => (f.binary ? '二进制文件' : f.tooLarge ? '改动过大' : null);
+    if (path === undefined) {
+      const page = pageLines(
+        diff.files.map((f) => `${f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}  +${f.added ?? '?'} -${f.deleted ?? '?'}${reasonOf(f) ? `  （看不了内容：${reasonOf(f)}）` : ''}`),
+        offset,
+      );
+      grant.seenDiffs.add(`${taskId}:${diff.head}`);
+      const unreadable = diff.files.flatMap((f) => (reasonOf(f) ? [{ path: f.path, reason: reasonOf(f) as string }] : [])).slice(0, 100);
+      return { head: diff.head, content: page.content || '（没有改动文件）', total_lines: page.total, next_offset: page.next, unreadable };
+    }
+    const file = diff.files.find((f) => f.path === path);
+    if (!file) throw new CommandInvalidError(`文件不在本次改动里：${path}`);
+    const hunks = await fileHunks(repo, diff, file);
+    if (!hunks) return { head: diff.head, content: '（看不了内容）', total_lines: 0, next_offset: null, unreadable: [{ path, reason: reasonOf(file) ?? '改动过大' }] };
+    const page = pageLines(renderHunks(hunks), offset);
+    return { head: diff.head, content: page.content || '（只改了文件名或权限）', total_lines: page.total, next_offset: page.next, unreadable: [] };
+  }
+
+  /** 主管通过有改动的任务前，必须在本轮看过当前这个版本 */
+  private async assertDiffSeen(task: TaskRow, grant: McpGrant, head: string | undefined): Promise<void> {
+    const diff = await taskDiff(this.repoOf(task), task.planId, task.id, 1);
+    if (!diff?.files.length) return;
+    if (!head) throw new CommandInvalidError('approve 要带上 head：请先用 task_diff 查看改动');
+    if (head !== diff.head) throw new CommandRejectedError('交付在你查看之后又变了，请重新用 task_diff 查看');
+    if (!grant.seenDiffs.has(`${task.id}:${head}`)) throw new CommandRejectedError('你本轮还没有用 task_diff 看过这次交付，看过才能 approve');
+  }
+
+  /** 上游成果；续接会话时，内容和上次附上的相同就不重复 */
+  private handoffOf(task: TaskRow, resumed: boolean): Handoff | null {
+    const upstream = task.dependsOn.flatMap((d) => this.store.getTask(d) ?? []);
+    const handoff = buildHandoff(this.plan(task.planId), upstream);
+    if (!handoff) return null;
+    const last = this.store.listEntityEventsOfType('task', task.id, 'task.handoff').at(-1)?.payload as { version?: string } | undefined;
+    if (resumed && last?.version === handoff.version) return null;
+    this.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.handoff', payload: { version: handoff.version, upstream: handoff.upstream } });
+    return handoff;
   }
 
   /** 校验批注针对当前 HEAD、落在 diff 行上，并由服务端截取原代码 */
@@ -3076,6 +3132,7 @@ export class Orchestrator {
     pending_note: string | null;
     boss_overrides: ReadonlyArray<{ at: string; note: string }>;
     persona: string;
+    handoff: string | null;
   }> {
     return this.lock(() => {
       const task = this.task(taskId);
@@ -3126,6 +3183,7 @@ export class Orchestrator {
         pending_note: pendingNote,
         boss_overrides: this.store.listBossOverrides(plan.id, task.id).map((o) => ({ at: o.createdAt, note: o.note })),
         persona: profileBlock(this.config.companyDir, emp.id),
+        handoff: this.handoffOf(task, false)?.text ?? null,
       };
     });
   }
@@ -4017,6 +4075,7 @@ export class Orchestrator {
         overrides: this.store.listBossOverrides(plan.id, taskId),
         resumed,
         profile: resumed ? '' : profileBlock(this.config.companyDir, emp.id),
+        handoff: this.handoffOf(freshTask, resumed)?.text,
         ...(coldStartContext ? { coldStartRecovery: coldStartContext } : {}),
       });
 
@@ -4485,7 +4544,7 @@ export class Orchestrator {
     m.summary = false;
     const turnId = randomUUID();
     const token = randomBytes(32).toString('base64url');
-    this.mcpGrants.set(token, { planId: plan.id, turnId });
+    this.mcpGrants.set(token, { planId: plan.id, turnId, seenDiffs: new Set() });
     this.store.patchPlan(plan.id, { managerWakes: plan.managerWakes + 1 });
 
     const prompt = buildManagerPrompt({
@@ -4497,6 +4556,7 @@ export class Orchestrator {
       summary,
       canAskBoss: this.managerPermissions(plan.id).has('ask_boss'),
       profile: profileBlock(this.config.companyDir, manager.id),
+      waitingScope: new Set(this.store.listTasks(plan.id).filter((t) => this.store.scopeWaiting(t)).map((t) => t.id)),
     });
     const audit = this.auditForProject(plan.projectId);
     const anchor = audit.level !== 'off' ? this.anchor() : null;
