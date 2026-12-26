@@ -114,6 +114,18 @@ import { detectParallelPathConflicts, normalizeOwnedPath, type PathConflictWarni
 import { buildEmployeePrompt, buildManagerPrompt, promptTemplateHash, type ColdStartRecoveryContext } from './prompts.ts';
 import type { RawLog } from './raw-log.ts';
 import {
+  buildReviewPrompt,
+  openBlocking,
+  reviewNote,
+  reviewReasons,
+  reviewSuspicions,
+  reviewView,
+  type ReviewFinding,
+  type ReviewStarted,
+  type ReviewStatus,
+  type ReviewView,
+} from './review.ts';
+import {
   readMacPowerStatus,
   runReadinessCheck,
   type ReadinessAdapterCheck,
@@ -495,6 +507,8 @@ export interface OrchestratorLimits {
   /** 单轮墙钟（主管与员工，默认 30 分钟；不含审批等待） */
   readonly turnTimeoutMs: number;
   readonly verifyTimeoutMs: number;
+  /** 单次独立审查的上限（默认 10 分钟） */
+  readonly reviewTimeoutMs: number;
   readonly setupTimeoutMs: number;
   /** 审批等待上限（默认 15 分钟，超时自动 deny） */
   readonly approvalWaitMs: number;
@@ -522,6 +536,7 @@ export const DEFAULT_LIMITS: OrchestratorLimits = {
   maxManagerWakes: 20,
   turnTimeoutMs: 30 * 60_000,
   verifyTimeoutMs: 10 * 60_000,
+  reviewTimeoutMs: 10 * 60_000,
   setupTimeoutMs: 10 * 60_000,
   approvalWaitMs: 15 * 60_000,
   managerDebounceMs: 3_000,
@@ -660,6 +675,21 @@ export interface McpGrant {
   readonly turnId: string;
   /** 本轮用 task_diff 看过清单的交付（`任务 id:head`） */
   readonly seenDiffs: Set<string>;
+}
+
+export interface ReviewGrant {
+  readonly taskId: string;
+  readonly token: string;
+}
+
+/** 进行中或排队中的审查；`turn` 为 null 表示还在等并发槽 */
+interface ReviewRun {
+  readonly taskId: string;
+  readonly started: ReviewStarted;
+  readonly reviewer: EmployeeConfig;
+  readonly adapter: AgentRuntimeAdapter;
+  readonly errors: string[];
+  turn: { readonly turnId: string; readonly token: string; readonly clock: WallClock; readonly meter: UsageMeter; submitted: ReviewFinding[] | null } | null;
 }
 
 export interface ConcurrencySnapshot {
@@ -805,6 +835,7 @@ export class Orchestrator {
   private readonly managerQueue: string[] = [];
   private readonly mcpGrants = new Map<string, McpGrant>();
   private readonly adapterFailures = new Map<string, number>();
+  private readonly reviews = new Map<string, ReviewRun>();
   private readonly offlineAdapters = new Set<string>();
   /** 适配器统一限流冷却截止时间戳（ms）：员工与主管共用 */
   private readonly adapterCooldownUntil = new Map<string, number>();
@@ -1026,6 +1057,7 @@ export class Orchestrator {
 
     await this.lock(async () => {
       for (const t of this.employeeTurns.values()) await this.detachEmployeeTurn(t);
+      for (const run of [...this.reviews.values()]) await this.stopReview(run);
       for (const m of this.managers.values()) if (m.running) await this.detachManagerTurn(m.running);
     });
     await Promise.allSettled([...this.background]);
@@ -1755,7 +1787,7 @@ export class Orchestrator {
         continue;
       }
       if (t.state === 'COMPLETED') {
-        const suspicions = evidenceSuspicions(t);
+        const suspicions = this.suspicionsOf(t);
         const verifyOk = extractVerifyOk(t.verify);
         includedTasks.push({
           id: t.id,
@@ -1771,6 +1803,8 @@ export class Orchestrator {
         } else if (verifyOk === null && project.verify_cmd) {
           unverifiedReasons.push(`任务「${t.title}」尚未完成 verify_cmd 基线验证`);
         }
+        const accepted = this.reviewOf(t)?.findings.filter((f) => f.dismissed).length ?? 0;
+        if (accepted) unverifiedReasons.push(`任务「${t.title}」有 ${accepted} 个审查指出的问题，主控 Bot 判断可以接受，请看它写的理由`);
         if (suspicions.length > 0) {
           unverifiedReasons.push(`任务「${t.title}」存在 ${suspicions.length} 条 Daemon 核对疑点：${suspicions[0]}`);
         }
@@ -2124,6 +2158,9 @@ export class Orchestrator {
     const beforeState = this.store.getTask(taskId)?.state ?? null;
     const r = this.workflow.transitionTask(taskId, event);
     if (beforeState !== r.row.state) {
+      // 取消、中断等：审查进程不能留在后台
+      const review = beforeState === 'VERIFYING' ? this.reviews.get(taskId) : undefined;
+      if (review) await this.stopReview(review);
       this.onTaskPhaseChanged(r.row.planId, taskId, r.row.state);
       if (event.type === 'VERIFY_FAILED') this.nextTurnPurpose.set(taskId, 'verify_repair');
       else if (event.type === 'REVIEW_CHANGES_REQUESTED' || event.type === 'STALE_REDO') this.nextTurnPurpose.set(taskId, 'review_rework');
@@ -2548,7 +2585,7 @@ export class Orchestrator {
 
   private acceptRisks(task: TaskRow, verifyCmd: string | undefined): boolean {
     const ok = extractVerifyOk(task.verify);
-    return ok === false || (ok === null && !!verifyCmd) || evidenceSuspicions(task).length > 0 || task.sandboxDenials.length > 0;
+    return ok === false || (ok === null && !!verifyCmd) || this.suspicionsOf(task).length > 0 || task.sandboxDenials.length > 0;
   }
 
   /**
@@ -2807,6 +2844,7 @@ export class Orchestrator {
     by: { kind: 'boss' } | { kind: 'manager'; planId: string; grant: McpGrant },
     lines?: { head: string; comments: readonly ReviewCommentInput[] },
     reasonCode?: ReasonCode,
+    dismissals: ReadonlyArray<{ id: string; reason: string }> = [],
   ): Promise<TaskRow> {
     return this.lock(async () => {
       const task = this.task(taskId);
@@ -2829,6 +2867,7 @@ export class Orchestrator {
         if (!plan.integrationPath) throw new CommandRejectedError('集成分支尚未创建');
         if (by.kind === 'manager') await this.assertDiffSeen(task, by.grant, lines?.head);
         await this.assertInScope(task.id);
+        if (by.kind === 'manager') this.dismissFindings(task, dismissals);
         const merged = await mergeTaskIntoIntegration(plan.integrationPath, task.id, task.title, this.gitWriteCtx(plan.projectId));
         this.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.merge', payload: { by: by.kind, ...merged } });
         return this.taskEventLocked(task.id, { type: merged.ok ? 'REVIEW_APPROVED_MERGED' : 'REVIEW_APPROVED_CONFLICT' });
@@ -2900,14 +2939,20 @@ export class Orchestrator {
   }
 
   /** 主管只读查看本计划任务的改动；读过清单才记为“看过”，approve 时核对 */
-  async managerTaskDiff(
-    grant: McpGrant,
+  async managerTaskDiff(grant: McpGrant, taskId: string, path: string | undefined, offset: number): ReturnType<Orchestrator['readDiffPage']> {
+    if (this.task(taskId).planId !== grant.planId) throw new CommandRejectedError('只能查看本计划内的任务');
+    const page = await this.readDiffPage(taskId, path, offset);
+    if (path === undefined && page.head) grant.seenDiffs.add(`${taskId}:${page.head}`);
+    return page;
+  }
+
+  /** 分段读取任务改动（主管与审查员共用） */
+  async readDiffPage(
     taskId: string,
     path: string | undefined,
     offset: number,
   ): Promise<{ head: string | null; content: string; total_lines: number; next_offset: number | null; unreadable: Array<{ path: string; reason: string }> }> {
     const task = this.task(taskId);
-    if (task.planId !== grant.planId) throw new CommandRejectedError('只能查看本计划内的任务');
     const repo = this.repoOf(task);
     const diff = await taskDiff(repo, task.planId, task.id, Infinity);
     if (!diff) return { head: null, content: '（这个任务还没有任何改动）', total_lines: 0, next_offset: null, unreadable: [] };
@@ -2917,7 +2962,6 @@ export class Orchestrator {
         diff.files.map((f) => `${f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}  +${f.added ?? '?'} -${f.deleted ?? '?'}${reasonOf(f) ? `  （看不了内容：${reasonOf(f)}）` : ''}`),
         offset,
       );
-      grant.seenDiffs.add(`${taskId}:${diff.head}`);
       const unreadable = diff.files.flatMap((f) => (reasonOf(f) ? [{ path: f.path, reason: reasonOf(f) as string }] : [])).slice(0, 100);
       return { head: diff.head, content: page.content || '（没有改动文件）', total_lines: page.total, next_offset: page.next, unreadable };
     }
@@ -3269,7 +3313,8 @@ export class Orchestrator {
         diff_stat: task.diffStat,
         verify: task.verify,
         employee_result: task.result,
-        suspicions: evidenceSuspicions(task),
+        suspicions: this.suspicionsOf(task),
+        review: this.reviewOf(task),
         scope: { status: scope.status, declared: scope.declared, outside: scope.files.slice(0, SCOPE_FILES_SAMPLE), outside_count: scope.files.length },
       };
     });
@@ -3411,6 +3456,7 @@ export class Orchestrator {
       do {
         this.repump = false;
         this.pumpManagers();
+        this.pumpReviews();
         this.pumpEmployees();
       } while (this.repump);
     } finally {
@@ -4405,6 +4451,7 @@ export class Orchestrator {
             await this.taskEventLocked(taskId, { type: 'VERIFY_FAILED' });
             return;
           }
+          if (await this.requestReview(taskId)) return;
           await this.taskEventLocked(taskId, { type: 'VERIFY_PASSED' });
         } else {
           this.captureSandboxDenials(taskId, String(verify.output ?? verify.error ?? ''));
@@ -4416,6 +4463,318 @@ export class Orchestrator {
         }
       });
     });
+  }
+
+  // ───────────────────────── 独立审查（规格 20261226-trusted-handoff-review） ─────────────────────────
+
+  reviewOf(task: TaskRow): ReviewView | null {
+    return reviewView(task, this.store.listReviewEvents(task.id));
+  }
+
+  /** 交给验收人的全部疑点：客观核对 + 审查没做、没做完或还有必须修的问题 */
+  suspicionsOf(task: TaskRow): string[] {
+    return [...evidenceSuspicions(task), ...reviewSuspicions(this.reviewOf(task))];
+  }
+
+  reviewGrantFor(token: string): ReviewGrant | null {
+    for (const run of this.reviews.values()) if (run.turn?.token === token) return { taskId: run.taskId, token };
+    return null;
+  }
+
+  /** 主管通过前，未解决的必须修问题要逐条写理由 */
+  private dismissFindings(task: TaskRow, dismissals: ReadonlyArray<{ id: string; reason: string }>): void {
+    const open = openBlocking(this.reviewOf(task));
+    if (!open.length) return;
+    const given = new Map(dismissals.map((d) => [d.id, d.reason.trim()]));
+    const missing = open.filter((f) => !given.get(f.id));
+    if (missing.length) throw new CommandRejectedError(`独立审查还有必须修的问题没有处理：${missing.map((f) => f.id).join('、')}。请 request_changes，或在 dismissals 里逐条写明为什么可以接受`);
+    this.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.review_dismissed', payload: { by: 'manager', items: open.map((f) => ({ id: f.id, reason: given.get(f.id) })) } });
+  }
+
+  private recordReview(taskId: string, r: { status: ReviewStatus; round: number; head: string | null; reviewer?: ReviewStarted['reviewer'] | null; reasons: readonly string[]; findings?: readonly ReviewFinding[]; note?: string }): void {
+    this.store.appendEvent({
+      entityType: 'task',
+      entityId: taskId,
+      type: 'task.review_finished',
+      payload: { status: r.status, round: r.round, head: r.head, reviewer: r.reviewer ?? null, reasons: r.reasons, findings: r.findings ?? [], note: r.note ?? null },
+    });
+  }
+
+  /** 测试与范围检查之后：需要审查就排队并返回 true，由审查收尾时推进任务 */
+  private async requestReview(taskId: string): Promise<boolean> {
+    const task = this.task(taskId);
+    const plan = this.plan(task.planId);
+    const project = this.project(plan);
+    const cfg = project.review;
+    if (!cfg) return false;
+    const events = this.store.listReviewEvents(taskId);
+    const done = events.filter((e) => e.type === 'task.review_started').reduce((n, e) => Math.max(n, (e.payload as ReviewStarted).round), 0);
+    const round = done + 1;
+    let head: string | null = null;
+    let reasons: string[] = [];
+    try {
+      const diff = await taskDiff(project.repo, plan.id, taskId, Infinity);
+      if (!diff?.files.length) return false;
+      head = diff.head;
+      const deleted = (await runSafeGit(['diff', '--name-only', '-z', '--no-renames', '--diff-filter=D', diff.base, diff.head], { cwd: project.repo })).stdout.split('\0').filter(Boolean);
+      reasons = reviewReasons({ files: diff.files, deleted, verifyConfigured: !!project.verify_cmd, suspicions: evidenceSuspicions(task).length + task.sandboxDenials.length });
+      if (cfg.when === 'always') reasons.unshift('项目设置为每次都审查');
+    } catch (e) {
+      this.recordReview(taskId, { status: 'incomplete', round, head, reasons, note: `读不到改动：${e instanceof Error ? e.message : String(e)}`.slice(0, 300) });
+      return false;
+    }
+    if (!reasons.length) {
+      this.recordReview(taskId, { status: 'not_needed', round: done, head, reasons });
+      return false;
+    }
+    if (done >= cfg.max_rounds) {
+      this.recordReview(taskId, { status: 'skipped', round: done, head, reasons, note: `已经审过 ${done} 次，达到上限` });
+      return false;
+    }
+    const picked = this.pickReviewer(task, cfg.by);
+    if ('why' in picked) {
+      this.recordReview(taskId, { status: picked.limited ? 'incomplete' : 'skipped', round: done, head, reasons, note: picked.why });
+      return false;
+    }
+    this.enqueueReview(taskId, { round, head: head as string, reviewer: { id: picked.reviewer.id, name: picked.reviewer.name, adapter: picked.reviewer.adapter }, reasons }, picked);
+    return true;
+  }
+
+  /** 第一个与执行者工具不同且可用的审查员；不会退而用同一款工具 */
+  private pickReviewer(task: TaskRow, by: readonly string[]): { reviewer: EmployeeConfig; adapter: AgentRuntimeAdapter } | { why: string; limited: boolean } {
+    const worker = (task.employeeSnapshot as EmployeeConfig | null)?.adapter ?? (task.employeeId ? this.config.snapshot.employees.get(task.employeeId)?.adapter : undefined);
+    const tool = (adapter: string): string => adapter.replace(/^mcp-/, '');
+    const why: string[] = [];
+    let limited = false;
+    for (const id of by) {
+      const e = this.config.snapshot.employees.get(id);
+      const adapter = e && !isExternalMcpAdapter(e.adapter) ? this.adapters.get(e.adapter) : undefined;
+      if (!e || e.archived) why.push(`${id} 不存在或已归档`);
+      else if (worker && tool(e.adapter) === tool(worker)) why.push(`${e.name} 和执行者用的是同一款工具`);
+      else if (!adapter || this.offlineAdapters.has(e.adapter)) why.push(`${e.name} 的工具不可用`);
+      else if (this.isAdapterCoolingDown(e.adapter)) {
+        limited = true;
+        why.push(`${e.name} 的工具正在限流`);
+      } else return { reviewer: e, adapter };
+    }
+    return { why: `没有可用的审查员：${why.join('；')}`, limited };
+  }
+
+  private enqueueReview(taskId: string, started: ReviewStarted, picked: { reviewer: EmployeeConfig; adapter: AgentRuntimeAdapter }): void {
+    this.store.appendEvent({ entityType: 'task', entityId: taskId, type: 'task.review_started', payload: started });
+    this.reviews.set(taskId, { taskId, started, reviewer: picked.reviewer, adapter: picked.adapter, errors: [], turn: null });
+    this.pump();
+  }
+
+  private pumpReviews(): void {
+    for (const run of this.reviews.values()) {
+      if (run.turn) continue;
+      const plan = this.plan(this.task(run.taskId).planId);
+      if (plan.frozenReason !== null) continue;
+      const stop = this.isOvernightDeadlineReached(plan)
+        ? '已到过夜截止时间'
+        : this.offlineAdapters.has(run.reviewer.adapter)
+          ? `${run.reviewer.name} 的工具不可用`
+          : this.isAdapterCoolingDown(run.reviewer.adapter)
+            ? `${run.reviewer.name} 的工具正在限流`
+            : null;
+      if (stop) {
+        // pump 是同步的；收尾要 await，放到下一个锁周期
+        void this.lock(() => (this.reviews.get(run.taskId) === run && !run.turn ? this.finishReview(run, { status: 'incomplete', note: stop }) : undefined));
+        continue;
+      }
+      if (this.slots.tryAcquire(run.reviewer.adapter)) this.startReviewTurn(run);
+    }
+  }
+
+  private startReviewTurn(run: ReviewRun): void {
+    const task = this.task(run.taskId);
+    const plan = this.plan(task.planId);
+    const { reviewer, adapter, taskId } = run;
+    const turnId = randomUUID();
+    const audit = this.auditForProject(plan.projectId);
+    const verify = task.verify as { passed?: boolean; skipped?: boolean } | null;
+    const previous = this.store
+      .listReviewEvents(taskId)
+      .filter((e) => e.type === 'task.review_finished')
+      .flatMap((e) => (e.payload as unknown as ReviewView).findings)
+      .filter((f) => f.severity === 'blocking');
+    const turn: NonNullable<ReviewRun['turn']> = {
+      turnId,
+      token: randomBytes(32).toString('base64url'),
+      submitted: null,
+      meter: new UsageMeter(this.store, { turnId, kind: 'reviewer', adapter: reviewer.adapter, model: reviewer.model ?? null, employeeId: reviewer.id, projectId: plan.projectId, planId: plan.id, taskId }, { now: this.now }),
+      clock: new WallClock(this.limits.reviewTimeoutMs, () => {
+        void this.lock(() => {
+          if (run.turn !== turn) return;
+          turn.meter.mark('timeout');
+          return this.endReviewTurn(run, { error: `超过 ${Math.round(this.limits.reviewTimeoutMs / 60_000)} 分钟没有完成`, retry: false });
+        });
+      }),
+    };
+    run.turn = turn;
+    turn.clock.start();
+    this.spawn(`review ${taskId}`, async () => {
+      let outcome: { error: string | null; retry: boolean } = { error: '审查中途断开', retry: true };
+      try {
+        const handle = await adapter.startTurn({
+          turnId,
+          cwd: task.worktreePath as string,
+          env: {},
+          prompt: buildReviewPrompt({ task, head: run.started.head, reasons: run.started.reasons, verify: verify?.skipped ? '项目没有配置测试' : verify?.passed ? '已通过' : '未通过', previous }),
+          ...(reviewer.model ? { model: reviewer.model } : {}),
+          ...(reviewer.effort ? { effort: reviewer.effort } : {}),
+          mcpServers: [{ name: 'xkeel', url: this.mcpUrl(), bearer: turn.token }],
+          // 与主管轮次相同：物理只读 + 默认沙箱，不受项目无沙箱授权影响
+          mode: 'manager',
+          executionMode: 'guarded',
+          recordRawLog: audit.recordRawLog,
+          wallClockMs: this.limits.reviewTimeoutMs,
+        });
+        if (run.turn !== turn) {
+          await adapter.cancel(turnId).catch(() => undefined);
+          return;
+        }
+        const pgid = resolveTurnPgid(handle, adapter, turnId);
+        const ident = pgid === null ? null : await this.procControl.inspect(pgid).catch(() => null);
+        if (pgid !== null && ident && run.turn === turn) this.store.setTaskActiveProcess(taskId, { pgid, startedAt: ident.startedAt, cmdSig: cmdSigOf(ident.command) });
+        for await (const ev of handle.events) {
+          turn.meter.observe(ev);
+          if (run.turn !== turn) return;
+          if (ev.type === 'rate_limited') {
+            turn.meter.mark('failed');
+            const wait = Math.min(this.limits.maxRetryAfterMs, Math.max(this.limits.minRetryAfterMs, ev.retryAfterMs ?? this.rateLimitBackoffMs[0] ?? 5 * 60_000));
+            this.setAdapterCooldown(reviewer.adapter, this.now() + wait);
+            outcome = { error: `${reviewer.name} 的工具触发限流`, retry: false };
+            break;
+          }
+          if (ev.type === 'approval_required') {
+            const v = managerToolVerdict(this.risk, ev.request.toolName, ev.request.input, { worktreeRoot: task.worktreePath as string, homeDir: this.homeDir, companyDir: this.config.companyDir }, ['xkeel']);
+            if (!v.allow) turn.meter.observeToolError();
+            await adapter.respondApproval(ev.request.approvalId, v.allow ? { behavior: 'allow' } : { behavior: 'deny', message: v.reason });
+          }
+          if (ev.type === 'completed') {
+            outcome = { error: turn.submitted ? null : '没有提交结论', retry: true };
+            break;
+          }
+          if (ev.type === 'failed') {
+            outcome = { error: ev.error, retry: true };
+            break;
+          }
+        }
+      } catch (e) {
+        outcome = { error: `适配器异常：${e instanceof Error ? e.message : String(e)}`, retry: true };
+      } finally {
+        turn.clock.stop();
+        turn.meter.end();
+      }
+      await this.lock(() => (run.turn === turn && !this.closed ? this.endReviewTurn(run, outcome) : undefined));
+    });
+  }
+
+  /** 释放并发槽、作废凭据、结束进程；不改变任务状态 */
+  private async releaseReviewTurn(run: ReviewRun): Promise<void> {
+    const turn = run.turn;
+    if (!turn) return;
+    run.turn = null;
+    turn.clock.stop();
+    this.slots.release(run.reviewer.adapter);
+    await run.adapter.cancel(turn.turnId).catch((e: unknown) => console.error('[xkeel] 结束审查轮次失败：', e));
+    if (this.store.getTask(run.taskId)?.activePgid !== null) this.store.setTaskActiveProcess(run.taskId, null);
+  }
+
+  private async stopReview(run: ReviewRun): Promise<void> {
+    this.reviews.delete(run.taskId);
+    run.turn?.meter.mark('cancelled');
+    await this.releaseReviewTurn(run);
+  }
+
+  private async endReviewTurn(run: ReviewRun, o: { error: string | null; retry: boolean }): Promise<void> {
+    const submitted = run.turn?.submitted ?? null;
+    await this.releaseReviewTurn(run);
+    // 已经交了结论，之后再断开或超时不影响结果
+    if (submitted) return this.finishReview(run, { status: submitted.some((f) => f.severity === 'blocking') ? 'findings' : 'passed', findings: submitted });
+    run.errors.push((o.error ?? '没有提交结论').slice(0, 200));
+    if (o.retry && run.errors.length < 2) {
+      this.pump();
+      return;
+    }
+    return this.finishReview(run, { status: 'incomplete', note: [...new Set(run.errors)].join('；重试后：') });
+  }
+
+  /** 审查收尾：记录结论，并把任务推进到待验收，或自动打回一次 */
+  private async finishReview(run: ReviewRun, r: { status: ReviewStatus; findings?: readonly ReviewFinding[]; note?: string }): Promise<void> {
+    const { taskId, started } = run;
+    this.reviews.delete(taskId);
+    const task = this.task(taskId);
+    if (task.state !== 'VERIFYING') return;
+    const project = this.project(this.plan(task.planId));
+    const head = await commitOf(project.repo, taskBranch(taskId)).catch(() => null);
+    const res = head === started.head ? r : { status: 'incomplete' as const, note: '审查期间交付又变了，结论作废' };
+    this.recordReview(taskId, { ...started, ...res });
+    if (res.status === 'findings' && started.round < (project.review?.max_rounds ?? 1) && task.ctx.reworkCount < MAX_REWORK) {
+      this.store.appendEvent({ entityType: 'task', entityId: taskId, type: 'task.auto_returned', payload: { reason: 'review', head: started.head } });
+      this.appendNote(taskId, reviewNote({ findings: r.findings ?? [], reviewer: started.reviewer }));
+      await this.taskEventLocked(taskId, { type: 'VERIFY_FAILED' });
+      return;
+    }
+    await this.taskEventLocked(taskId, { type: 'VERIFY_PASSED' });
+  }
+
+  /** 审查员交结论（MCP）：位置由服务端核对，站不住的 blocking 降为建议 */
+  async submitReview(
+    grant: ReviewGrant,
+    findings: ReadonlyArray<{ severity: 'blocking' | 'advice'; path?: string | undefined; side: 'new' | 'old'; line?: number | undefined; message: string; failure: string }>,
+  ): Promise<{ accepted: number; downgraded: number }> {
+    const run = this.reviews.get(grant.taskId);
+    const turn = run?.turn;
+    if (!run || !turn || turn.token !== grant.token) throw new CommandRejectedError('这次审查已经结束');
+    if (turn.submitted) throw new CommandRejectedError('已经提交过结论，请结束本轮');
+    const task = this.task(grant.taskId);
+    const repo = this.repoOf(task);
+    const diff = await taskDiff(repo, task.planId, task.id, Infinity);
+    if (diff?.head !== run.started.head) throw new CommandRejectedError('交付已经变了，这次审查作废，请结束本轮');
+    let downgraded = 0;
+    const out: ReviewFinding[] = [];
+    for (const [i, f] of findings.entries()) {
+      const file = diff.files.find((d) => d.path === f.path);
+      let located = false;
+      if (file && f.line) {
+        try {
+          resolveComments(new Map([[file.path, await fileHunks(repo, diff, file)]]), [{ path: file.path, side: f.side, line: f.line, body: f.message }]);
+          located = true;
+        } catch (e) {
+          if (!(e instanceof ReviewCommentError)) throw e;
+        }
+      }
+      const keep = f.severity === 'advice' || (located && f.failure !== '');
+      if (!keep) downgraded++;
+      out.push({ id: `r${run.started.round}-${i + 1}`, severity: keep ? f.severity : 'advice', path: f.path ?? null, side: f.side, line: f.line ?? null, message: f.message, failure: f.failure });
+    }
+    if (run.turn !== turn || turn.submitted) throw new CommandRejectedError('这次审查已经结束');
+    turn.submitted = out;
+    return { accepted: out.length, downgraded };
+  }
+
+  /** 重启后：测试已通过、只差审查的任务只补跑一次审查，不让执行 Bot 重做 */
+  private async resumeReviewLocked(task: TaskRow): Promise<boolean> {
+    const plan = this.plan(task.planId);
+    if (plan.frozenReason !== null) return false;
+    const events = this.store.listReviewEvents(task.id);
+    const last = events.at(-1);
+    if (last?.type !== 'task.review_started') return false;
+    const started = last.payload as ReviewStarted;
+    const head = await commitOf(this.project(plan).repo, taskBranch(task.id)).catch(() => null);
+    if (head !== started.head) return false;
+    const tries = events.filter((e) => e.type === 'task.review_started' && (e.payload as ReviewStarted).round === started.round).length;
+    const picked = this.pickReviewer(task, [started.reviewer.id]);
+    if (tries < 2 && !('why' in picked)) {
+      this.enqueueReview(task.id, started, picked);
+      return true;
+    }
+    this.recordReview(task.id, { ...started, status: 'incomplete', note: 'why' in picked ? picked.why : 'XKeel 重启后补跑仍未完成' });
+    await this.taskEventLocked(task.id, { type: 'VERIFY_PASSED' });
+    return true;
   }
 
   // ───────────────────────── 主管轮次（Per-Plan 锁 + 去抖 + 全链路限流） ─────────────────────────
@@ -4990,6 +5349,7 @@ export class Orchestrator {
       }
       const cur = this.task(t.id);
       if (cur.state === 'VERIFYING') {
+        if (await this.resumeReviewLocked(cur)) continue;
         // AC-10.2：过夜计划下 VERIFYING 崩溃不先标为 INTERRUPTED，直接经 VERIFYING + AUTO_RESUME -> VERIFYING 只重跑验证
         if (
           plan.overnightEnabled &&

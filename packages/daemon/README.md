@@ -78,6 +78,10 @@ sandbox:
   extraRead: []               # 正向外部只读白名单（禁止与受保护目录、凭据目录、.xkeel 或 dataDir 重叠）
   extraWrite: []              # 正向外部写入白名单（同上严格防越界校验）
 verify_cmd: npm test          # 在沙箱内执行（只允许本机回环网络）
+review:                       # 可选，缺省关闭：独立审查（审查员的工具会读到本项目代码，并增加用量）
+  by: [codex-reviewer]        # 1~3 个 Bot，取第一个与执行者工具不同且可用的；没有就不审并写明原因
+  when: risk                  # risk 只审有风险的交付；always 每次都审
+  max_rounds: 2               # 每个任务最多审几次（1~2）
 worktree:
   setup: npm ci               # 在沙箱内执行（允许联网，包管理器缓存可写）
   copy: [.env.local]          # 必须是被 .gitignore 忽略的文件，否则拒绝复制
@@ -258,7 +262,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | `plan_propose(summary, tasks[])` | 仅 `PLANNING` 可调；1~10 个子任务，`key` 唯一、依赖无环、员工必须在花名册中；成功后进入 Plan Gate |
 | `task_inspect(task_id)` | 只能看本计划任务；返回 Daemon 采集的 `diff_stat`、`verify` 实测结果、`boss_overrides`、文件范围核对 `scope`、疑点 `suspicions`（依据文件不存在 / 越界、自述与实测不符、完成却无依据），员工自述包在 `<untrusted_employee_output>` 中 |
 | `task_diff(task_id, path?, offset?)` | 只读，只限本计划。不带 `path` 返回 `head`、文件清单和看不了内容的文件；带 `path` 分段返回带行号的改动（每次最多 400 行，用 `next_offset` 续读）。内容包在 `<untrusted_employee_output>` 中 |
-| `task_review_decision(task_id, decision, feedback, head?, comments?)` | 只能审核本计划内 `reviewer=manager` 且处于 `REVIEWING` 的任务；有改动时 `approve` 必须带 `head`，且本轮用 `task_diff` 看过这个版本；`comments` 只用于打回，指到具体行。`approve` 由 Daemon 合并进集成分支，冲突则转 `MERGE_CONFLICT`；越界且用户没允许时不能通过 |
+| `task_review_decision(task_id, decision, feedback, head?, comments?, dismissals?)` | 只能审核本计划内 `reviewer=manager` 且处于 `REVIEWING` 的任务；有改动时 `approve` 必须带 `head`，且本轮用 `task_diff` 看过这个版本；独立审查有未解决的必须修问题时，`approve` 要用 `dismissals` 逐条写理由；`comments` 只用于打回，指到具体行。`approve` 由 Daemon 合并进集成分支，冲突则转 `MERGE_CONFLICT`；越界且用户没允许时不能通过 |
 | `ask_boss(question, options[], recommended?)` | 登记问题并挂起计划（`AWAITING_BOSS`），非阻塞；只挂给有 `ask_boss` 权限的主管。`recommended` 是主管推荐的选项下标（越界、选项重复拒绝），老板在界面上一键选择 |
 | `task_answer(task_id, answer?, answers?, citations[])` | 代答本计划内主管统筹、处于 `NEEDS_INPUT` 的任务；`citations` 必须是 `kb_search` 返回且适用于本项目的 id，否则拒绝；`answers[]` 按序号选择员工给的选项（同老板答复格式），`answer` 与 `answers` 至少一个；主管答不了的问题本轮结束后自动转老板 |
 | `kb_search(query)` | 辅助查询：知识库 + 章程，全公司与本项目范围 |
@@ -270,6 +274,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 ## 调度规则（实现期判定，已在 RFC §3.4 登记）
 
 - **控制锁**：所有“状态转移 + 副作用”串行执行；Agent 轮次、`verify_cmd`、`worktree.setup` 在锁外后台运行，完成后再进锁回写结果。
+- **独立审查**（`src/runtime/review.ts`、`src/mcp/reviewer-mcp.ts`）：测试与范围核对通过后仍处于 `VERIFYING`，审查轮次占用并发槽，默认限时 10 分钟，出错重试一次。审查员只有 `task_diff` 和 `review_submit` 两个工具。状态由 `task.review_started` / `task.review_finished` / `task.review_dismissed` 事件推算，见任务详情的 `review`。
 - **主管轮次**：同一计划至多一个；运行期间到达的唤醒原因排队，结束后合并为一次唤醒；默认去抖 3 秒。
 - **派发**：主管轮次优先占槽；员工任务按创建顺序（FIFO）派发，只派发 `EXECUTING` 计划中的 `QUEUED` 任务（`AWAITING_BOSS` 天然暂停）。
 - **最终合并**：Daemon 永不改动老板的工作区。目标分支正被检出或已分叉时返回 409 并给出 `git merge` 指令；目标分支未被检出且可快进时用带旧值校验的 `update-ref` 快进。托管工作区（`kind: managed`）例外：目标分支检出在工作区本身、工作区完全干净且可快进时，Daemon 在工作区里执行 `merge --ff-only`；有任何改动或已分叉仍返回 409（RFC §3.4 判定 23）。

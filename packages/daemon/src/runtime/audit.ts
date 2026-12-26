@@ -32,6 +32,7 @@ export const TURN_PURPOSES = [
   'manager_review',
   'manager_escalation',
   'manager_other',
+  'independent_review',
   'chief_chat',
   'employee_chat',
 ] as const;

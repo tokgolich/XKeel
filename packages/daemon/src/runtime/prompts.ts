@@ -138,6 +138,7 @@ export function buildManagerPrompt(input: {
     ask = [
       '对状态为 REVIEWING 的任务逐个处理：先 `task_inspect` 查看 Daemon 客观采集的 diff 统计、verify 结果和疑点（suspicions），再用 `task_diff` 看实际改动（不带 path 取文件清单和 head，带 path 读具体改动），最后用 `task_review_decision` 给出 approve / request_changes / escalate_boss。',
       '有改动的任务必须看过才能 approve，并带上 `task_diff` 返回的 head；request_changes 可以用 comments 指到具体的行。',
+      '`task_inspect` 里有独立审查结论时，未解决的 blocking 问题要么 request_changes，要么在 approve 时用 dismissals 逐条写明为什么可以接受。',
       '验收规矩：没有依据的结论、疑点没有解释清楚的交付，一律 request_changes 打回。',
       ...(canAsk ? ['需要老板拍板时调用 `ask_boss`。'] : ['需要老板拍板时用 escalate_boss。']),
       '超出已批准计划的新工作不能直接派发。',

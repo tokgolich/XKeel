@@ -127,6 +127,17 @@ export const ProjectSchema = z
       .default({ copy: [] }),
     /** 项目默认执行模式（unsandboxed 绝不写入项目 YAML，仅保存在 Daemon 本地 SQLite） */
     executionMode: z.enum(['guarded', 'auto_in_sandbox'], { message: '只允许 guarded 或 auto_in_sandbox（unsandboxed 仅支持在控制台授权）' }).default('guarded'),
+    /** 独立审查（缺省关闭）：by 里第一个与执行者工具不同且可用的 Bot 来审；它的工具会读到本项目的代码 */
+    review: z
+      .object({
+        by: z.array(Id).min(1).max(3),
+        /** risk：只审有风险的交付；always：每次都审 */
+        when: z.enum(['risk', 'always']).default('risk'),
+        /** 每个任务最多审几次；为 2 时第一次发现必须修的问题会自动打回 */
+        max_rounds: z.number().int().min(1).max(2).default(2),
+      })
+      .strict()
+      .optional(),
     /** 可选：单项目本地审计档位覆盖（全局显式设置 XKEEL_AUDIT_LEVEL=off 急停时不得提升） */
     auditLevel: z.enum(['off', 'metrics', 'full']).optional(),
     /** 项目手动沙箱路径白名单（仅启用 OS 沙箱时生效，禁止与受保护目录、凭据目录、真实 .xkeel 或 dataDir 重叠） */

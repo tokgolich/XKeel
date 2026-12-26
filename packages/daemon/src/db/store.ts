@@ -605,7 +605,7 @@ export interface ProposalRow {
   readonly result: unknown;
 }
 
-export type UsageKind = 'chief' | 'manager' | 'employee' | 'employee_chat';
+export type UsageKind = 'chief' | 'manager' | 'reviewer' | 'employee' | 'employee_chat';
 /** running：轮次进行中；interrupted：Daemon 重启时发现仍是 running（进程已不在） */
 export type UsageOutcome = 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout' | 'interrupted' | 'backfilled';
 export const USAGE_GROUPS = ['adapter', 'employee', 'project', 'plan', 'kind', 'day'] as const;
@@ -966,6 +966,14 @@ export class Store {
 
   listEntityEventsOfType(entityType: StoredEvent['entityType'], entityId: string, type: string): StoredEvent[] {
     return (this.db.prepare('SELECT * FROM events WHERE entity_type = ? AND entity_id = ? AND type = ? ORDER BY seq').all(entityType, entityId, type) as unknown as RawEvent[]).map(toEvent);
+  }
+
+  listReviewEvents(taskId: string): StoredEvent[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM events WHERE entity_type = 'task' AND entity_id = ? AND type IN ('task.review_started', 'task.review_finished', 'task.review_dismissed') ORDER BY seq")
+        .all(taskId) as unknown as RawEvent[]
+    ).map(toEvent);
   }
 
   /** 交付越出声明范围、正等用户允许或退回（以最近一次核对或允许的记录为准） */

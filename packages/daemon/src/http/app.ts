@@ -31,11 +31,11 @@ import { COMPANY_READ_TOOLS, handleCompanyMcp } from '../mcp/company-mcp.ts';
 import { EMPLOYEE_CHAT_TOOLS, handleEmployeeChatMcp } from '../mcp/employee-chat-mcp.ts';
 import { EXTERNAL_MCP_TOOLS, handleExternalClientMcp } from '../mcp/external-client-mcp.ts';
 import { detectParallelPathConflicts } from '../runtime/path-conflict.ts';
+import { handleReviewerMcp } from '../mcp/reviewer-mcp.ts';
 import { handleManagerMcp, MANAGER_MCP_TOOLS } from '../mcp/manager-mcp.ts';
 import { loadKnowledge } from '../company/knowledge.ts';
 import { permissionsOf } from '../config/company-config.ts';
 import { mountStatic } from './static.ts';
-import { evidenceSuspicions } from '../company/evidence.ts';
 import { CommandInvalidError, CommandRejectedError, CoordinatorRequiredError, MergeBlockedError, type Orchestrator } from '../runtime/orchestrator.ts';
 import { FREEZE_VERDICTS, REASON_CODES, type FreezeVerdict } from '../runtime/audit.ts';
 import { createUnsandboxedGrant, evaluateUnsandboxedGrant, type TrustGrantEvaluation } from '../runtime/trust-grants.ts';
@@ -486,7 +486,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
           automationId: auto.get(t.id) ?? null,
           resumeAfterAt: t.resumeAfterAt,
           diffFilesCount: t.diffFiles ? t.diffFiles.length : null,
-          suspicionsCount: evidenceSuspicions(t).length,
+          suspicionsCount: deps.orchestrator.suspicionsOf(t).length,
         };
       });
     };
@@ -581,7 +581,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
       pendingApproval: deps.store.pendingApprovalForTask(task.id),
       bossOverrides: deps.store.listBossOverrides(task.planId, task.id),
       // Daemon 客观核对（公司模型修订 §7.2），与主管 task_inspect 同源
-      suspicions: evidenceSuspicions(task),
+      suspicions: deps.orchestrator.suspicionsOf(task),
+      review: deps.orchestrator.reviewOf(task),
       scope: await deps.orchestrator.taskScope(task.id),
       acceptAndMerge: deps.orchestrator.acceptAndMergeTarget(task.id),
       events: deps.store.listEntityEvents('task', task.id),
@@ -862,7 +863,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
         projectId: plans.get(t.planId)?.projectId ?? null,
         diffStat: t.diffStat,
         verify: t.verify,
-        suspicionsCount: evidenceSuspicions(t).length,
+        suspicionsCount: deps.orchestrator.suspicionsOf(t).length,
         worktreePath: t.worktreePath,
         updatedAt: t.updatedAt,
       })),
@@ -925,6 +926,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
     if (grant) return handleCompanyMcp({ store: deps.store, config: deps.config, orchestrator: deps.orchestrator, chief: deps.chief }, grant, c.req.raw);
     const chatGrant = bearer ? deps.chief.employeeChatGrantFor(bearer) : null;
     if (chatGrant) return handleEmployeeChatMcp(deps.store, deps.config, chatGrant, c.req.raw);
+    const reviewGrant = bearer ? deps.orchestrator.reviewGrantFor(bearer) : null;
+    if (reviewGrant) return handleReviewerMcp(deps.orchestrator, reviewGrant, c.req.raw);
     return handleManagerMcp(deps.orchestrator, c.req.raw);
   });
 

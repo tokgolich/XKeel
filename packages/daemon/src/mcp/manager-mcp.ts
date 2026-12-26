@@ -25,7 +25,7 @@ type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: bo
 
 const ok = (value: unknown): ToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] });
 
-async function guarded(fn: () => Promise<unknown>): Promise<ToolResult> {
+export async function guarded(fn: () => Promise<unknown>): Promise<ToolResult> {
   try {
     return ok(await fn());
   } catch (e) {
@@ -89,7 +89,11 @@ function buildServer(orch: Orchestrator, grant: McpGrant): McpServer {
     (args) =>
       guarded(async () => {
         const r = (await orch.taskInspect(planId, args.task_id)) as { employee_result: unknown } & Record<string, unknown>;
-        return { ...r, employee_result: r.employee_result === null ? null : wrapUntrusted(JSON.stringify(r.employee_result, null, 2)) };
+        return {
+          ...r,
+          employee_result: r.employee_result === null ? null : wrapUntrusted(JSON.stringify(r.employee_result, null, 2)),
+          review: r.review ? wrapUntrusted(JSON.stringify(r.review, null, 2)) : null,
+        };
       }),
   );
 
@@ -129,6 +133,11 @@ function buildServer(orch: Orchestrator, grant: McpGrant): McpServer {
           .max(50)
           .default([])
           .describe('只用于 request_changes：指到具体行的意见'),
+        dismissals: z
+          .array(z.object({ finding_id: z.string().min(1).max(40), reason: z.string().trim().min(1).max(2000) }))
+          .max(20)
+          .default([])
+          .describe('approve 时，对独立审查里每个未解决的必须修问题（blocking）写明为什么可以接受；理由会展示给用户'),
       },
     },
     (args) =>
@@ -141,6 +150,8 @@ function buildServer(orch: Orchestrator, grant: McpGrant): McpServer {
           args.head || args.comments.length
             ? { head: args.head ?? '', comments: args.comments.map((c) => ({ path: c.path, side: c.side, line: c.line, endLine: c.end_line, body: c.body })) }
             : undefined,
+          undefined,
+          args.dismissals.map((d) => ({ id: d.finding_id, reason: d.reason })),
         );
         return { task_id: t.id, state: t.state, rework_count: t.ctx.reworkCount };
       }),
