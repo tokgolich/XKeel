@@ -168,9 +168,9 @@ export function ReviewResultCard(props: { review: TaskReview | null; head: strin
             由 {r.reviewer.name}（{adapterLabel(r.reviewer.adapter)}）审查，第 {r.round} 次
           </div>
         ) : null}
-        <div className="hb-fine">{r.status === 'not_needed' ? '改动小，也没有碰到需要审查的内容。' : `审查原因：${r.reasons.join('；') || '未记录'}`}</div>
+        <div className="hb-fine">{r.status === 'not_needed' ? (r.note ?? '改动小，也没有碰到需要审查的内容。') : `审查原因：${r.reasons.join('；') || '未记录'}`}</div>
         {stale ? <div className="hb-evidence-alert-item tone-gold">审查的是旧版本 {r.head?.slice(0, 7)}，之后的改动没有审查过。</div> : null}
-        {r.note ? <div className="hb-evidence-alert-item">{r.note}</div> : null}
+        {r.note && r.status !== 'not_needed' ? <div className="hb-evidence-alert-item">{r.note}</div> : null}
         {r.findings.length ? (
           <ul className="hb-evidence-alert-list">
             {r.findings.map((f) => (

@@ -172,15 +172,18 @@ describe('越界强制拦截', () => {
     const b = await boot([write({ 'b.txt': '1' }), write({ 'c.txt': '1' })]);
     const t = await b.dispatch(['src/**']);
     const files = ['b.txt', 'c.txt'];
-    assert.equal((await t.decide({ decision: 'allow', head: t.head(), files: ['b.txt'] })).status, 409);
-    assert.equal((await t.decide({ decision: 'allow', head: b.main(), files })).status, 409);
+    for (const stale of [{ head: t.head(), files: ['b.txt'] }, { head: b.main(), files }]) {
+      const no = await t.decide({ decision: 'allow', ...stale });
+      assert.deepEqual([no.status, no.json.code], [409, 'delivery_changed'], JSON.stringify(no.json));
+    }
     const body = { decision: 'allow', head: t.head(), files };
     assert.equal((await t.decide(body, { origin: b.base })).status, 401);
     const key = readFileSync(b.d.readKeyFile, 'utf8').trim();
     assert.ok([401, 403].includes((await t.decide(body, { authorization: `Bearer ${key}`, origin: b.base })).status));
     const token = /"token":"([^"]+)"/.exec(JSON.stringify((await b.call('GET', '/api/mcp-client')).json))?.[1] ?? 'none';
     assert.ok([401, 403].includes((await t.decide(body, { authorization: `Bearer ${token}`, origin: b.base })).status));
-    if (b.d.cliSocketPath) assert.equal((await requestUnixSocket(b.d.cliSocketPath, `/api/tasks/${t.taskId}/scope-exception`, { method: 'POST', body, headers: { cookie: b.cookie } })).status, 403);
+    assert.ok(b.d.cliSocketPath);
+    assert.equal((await requestUnixSocket(b.d.cliSocketPath, `/api/tasks/${t.taskId}/scope-exception`, { method: 'POST', body, headers: { cookie: b.cookie } })).status, 403);
     assert.equal((await t.scope()).status, 'outside');
     assert.equal((await t.decide(body)).status, 200);
     assert.equal((await t.scope()).status, 'allowed');
@@ -249,6 +252,42 @@ describe('越界强制拦截', () => {
     assert.deepEqual([r.status, r.json.code], [409, 'out_of_scope'], JSON.stringify(r.json));
   });
 
+  it('AC-13：用户用快进方式自己合好（没有合并提交）也绕不过检查；允许后可以确认', async () => {
+    const b = await boot([write({ 'README.md': 'bot\n', 'src/a.ts': '1' }), turn(() => undefined)]);
+    const t = await b.dispatch(['src/**']);
+    git(b.d.store.getPlan(t.planId)!.integrationPath as string, 'merge', '-q', '--ff-only', taskBranch(t.taskId));
+    const db = new DatabaseSync(path.join(b.root, 'data', 'xkeel.db'));
+    db.prepare("UPDATE tasks SET state = 'MERGE_CONFLICT' WHERE id = ?").run(t.taskId);
+    db.close();
+    const confirm = () => b.call('POST', `/api/tasks/${t.taskId}/events`, { type: 'CONFLICT_RESOLVED_BY_BOSS' });
+    const r = await confirm();
+    assert.deepEqual([r.status, r.json.code], [409, 'out_of_scope'], JSON.stringify(r.json));
+    const scope = await t.scope();
+    assert.deepEqual([scope.status, scope.files], ['outside', ['README.md']]);
+    assert.equal((await t.decide({ decision: 'allow', head: scope.head, files: scope.files })).status, 200);
+    assert.equal((await confirm()).status, 200);
+    assert.equal(t.task().state, 'COMPLETED');
+  });
+
+  it('没有任何改动的任务不算越界，也不算读不到', async () => {
+    const b = await boot([turn(() => undefined)]);
+    const t = await b.dispatch(['src/**']);
+    assert.equal((await t.scope()).status, 'inside');
+  });
+
+  it('允许之后，同一批文件不再算疑点，不要求再确认一次风险', async () => {
+    const out = write({ 'README.md': 'bot\n' });
+    const b = await boot([out, out]);
+    const t = await b.dispatch(['src/**']);
+    const detail = async () => (await b.call('GET', `/api/tasks/${t.taskId}`)).json;
+    assert.equal((await detail()).suspicions.length, 1);
+    const scope = await t.scope();
+    await t.decide({ decision: 'allow', head: scope.head, files: scope.files });
+    assert.deepEqual((await detail()).suspicions, []);
+    const r = await b.call('POST', `/api/tasks/${t.taskId}/accept-and-merge`, { head: t.head(), acknowledgeRisks: false });
+    assert.equal(r.json.status, 'merged', JSON.stringify(r.json));
+  });
+
   it('AC-15：读不到改动时不能合并', async () => {
     const b = await boot([write({ 'src/a.ts': '1' })]);
     const t = await b.dispatch(['src/**']);
@@ -258,6 +297,8 @@ describe('越界强制拦截', () => {
     git(b.repo, 'update-ref', '-d', `refs/heads/${planBranch(t.planId)}`);
     assert.equal((await t.scope()).status, 'unknown');
     assert.equal((await t.review()).json.code, 'out_of_scope');
+    const no = await t.decide({ decision: 'allow', head: t.head(), files: [] });
+    assert.deepEqual([no.status, t.task().state], [409, 'REVIEWING'], '读不到就不能允许');
   });
 
   it('AC-16：没声明范围不拦截；声明全部无效则拒绝派活', async () => {
@@ -316,6 +357,7 @@ describe('越界强制拦截', () => {
     if (early.text) assert.match(early.text, /超出了任务声明的范围/);
     const inbox = (await b.call('GET', '/api/inbox')).json;
     assert.ok(inbox.tasks.some((t: { id: string }) => t.id === taskId), '进了用户的待处理列表');
+    assert.equal(inbox.items.find((i: { taskId?: string }) => i.taskId === taskId)?.kind, 'acceptance');
     const scope = (await b.call('GET', `/api/tasks/${taskId}`)).json.scope;
     assert.equal((await b.call('POST', `/api/tasks/${taskId}/scope-exception`, { decision: 'allow', head: scope.head, files: scope.files })).status, 200);
     await b.until('通过', () => b.d.store.getTask(taskId)?.state === 'COMPLETED');

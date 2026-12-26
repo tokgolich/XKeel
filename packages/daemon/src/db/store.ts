@@ -978,14 +978,18 @@ export class Store {
 
   /** 交付越出声明范围、正等用户允许或退回（以最近一次核对或允许的记录为准） */
   scopeWaiting(task: TaskRow): boolean {
-    if (task.state !== 'REVIEWING' || !task.ownedPaths?.length) return false;
+    return task.state === 'REVIEWING' && ['outside', 'unknown'].includes(this.lastScope(task) ?? '');
+  }
+
+  /** 最近一次范围核对的结论；用户允许之后为 allowed，没有记录时为 null */
+  lastScope(task: Pick<TaskRow, 'id' | 'ownedPaths'>): string | null {
+    if (!task.ownedPaths?.length) return null;
     const row = this.db
       .prepare("SELECT * FROM events WHERE entity_type = 'task' AND entity_id = ? AND type IN ('task.scope_checked', 'task.scope_exception') ORDER BY seq DESC LIMIT 1")
       .get(task.id) as unknown as RawEvent | undefined;
-    if (!row) return false;
+    if (!row) return null;
     const e = toEvent(row);
-    const status = (e.payload as { status?: string }).status;
-    return e.type === 'task.scope_checked' && (status === 'outside' || status === 'unknown');
+    return e.type === 'task.scope_exception' ? 'allowed' : ((e.payload as { status?: string }).status ?? null);
   }
 
   /** 某个实体最近的事件（任务详情抽屉用），按时间正序 */

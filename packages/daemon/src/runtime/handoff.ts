@@ -33,8 +33,9 @@ function upstreamBlock(t: TaskRow, max: number): string {
   const listed = files.slice(0, HANDOFF_FILES_MAX);
   // 固定信息在前；长的摘要和文件清单各占一部分，互不挤掉
   const fixed = [`任务：${cut(t.title, 200)}`, `测试：${verifyLine(t.verify)}`];
-  const rest = max - fixed.join('\n').length - 60;
-  const open = questionsOfResult(t.result);
+  const rest = Math.max(0, max - fixed.join('\n').length - 60);
+  // 没有遗留问题时 questionsOfResult 会拿摘要兜底，那是给提问界面用的，这里不能要
+  const open = result?.open_questions?.length ? questionsOfResult({ open_questions: result.open_questions }) : [];
   const questions = open.length ? describeQuestions(open) : '';
   return [
     ...fixed,

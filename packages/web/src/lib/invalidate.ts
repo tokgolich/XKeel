@@ -94,7 +94,7 @@ export function invalidationsFor(e: SseEvent): string[] {
     if (typeof planId === 'string') out.add(`plan:${planId}`);
     // 任务事件不一定带 planId：让所有已打开的计划视图刷新（数量很少）
     out.add('plan');
-    if (t === 'task.transition' || t === 'notify' || t === 'task.question_escalated' || t === 'task.created') {
+    if (t === 'task.transition' || t === 'notify' || t === 'task.question_escalated' || t === 'task.created' || t.startsWith('task.scope_') || t.startsWith('task.review_')) {
       out.add('inbox');
       out.add('overview');
       // 右栏检查器的当前事项 / 最近任务

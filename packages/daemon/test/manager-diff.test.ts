@@ -51,6 +51,8 @@ const turn = (run: (tool: Tool, spec: TurnSpec) => Promise<void>): StubScript =>
     ],
   }) as StubScript;
 
+const unwrap = (s: string) => JSON.parse(s.split('\n')[1] as string);
+
 describe('主控 Bot 查看实际改动', () => {
   it('AC-4 / AC-5：分段读取、看不了的列出、跨计划拒绝；没看或看后又变不能通过；可以指到行打回', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'xkeel-mdiff-'));
@@ -72,10 +74,17 @@ describe('主控 Bot 查看实际改动', () => {
         const wt = d.store.getTask(taskId)?.worktreePath as string;
         assert.match((await approve(git(wt, 'rev-parse', 'HEAD'))).text, /还没有用 task_diff/);
 
+        // 只看单个文件、或翻到清单末尾之后，都不算看过
+        const one = (await tool('task_diff', { task_id: taskId, path: 'big.txt' })).data;
+        assert.match((await approve(one.head)).text, /不带 path/);
+        for (const args of [{}, { path: 'big.txt' }]) assert.match((await tool('task_diff', { task_id: taskId, offset: 5000, ...args })).text, /offset 超出范围/);
+        assert.equal((await approve(one.head)).isError, true);
         const list = await tool('task_diff', { task_id: taskId });
         assert.match(list.data.content, /^<untrusted_employee_output>/);
         assert.match(list.data.content, /big\.txt {2}\+900 -0/);
-        assert.deepEqual(list.data.unreadable, [{ path: 'img.bin', reason: '二进制文件' }, { path: 'zhuge.txt', reason: '改动过大' }]);
+        // 文件名由 Bot 决定，和内容一样包在不可信标签里
+        assert.match(list.data.unreadable, /^<untrusted_employee_output>\n/);
+        assert.deepEqual(unwrap(list.data.unreadable), [{ path: 'img.bin', reason: '二进制文件' }, { path: 'zhuge.txt', reason: '改动过大' }]);
         let text = '';
         for (let offset: number | null = 0, n = 0; offset !== null; n++) {
           assert.ok(n < 5);
@@ -84,7 +93,7 @@ describe('主控 Bot 查看实际改动', () => {
           offset = page.next_offset;
         }
         for (const n of [1, 400, 401, 900]) assert.ok(text.includes(`+第 ${n} 行\n`), `第 ${n} 行`);
-        assert.equal((await tool('task_diff', { task_id: taskId, path: 'img.bin' })).data.unreadable[0].reason, '二进制文件');
+        assert.equal(unwrap((await tool('task_diff', { task_id: taskId, path: 'img.bin' })).data.unreadable)[0].reason, '二进制文件');
         assert.equal((await tool('task_diff', { task_id: taskId, path: '../../etc/passwd' })).isError, true);
         assert.match((await tool('task_diff', { task_id: foreign })).text, /本计划/);
 

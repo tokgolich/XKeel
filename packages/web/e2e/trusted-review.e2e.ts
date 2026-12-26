@@ -120,9 +120,6 @@ it('AC-13 / AC-14：越界文件没允许就合并不了；允许后可以合并
   await page.getByTestId('scope-allow').click();
   await page.getByTestId('scope-status').getByText('已允许 1 个超出范围的文件').waitFor();
   await merge.click();
-  const consent = page.getByTestId('review-consent-modal');
-  await consent.getByRole('checkbox').check();
-  await page.getByTestId('review-consent-confirm').click();
   await page.getByTestId('review-flash').getByText('已合并到 main').waitFor();
   assert.equal(readFileSync(path.join(w.repo, 'b.md'), 'utf8'), '乙\n');
   assert.deepEqual(w.errors, []);

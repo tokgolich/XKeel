@@ -181,7 +181,7 @@ export function buildBossInbox(allPlans: readonly PlanRow[], allTasks: readonly 
         ? 'approval'
         : t.state === 'NEEDS_INPUT'
           ? 'question'
-          : (t.state === 'REVIEWING' && t.ctx.reviewer === 'boss') || t.state === 'MERGE_CONFLICT'
+          : t.state === 'REVIEWING' || t.state === 'MERGE_CONFLICT'
             ? 'acceptance'
             : 'other';
     items.push({

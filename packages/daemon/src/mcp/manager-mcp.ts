@@ -107,7 +107,7 @@ function buildServer(orch: Orchestrator, grant: McpGrant): McpServer {
     (args) =>
       guarded(async () => {
         const r = await orch.managerTaskDiff(grant, args.task_id, args.path, args.offset);
-        return { ...r, content: wrapUntrusted(r.content) };
+        return { ...r, content: wrapUntrusted(r.content), unreadable: r.unreadable.length ? wrapUntrusted(JSON.stringify(r.unreadable)) : null };
       }),
   );
 

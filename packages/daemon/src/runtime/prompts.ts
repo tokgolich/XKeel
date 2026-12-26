@@ -171,7 +171,7 @@ const promptHashCache = new Map<string, string>();
  * 计算静态 Prompt 模板骨架的稳定指纹（SHA-256 前 16 位，不含任务简述、日期、记忆与路径）。
  * 归一化空白以减少纯缩进/换行格式化带来的噪声；`chief` / `employee_chat` 可传入真实模板源码纳入哈希。
  */
-export function promptTemplateHash(kind: 'employee' | 'manager' | 'chief' | 'employee_chat', extraTemplateSource?: string): string {
+export function promptTemplateHash(kind: 'employee' | 'manager' | 'chief' | 'employee_chat' | 'reviewer', extraTemplateSource?: string): string {
   const cacheKey = extraTemplateSource === undefined ? kind : `${kind}\0${extraTemplateSource}`;
   const hit = promptHashCache.get(cacheKey);
   if (hit) return hit;

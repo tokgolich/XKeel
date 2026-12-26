@@ -22,7 +22,7 @@ export async function handleReviewerMcp(orch: Orchestrator, grant: ReviewGrant, 
     (args) =>
       guarded(async () => {
         const r = await orch.readDiffPage(grant.taskId, args.path, args.offset);
-        return { ...r, content: wrapUntrusted(r.content) };
+        return { ...r, content: wrapUntrusted(r.content), unreadable: r.unreadable.length ? wrapUntrusted(JSON.stringify(r.unreadable)) : null };
       }),
   );
   server.registerTool(

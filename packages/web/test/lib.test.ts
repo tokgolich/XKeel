@@ -90,6 +90,10 @@ describe('事件 → 失效', () => {
     assert.deepEqual(invalidationsFor(ev('employee_chat.turn_ended', 'system', 'dev', { threadId: 'th1', employeeId: 'dev' })).sort(), ['overview', 'thread:th1', 'threads:dev', 'usage', 'workspace:dev']);
     assert.deepEqual(invalidationsFor(ev('knowledge.created', 'system', 'knowledge', { threadId: 'th1' })).sort(), ['thread:th1', 'workspace']);
     assert.deepEqual(invalidationsFor(ev('task_draft.updated', 'system', 'th1', { draftId: 'd1', threadId: 'th1', status: 'started' })), ['thread:th1']);
+    for (const t of ['task.scope_checked', 'task.scope_exception', 'task.review_finished', 'task.review_dismissed']) {
+      const keys = invalidationsFor(ev(t, 'task', 't1'));
+      for (const k of ['inbox', 'overview', 'task:t1']) assert.ok(keys.includes(k), `${t} → ${k}`);
+    }
     assert.ok(invalidationsFor(ev('config.reloaded', 'system')).includes('task-draft'), '项目设置变了，任务卡上的模式要重算');
     assert.ok(invalidationsFor(ev('trust.revoked', 'system', 'demo', { projectId: 'demo' })).includes('task-draft'));
     assert.deepEqual(invalidationsFor(ev('proposal.decided', 'system')).sort(), ['inbox', 'overview', 'proposals']);

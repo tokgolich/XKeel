@@ -37,7 +37,7 @@ async function boot(scripts: StubScript[]) {
   roots.push(root);
   const { companyDir } = makeCompany(root);
   const dev = new StubAdapter(scripts);
-  const d = await startDaemon({ dataDir: path.join(root, 'data'), companyDir, port: 0, watchConfig: false, webDir: null, adapters: new Map([['stub-mgr', new StubAdapter([])], ['stub-dev', dev]]), limits: { managerDebounceMs: 60_000 } });
+  const d = await startDaemon({ dataDir: path.join(root, 'data'), companyDir, port: 0, watchConfig: false, webDir: null, adapters: new Map([['stub-mgr', new StubAdapter([])], ['stub-dev', dev]]), limits: { managerDebounceMs: 60_000, minRetryAfterMs: 1 } });
   daemons.push(d);
   const until = async (what: string, ok: () => boolean) => {
     for (const end = Date.now() + 15_000; !ok(); ) {
@@ -47,7 +47,12 @@ async function boot(scripts: StubScript[]) {
   };
   const settle = (id: string, turns: number) => until('待验收', () => dev.startedTurns.length === turns && d.store.getTask(id)?.state === 'REVIEWING');
   const ok = (id: string) => d.orchestrator.reviewDecision(id, 'approve', '', { kind: 'boss' });
-  return { d, dev, settle, ok, prompt: (i: number) => dev.startedTurns[i]?.prompt ?? '' };
+  /** 非无人值守的计划，限流后由用户点恢复；要等适配器冷却结束 */
+  const limited = async (id: string) => {
+    await until('限流', () => d.store.getTask(id)?.state === 'RATE_LIMITED');
+    await d.orchestrator.bossTaskEvent(id, 'RETRY');
+  };
+  return { d, dev, settle, ok, limited, prompt: (i: number) => dev.startedTurns[i]?.prompt ?? '' };
 }
 
 describe('上游成果交接', () => {
@@ -67,6 +72,8 @@ describe('上游成果交接', () => {
     await b.ok(t2.id);
     await b.settle(t3.id, 3);
     assert.ok(b.prompt(2).includes('任务：乙') && !b.prompt(2).includes('任务：甲'), '只带直接上游');
+    assert.ok(!b.prompt(2).includes('遗留问题'), '上游没有遗留问题时，不把摘要当成问题');
+    assert.equal(b.prompt(2).split('乙完成').length - 1, 1, '摘要只出现一次');
 
     await b.d.orchestrator.reviewDecision(t3.id, 'request_changes', '再改', { kind: 'boss' });
     await b.settle(t3.id, 4);
@@ -75,6 +82,22 @@ describe('上游成果交接', () => {
     await b.d.orchestrator.reviewDecision(t3.id, 'request_changes', '再改', { kind: 'boss' });
     await b.settle(t3.id, 5);
     assert.ok(b.prompt(4).includes('loadAccount'), '上游变了，重新附上');
+  });
+
+  it('续接时被限流、模型没有处理这一轮：恢复后仍会附上更新过的上游成果', async () => {
+    const limited: StubScript = { steps: [{ emit: { type: 'rate_limited', retryAfterMs: 50 } }] } as StubScript;
+    const b = await boot([work('a.txt', '甲完成'), work('b.txt', '乙完成'), limited, work('b.txt', '乙改完')]);
+    const { plan, task: a } = await b.d.orchestrator.directDispatch({ projectId: 'demo', title: '甲', brief: 'x', employeeId: 'dev' });
+    await b.settle(a.id, 1);
+    const t2 = await b.d.orchestrator.addTask(plan.id, { title: '乙', brief: 'x', employeeId: 'dev', dependsOn: [a.id] });
+    await b.ok(a.id);
+    await b.settle(t2.id, 2);
+    b.d.store.patchTask(a.id, { result: result('改名 loadAccount') });
+    await b.d.orchestrator.reviewDecision(t2.id, 'request_changes', '再改', { kind: 'boss' });
+    await b.limited(t2.id);
+    await b.settle(t2.id, 4);
+    assert.ok(b.prompt(2).includes('loadAccount'));
+    assert.ok(b.prompt(3).includes('loadAccount'), '上一轮没有完成，要重新附上');
   });
 
   it('AC-3：过长时截断并注明，每个上游都在；伪造的闭合标签不能逃出数据块', () => {

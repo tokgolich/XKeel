@@ -73,7 +73,7 @@ async function boot(o: Opts) {
   const root = mkdtempSync(path.join(tmpdir(), 'xkeel-review-'));
   roots.push(root);
   const { companyDir, repo } = makeCompany(root, {
-    employees: [{ id: 'dev', adapter: 'stub-dev' }, { id: 'same', adapter: 'stub-dev' }, { id: 'rev', adapter: 'stub-rev' }],
+    employees: [{ id: 'dev', adapter: 'stub-dev' }, { id: 'same', adapter: 'stub-dev' }, { id: 'rev', adapter: 'stub-rev' }, { id: 'old', adapter: 'stub-rev', archived: true }, { id: 'ide', adapter: 'mcp-cursor' }],
     ...(o.verifyCmd ? { verifyCmd: o.verifyCmd } : {}),
   });
   if (o.review !== null) appendFileSync(path.join(companyDir, '.xkeel/projects/demo.yaml'), `review:\n${o.review ?? '  by: [same, rev]\n'}`);
@@ -121,6 +121,7 @@ describe('是否需要审查（AC-8）', () => {
       ['.github/workflows/ci.yml', /CI/],
       ['Dockerfile', /构建/],
       ['scripts/build.sh', /构建/],
+      ['scripts/ci/deploy.sh', /构建/],
       ['db/migrations/001.ts', /迁移/],
       ['src/auth/login.ts', /登录/],
       ['src/user-permissions.ts', /登录/],
@@ -209,7 +210,7 @@ describe('独立审查', () => {
     assert.equal((await b.call('POST', `/api/tasks/${id}/accept-and-merge`, { head, acknowledgeRisks: true })).json.status, 'merged');
   });
 
-  it('AC-9：返工次数已用完时不再打回，也不会变成失败；超过审查次数的版本写明没有审查', async () => {
+  it('AC-9：超过审查次数的版本写明没有审查', async () => {
     const b = await boot({ dev: [work(), work(), work(), work()], rev: [review([]), review([bug])] });
     const id = await b.dispatch();
     const back = async (turns: number) => {
@@ -223,6 +224,63 @@ describe('独立审查', () => {
     assert.equal(v.review?.status, 'skipped');
     assert.match(v.suspicions.join(), /达到上限/);
     assert.equal(b.rev.startedTurns.length, 2);
+  });
+
+  it('上一轮有必须修的问题时，改动变小也要复核，不会变成不需要审查', async () => {
+    const many = Array.from({ length: 210 }, (_, i) => `行 ${i}`).join('\n');
+    const shrink: StubScript = { steps: [{ run: async (s) => writeFileSync(path.join(s.cwd, 'a.txt'), '还是错的\n') }, end] };
+    const b = await boot({ dev: [work(many), shrink, shrink], rev: [review([bug]), review([bug])], verifyCmd: 'node -e 0' });
+    const id = await b.dispatch();
+    const v = await b.view(id);
+    assert.deepEqual([v.review?.status, v.review?.round, b.rev.startedTurns.length], ['findings', 2, 2]);
+    assert.match(v.review?.reasons.join() ?? '', /上一轮.*没有确认修好/);
+    // 次数用完：不再审，但要说清楚有问题没复核
+    await b.call('POST', `/api/tasks/${id}/review`, { decision: 'request_changes', feedback: '改' });
+    await b.until('重新交付', () => b.dev.startedTurns.length === 3 && b.d.store.getTask(id)?.state === 'REVIEWING');
+    const last = await b.view(id);
+    assert.equal(last.review?.status, 'skipped');
+    assert.match(last.suspicions.join(), /1 个必须修的问题没有复核/);
+  });
+
+  it('中途关闭审查，或改动全部撤回：旧版本的结论不再拦人', async () => {
+    const undo: StubScript = { steps: [{ run: async (s) => rmSync(path.join(s.cwd, 'a.txt')) }, end] };
+    const b = await boot({ dev: [work(), undo], rev: [review([bug])] });
+    const v = await b.view(await b.dispatch());
+    assert.deepEqual([v.review?.status, v.suspicions], ['not_needed', []]);
+    const c = await boot({ dev: [work(), work()], rev: [review([bug])], review: '  by: [rev]\n  max_rounds: 1\n' });
+    const id = await c.dispatch();
+    assert.equal((await c.view(id)).review?.status, 'findings');
+    assert.equal((await c.call('PATCH', '/api/projects/demo', { review: null })).status, 200);
+    await c.call('POST', `/api/tasks/${id}/review`, { decision: 'request_changes', feedback: '改' });
+    await c.until('重新交付', () => c.dev.startedTurns.length === 2 && c.d.store.getTask(id)?.state === 'REVIEWING');
+    const after = await c.view(id);
+    assert.deepEqual([after.review?.status, after.suspicions], ['not_needed', []]);
+  });
+
+  it('AC-9：返工次数到上限时不再自动打回，任务也不会失败', async () => {
+    const quiet = { verifyCmd: 'node -e 0' };
+    const lots: StubScript = { steps: [{ run: async (s) => writeFileSync(path.join(s.cwd, 'b.txt'), Array.from({ length: 210 }, (_, i) => `${i}`).join('\n')) }, end] };
+    // 前三次交付改动小、不触发审查；用户打回三次后第四次才审
+    const b = await boot({ dev: [work(), work(), work(), lots], rev: [review([{ ...bug, path: 'b.txt' }])], ...quiet });
+    const id = await b.dispatch();
+    for (const n of [2, 3, 4]) {
+      await b.call('POST', `/api/tasks/${id}/review`, { decision: 'request_changes', feedback: '改' });
+      await b.until('重新交付', () => b.dev.startedTurns.length === n && b.d.store.getTask(id)?.state === 'REVIEWING');
+    }
+    const v = await b.view(id);
+    assert.deepEqual([v.review?.status, v.review?.round, b.d.store.getTask(id)?.ctx.reworkCount], ['findings', 1, 3]);
+  });
+
+  it('审计开启时，审查轮次写入用途与被拒的工具调用', async () => {
+    const b = await boot({
+      dev: [work()],
+      rev: [{ steps: [{ emit: { type: 'approval_required', request: { approvalId: 'w', toolName: 'Write', input: { file_path: 'a.txt', content: 'x' } } } }, { awaitApproval: 'w', onAllow: [], onDeny: review([]).steps }] }],
+    });
+    await b.call('PATCH', '/api/projects/demo', { auditLevel: 'metrics' });
+    await b.dispatch();
+    const row = b.d.store.getUsage(b.rev.startedTurns[0]?.turnId as string);
+    assert.equal(row?.turn_purpose, 'independent_review');
+    assert.equal(row?.kind, 'reviewer');
   });
 
   it('AC-10：主控 Bot 不写理由不能通过，写了会留给用户看', async () => {
@@ -315,7 +373,7 @@ describe('独立审查', () => {
   it('项目设置：开启、关闭；不存在或已归档的审查员被拒', async () => {
     const b = await boot({ dev: [], review: null });
     const patch = (review: unknown) => b.call('PATCH', '/api/projects/demo', { review });
-    assert.equal((await patch({ by: ['ghost'] })).status, 400);
+    for (const id of ['ghost', 'old', 'ide']) assert.equal((await patch({ by: [id] })).status, 400, id);
     const on = await patch({ by: ['rev'] });
     assert.deepEqual(on.json.project.review, { by: ['rev'], when: 'risk', max_rounds: 2 });
     assert.equal((await b.call('PATCH', '/api/projects/demo', { name: '改名' })).json.project.review.by[0], 'rev', '改别的设置不会丢');
