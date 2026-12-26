@@ -1,5 +1,5 @@
 import { apiGet } from '../lib/api.ts';
-import type { ApprovalRow, BossOverride, StoredEvent, TaskRow } from '../lib/types.ts';
+import type { ApprovalRow, BossOverride, StoredEvent, TaskReview, TaskRow, TaskScope } from '../lib/types.ts';
 import { fmtTime, Json, Loadable, StateBadge } from './common.tsx';
 import { go, useCache, useQuery } from './hooks.tsx';
 import { TaskActionBar } from './Inbox.tsx';
@@ -13,6 +13,8 @@ export interface TaskDetailData {
   pendingApproval: ApprovalRow | null;
   bossOverrides: BossOverride[];
   suspicions: string[];
+  scope: TaskScope;
+  review: TaskReview | null;
   events: StoredEvent[];
 }
 
@@ -211,7 +213,7 @@ export function ReviewHistory(props: { taskId: string }) {
             {d.rounds.map((r) => (
               <div key={r.round} className="review-round">
                 <div className="muted small">
-                  第 {r.round} 轮 · {fmtTime(r.at)}
+                  第 {r.round} 轮 · {r.by === 'manager' ? '主控 Bot' : '你'} · {fmtTime(r.at)}
                   {r.head ? ` · 针对 ${r.head.slice(0, 7)}` : ''}
                 </div>
                 {r.feedback ? <div className="pre">总体：{r.feedback}</div> : null}

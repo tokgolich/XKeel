@@ -123,11 +123,11 @@ const FROZEN_PLAN_HINT = '检测到主仓关键配置、钩子或受保护分支
  * - 严格保持既有 plans / tasks 筛选口径与顺序（不将 EXECUTING 等非审批态的冻结计划混入 plans，保证旧 UI 100% 兼容）；
  * - 显式通过 frozenPlans 与 items 暴露全部已冻结计划（frozenReason !== null），排在高危审批之后、常规待办之前。
  */
-export function buildBossInbox(allPlans: readonly PlanRow[], allTasks: readonly TaskRow[]): BossInbox {
+export function buildBossInbox(allPlans: readonly PlanRow[], allTasks: readonly TaskRow[], scopeWaiting: (task: TaskRow) => boolean = () => false): BossInbox {
   const planTitle = new Map(allPlans.map((p) => [p.id, p.title]));
   const plans = allPlans.filter((p) => PLAN_INBOX_STATES.has(p.state));
   const tasks = allTasks.filter((t) =>
-    t.state === 'NEEDS_INPUT' ? t.ctx.reviewer === 'boss' || t.escalatedAt !== null : TASK_INBOX_STATES.has(t.state) || (t.state === 'REVIEWING' && t.ctx.reviewer === 'boss'),
+    t.state === 'NEEDS_INPUT' ? t.ctx.reviewer === 'boss' || t.escalatedAt !== null : TASK_INBOX_STATES.has(t.state) || (t.state === 'REVIEWING' && (t.ctx.reviewer === 'boss' || scopeWaiting(t))),
   );
 
   const frozenPlanRows = allPlans.filter((p): p is PlanRow & { readonly frozenReason: string } => p.frozenReason !== null);
@@ -181,7 +181,7 @@ export function buildBossInbox(allPlans: readonly PlanRow[], allTasks: readonly 
         ? 'approval'
         : t.state === 'NEEDS_INPUT'
           ? 'question'
-          : (t.state === 'REVIEWING' && t.ctx.reviewer === 'boss') || t.state === 'MERGE_CONFLICT'
+          : t.state === 'REVIEWING' || t.state === 'MERGE_CONFLICT'
             ? 'acceptance'
             : 'other';
     items.push({
@@ -303,6 +303,6 @@ export class Workflow {
 
   /** Boss Inbox：所有需要老板拍板的计划、冻结告警与任务（RFC §8.1 + M1 AC-4.4） */
   inbox(): BossInbox {
-    return buildBossInbox(this.store.listPlans(), this.store.listTasks());
+    return buildBossInbox(this.store.listPlans(), this.store.listTasks(), (t) => this.store.scopeWaiting(t));
   }
 }

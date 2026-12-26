@@ -10,7 +10,7 @@
  *    - 零信任防线：不可越权认领本机 CLI 员工的任务，不可用错误 employee_id 认领或交卷。
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -172,7 +172,8 @@ describe('多 Agent 协作：事前路径冲突检测与 IDE/MCP 认领交卷', 
       assert.equal(d.store.getTask(task.id)?.state, 'RUNNING');
 
       // 模拟用户在 WorkBuddy / Cursor IDE 中直接在专属隔离 Worktree 写入代码
-      const docFile = path.join(claimed.worktree_path, 'docs-workbuddy.md');
+      const docFile = path.join(claimed.worktree_path, 'docs/workbuddy.md');
+      mkdirSync(path.dirname(docFile), { recursive: true });
       writeFileSync(docFile, '# WorkBuddy MCP 协作交付\n\n通过独立 Git Worktree 完成。\n');
 
       // 3. 通过 MCP 交卷 → Daemon 自动补提交 + 采集客观 diff + 走完 VERIFYING 进入 REVIEWING
@@ -183,15 +184,15 @@ describe('多 Agent 协作：事前路径冲突检测与 IDE/MCP 认领交卷', 
           employee_id: 'ide-wb',
           status: 'completed',
           summary: '已在隔离 Worktree 完成文档编写',
-          changed_files: ['docs-workbuddy.md'],
-          evidence: [{ claim: '新增 WorkBuddy 联调文档', source: 'docs-workbuddy.md:1-3' }],
+          changed_files: ['docs/workbuddy.md'],
+          evidence: [{ claim: '新增 WorkBuddy 联调文档', source: 'docs/workbuddy.md:1-3' }],
         },
       });
       assert.equal(submitRes.isError ?? false, false);
 
       await waitUntil(() => d.store.getTask(task.id)?.state === 'REVIEWING');
       const reviewed = d.store.getTask(task.id)!;
-      assert.match(reviewed.diffStat ?? '', /docs-workbuddy\.md/);
+      assert.match(reviewed.diffStat ?? '', /docs\/workbuddy\.md/);
 
       // 4. 老板批准验收 → Daemon 自动合入集成分支，任务 COMPLETED
       const approved = await d.orchestrator.reviewDecision(task.id, 'approve', '', { kind: 'boss' });

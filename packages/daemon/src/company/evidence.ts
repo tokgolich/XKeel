@@ -9,7 +9,7 @@ import path from 'node:path';
 
 import type { TaskResult } from '@xkeel/core';
 
-import { pathsOverlap } from '../runtime/path-conflict.ts';
+import { outsideOwnedPaths } from '../runtime/scope-gate.ts';
 
 const NEGATED = /(未|没|没有|不|无法)(能)?(全部)?(通过|成功)|\bfail(ed|s|ing|ure)?\b|\bnot (all )?pass/i;
 const PASS_CLAIM = /(测试|验证|校验)?(全部)?(通过|成功)|\b(pass(ed|es)?|succeed(ed|s)?|success(ful)?|all green)\b/i;
@@ -26,16 +26,17 @@ export function evidenceSuspicions(input: {
   result: unknown;
   worktreePath: string | null;
   verify: unknown;
-  diffFiles?: readonly { path: string }[] | null;
+  diffFiles?: readonly { path: string; oldPath?: string }[] | null;
   ownedPaths?: readonly string[];
 }): string[] {
   const out: string[] = [];
 
   // 1. 事后越界修改审计：不依赖员工自述，直接拿 Daemon 客观采集的 diffFiles 与声明的 ownedPaths 交叉核对
   if (input.ownedPaths?.length && input.diffFiles?.length) {
-    const outside = input.diffFiles
-      .map((f) => f.path)
-      .filter((filePath) => !input.ownedPaths!.some((pattern) => pathsOverlap(filePath, pattern)));
+    const outside = outsideOwnedPaths(
+      input.diffFiles.flatMap((f) => (f.oldPath ? [f.oldPath, f.path] : [f.path])),
+      input.ownedPaths,
+    );
     if (outside.length) {
       const sample = outside.slice(0, 6).join('、');
       out.push(`实际改动越出声明的文件写入边界（owned_paths）：${sample}${outside.length > 6 ? ` 等共 ${outside.length} 个文件` : ''}`);

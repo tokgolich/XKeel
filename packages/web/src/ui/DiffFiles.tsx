@@ -9,8 +9,8 @@ export interface DiffFileDetail extends DiffFileStat {
   readonly tooLarge: boolean;
 }
 
-/** 规范化相对路径（与 Daemon path-conflict.ts 保持一致），空或含 .. 越界返回 null */
-export function normalizeRelativePath(raw: string): string | null {
+/** 规范化相对路径，空或含 .. 返回 null */
+function normalizeRelativePath(raw: string): string | null {
   let p = raw.trim().replaceAll('\\', '/');
   while (p.startsWith('./')) p = p.slice(2);
   p = p.replace(/^\/+/, '').replace(/\/+/g, '/').replace(/\/+$/, '');
@@ -18,36 +18,9 @@ export function normalizeRelativePath(raw: string): string | null {
   return p;
 }
 
-function baseAnchor(norm: string): { base: string; isGlob: boolean } {
-  const starIdx = norm.indexOf('*');
-  if (starIdx === -1) return { base: norm, isGlob: false };
-  const prefix = norm.slice(0, starIdx).replace(/\/+$/, '');
-  return { base: prefix, isGlob: true };
-}
-
-function isSameOrParent(parent: string, child: string): boolean {
-  if (!parent) return true;
-  return child === parent || child.startsWith(`${parent}/`);
-}
-
-/** 与 Daemon evidenceSuspicions 同口径判断两条路径/边界声明是否存在重叠 */
-export function ownedPathsOverlap(rawA: string, rawB: string): boolean {
-  const a = normalizeRelativePath(rawA);
-  const b = normalizeRelativePath(rawB);
-  if (!a || !b) return false;
-  if (a === b) return true;
-  const anchorA = baseAnchor(a);
-  const anchorB = baseAnchor(b);
-  if (anchorA.isGlob && isSameOrParent(anchorA.base, anchorB.base)) return true;
-  if (anchorB.isGlob && isSameOrParent(anchorB.base, anchorA.base)) return true;
-  return isSameOrParent(anchorA.base, anchorB.base) || isSameOrParent(anchorB.base, anchorA.base);
-}
-
-/** 判断改动文件是否落在任务声明的 ownedPaths 写入边界内（未声明边界时默认返回 true） */
-export function isPathInOwnedPaths(filePath: string, ownedPaths: readonly string[] | undefined): boolean {
-  if (!ownedPaths || ownedPaths.length === 0) return true;
-  return ownedPaths.some((pattern) => ownedPathsOverlap(filePath, pattern));
-}
+/** 越界文件以服务端清单为准（含改名前的路径），界面不自己判断 */
+const isOutside = (f: { path: string; oldPath?: string }, outside: readonly string[] | undefined): boolean =>
+  Boolean(outside?.length && (outside.includes(f.path) || (f.oldPath && outside.includes(f.oldPath))));
 
 export interface SensitivePathHint {
   readonly path: string;
@@ -153,7 +126,7 @@ export function DiffSummary(props: { files: readonly DiffFileStat[] }) {
 export interface DiffFileListProps {
   readonly files: Files | readonly DiffFileStat[];
   /** 可选：用于标记越出任务写入边界的文件 */
-  readonly ownedPaths?: readonly string[];
+  readonly outsidePaths?: readonly string[];
   /** 可选：展示客观路径特征标签（非语义审计） */
   readonly showPathHints?: boolean;
   /** 可选：样式风格，默认 legacy 100% 兼容既有 TaskDetail */
@@ -168,7 +141,6 @@ export interface DiffFileListProps {
 export function DiffFileList(props: DiffFileListProps) {
   if (props.variant === 'harbor') {
     const t = diffTotals(props.files);
-    const hasBoundary = Boolean(props.ownedPaths && props.ownedPaths.length > 0);
     return (
       <div className="hb-diff-file-list" data-testid="diff-files">
         <div className="hb-spread hb-diff-file-list-head">
@@ -187,7 +159,7 @@ export function DiffFileList(props: DiffFileListProps) {
         {props.files.length > 0 ? (
           <ul className="hb-evidence-files">
             {props.files.map((f) => {
-              const outside = hasBoundary && !isPathInOwnedPaths(f.path, props.ownedPaths);
+              const outside = isOutside(f, props.outsidePaths);
               const hints = props.showPathHints ? sensitivePathCategories(f.path) : [];
               const isActive = props.activePath === f.path;
               const inner = (
@@ -277,7 +249,7 @@ export interface DiffFilesNavProps {
   /** 每个文件的草稿批注数 */
   readonly commentCountByPath?: ReadonlyMap<string, number>;
   /** 可选：用于高亮越出任务写入边界的文件 */
-  readonly ownedPaths?: readonly string[];
+  readonly outsidePaths?: readonly string[];
   /** 视觉变体：legacy 兼容既有 ReviewView，harbor 对齐 Harbor 工作区 */
   readonly variant?: 'legacy' | 'harbor';
 }
@@ -285,12 +257,11 @@ export interface DiffFilesNavProps {
 /** 多文件 Diff 导航列表（含二进制与超大文件保护标记、草稿计数与写入边界标红） */
 export function DiffFilesNav(props: DiffFilesNavProps) {
   const isHarbor = props.variant === 'harbor';
-  const hasBoundary = Boolean(props.ownedPaths && props.ownedPaths.length > 0);
   return (
     <nav className={isHarbor ? 'hb-diff-files' : 'review-files'} aria-label="改动文件">
       {props.files.map((f) => {
         const count = props.commentCountByPath?.get(f.path) ?? 0;
-        const outside = hasBoundary && !isPathInOwnedPaths(f.path, props.ownedPaths);
+        const outside = isOutside(f, props.outsidePaths);
         const active = f.path === props.currentPath;
         const titleText = f.oldPath ? `${f.oldPath} → ${f.path}` : f.path;
         return (

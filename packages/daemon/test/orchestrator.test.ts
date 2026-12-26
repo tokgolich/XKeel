@@ -200,7 +200,8 @@ describe('主管统筹全链路（Plan Gate → DAG 派发 → 沙箱 Verify →
                 assert.match(inspect.data.diff_stat, /a\.txt/, 'diff 由 Daemon 客观采集');
                 assert.equal(inspect.data.verify.passed, true);
                 assert.match(inspect.data.employee_result, /^<untrusted_employee_output>/, '员工自述包裹为不可信数据');
-                const r = await mcp(spec, 'task_review_decision', { task_id: a, decision: 'approve' });
+                const diff = await mcp(spec, 'task_diff', { task_id: a });
+                const r = await mcp(spec, 'task_review_decision', { task_id: a, decision: 'approve', head: diff.data.head });
                 assert.equal(r.data.state, 'COMPLETED', r.text);
               },
             },
@@ -211,7 +212,8 @@ describe('主管统筹全链路（Plan Gate → DAG 派发 → 沙箱 Verify →
           steps: [
             {
               run: async (spec) => {
-                const r = await mcp(spec, 'task_review_decision', { task_id: ids['任务 B'], decision: 'approve' });
+                const diff = await mcp(spec, 'task_diff', { task_id: ids['任务 B'] });
+                const r = await mcp(spec, 'task_review_decision', { task_id: ids['任务 B'], decision: 'approve', head: diff.data.head });
                 assert.equal(r.data.state, 'COMPLETED', r.text);
               },
             },

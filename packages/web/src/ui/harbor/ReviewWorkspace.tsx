@@ -3,9 +3,9 @@
  * - 严格 2 栏 Harbor 审阅布局（桌面 `1.45fr 1fr`，窄屏自动单栏堆叠）；
  * - 左栏无损复用 `ReviewView.tsx` 全套能力：多文件列表（含二进制与超大文件保护）、old/new 双侧行号批注、
  *   Shift 多行连选、`taskId:head` 草稿持久化、「记进记忆」、可选 M1.5 `reasonCode`、409 HEAD 过期保护与历次批注 `outdated` 标记；
- * - 右栏严格呈现真实 Daemon 客观证据：`verify` 实测命令/状态/耗时/纯文本输出、`ownedPaths` 与改动文件核对、
+ * - 右栏严格呈现真实 Daemon 客观证据：`verify` 实测命令/状态/耗时/纯文本输出、文件范围核对、独立审查、
  *   `suspicions` 客观疑点与 `sandboxDenials`、客观「路径提示（非语义审计）」以及物理分隔的「员工自述（未经核实）」；
- * - 零伪造 M2 跨模型复核数据；存在疑点 / 沙箱拦截 / 基线未验证或失败时，点击「核对并验收」弹出原生
+ * - 文件范围与独立审查的结论以服务端为准；存在疑点 / 沙箱拦截 / 基线未验证或失败时，点击「核对并验收」弹出原生
  *   `<dialog className="xkharbor-modal hb-modal">` 知悉风险确认框，勾选后解锁最终验收提交。
  */
 import '../../styles/harbor-review.css';
@@ -16,13 +16,12 @@ import { STATE_LABEL } from '../../lib/actions.ts';
 import { ApiError, apiGet, apiPost } from '../../lib/api.ts';
 import { viewable } from '../../lib/files.ts';
 import { parseHarborHash, routeHash } from '../../lib/route.ts';
-import type { AcceptAndMergeResponse, ApprovalRow, BossOverride, DiffFileStat, Overview, StoredEvent, TaskRow } from '../../lib/types.ts';
+import type { AcceptAndMergeResponse, ApprovalRow, BossOverride, DiffFileStat, Overview, StoredEvent, TaskReview, TaskRow, TaskScope } from '../../lib/types.ts';
 import { CanWrite, ErrorBox, Loadable, StateBadge } from '../common.tsx';
 import {
   collectSensitivePathHints,
   DiffFileList,
   diffTotals,
-  isPathInOwnedPaths,
 } from '../DiffFiles.tsx';
 import { go, useCache, useQuery } from '../hooks.tsx';
 import { FileStrip } from '../FilePreview.tsx';
@@ -51,6 +50,7 @@ import {
   useReviewDraft,
   type DiffList,
 } from '../ReviewView.tsx';
+import { ReviewResultCard, ScopeCard } from './DeliveryChecks.tsx';
 import { captureFocus, restoreFocus, useOptionalHarborShell, type CapturedFocus } from './shell-context.tsx';
 
 export interface ReviewWorkspaceProps {
@@ -63,6 +63,8 @@ interface TaskDetailPayload {
   readonly pendingApproval: ApprovalRow | null;
   readonly bossOverrides: readonly BossOverride[];
   readonly suspicions: readonly string[];
+  readonly scope: TaskScope;
+  readonly review: TaskReview | null;
   readonly events: readonly StoredEvent[];
   readonly acceptAndMerge: { readonly single: boolean; readonly targetBranch: string };
 }
@@ -182,6 +184,7 @@ function RiskConsentApproveModal(props: ConsentModalProps) {
       dlg.showModal();
     } else if (!props.open && dlg.open) {
       dlg.close();
+      setChecked(false);
     }
   }, [props.open]);
 
@@ -348,11 +351,17 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
           const project = plan ? (projectMap.get(plan.projectId) ?? null) : null;
           const employee = task.employeeId ? (employeeMap.get(task.employeeId) ?? null) : null;
 
+          const scopeBlocked = detail.scope.status === 'outside' || detail.scope.status === 'unknown';
+          // 允许过的不再标红，文件范围卡片里仍会列出
+          const outsidePaths = scopeBlocked ? detail.scope.files : [];
+
           const canReview = canWrite && task.state === 'REVIEWING' && task.ctx.reviewer === 'boss';
           const readonlyReason = !canWrite
             ? '当前处于只读或断线状态，仅可查看代码改动与实测证据。'
             : task.ctx.reviewer !== 'boss'
-              ? '该任务由主控 Bot 验收，此处仅提供改动与实测证据只读查看。'
+              ? scopeBlocked && task.state === 'REVIEWING'
+                ? '该任务由主控 Bot 验收，但文件范围要你先处理：请在右侧「文件范围」里决定。'
+                : '该任务由主控 Bot 验收，此处仅提供改动与实测证据只读查看。'
               : task.state !== 'REVIEWING'
                 ? `当前任务状态为「${STATE_LABEL[task.state] ?? task.state}」，下方保留历史改动与审阅批注（只读）。`
                 : null;
@@ -366,12 +375,6 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                 : [];
           const fileTotals = diffTotals(evidenceFiles);
 
-          // 越界文件核对（与后端 evidenceSuspicions 同口径）
-          const outsideFiles =
-            task.ownedPaths.length > 0
-              ? evidenceFiles.filter((f) => !isPathInOwnedPaths(f.path, task.ownedPaths))
-              : [];
-          const boundarySuspicions = suspicions.filter((s) => /owned_paths|写入边界/.test(s));
 
           // 客观路径提示（非语义审计）
           const pathHints = collectSensitivePathHints(evidenceFiles);
@@ -697,7 +700,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                           onDraftChange={saveDraft}
                           selectedPath={selectedPath}
                           onSelectPath={setSelectedPath}
-                          ownedPaths={task.ownedPaths}
+                          outsidePaths={outsidePaths}
                           variant="harbor"
                         />
                       )}
@@ -714,6 +717,13 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                   </section>
 
                   {canReview ? (
+                    <>
+                    {scopeBlocked ? (
+                      <div className="hb-review-readonly-note" data-testid="scope-blocked-note">
+                        <IconAlertTriangle size={14} />
+                        <span>{detail.scope.status === 'unknown' ? '现在读不到这个任务的改动，没法核对文件范围，所以不能合并。可以在「文件范围」里退回重做。' : '有文件超出了任务范围。先在「文件范围」里允许或退回，之后才能合并。'}</span>
+                      </div>
+                    ) : null}
                     <ReviewActionBar
                       task={task}
                       head={head}
@@ -737,7 +747,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                             },
                           }
                         : {})}
-                      approveBlocked={diffQuery.status !== 'ok'}
+                      approveBlocked={diffQuery.status !== 'ok' || scopeBlocked}
                       approveLabel={single && diffQuery.status === 'ok' && !head ? '验收通过' : single ? `验收并合并到 ${targetBranch}` : '通过这一项'}
                       {...(single && head ? { submitApprove: () => acceptAndMerge(false), pendingLabel: '处理中，有新提交时会重跑测试…' } : {})}
                       showReasonCode
@@ -745,6 +755,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                       invalidateKeys={invalidateKeys}
                       variant="harbor"
                     />
+                    </>
                   ) : null}
 
                   <ReviewHistoryPanel taskId={taskId} variant="harbor" />
@@ -824,51 +835,8 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                     </div>
                   </section>
 
-                  {/* 2. 改动文件与写入范围（ownedPaths / diffFiles） */}
-                  <section className="hb-evidence-card" data-testid="evidence-scope">
-                    <div className="hb-evidence-head">
-                      <h2>
-                        <IconFolder size={14} />
-                        改动文件与写入范围
-                      </h2>
-                      {task.ownedPaths.length === 0 ? (
-                        <span className="hb-badge tone-dim">未限定写入范围</span>
-                      ) : outsideFiles.length > 0 || boundarySuspicions.length > 0 ? (
-                        <span className="hb-badge tone-hot hb-tabular">
-                          越界 {outsideFiles.length || boundarySuspicions.length} 项
-                        </span>
-                      ) : (
-                        <span className="hb-badge tone-green">均在边界内</span>
-                      )}
-                    </div>
-                    <div className="hb-evidence-body">
-                      <div>
-                        <div className="hb-fine" style={{ marginBottom: 5 }}>
-                          声明的写入范围（ownedPaths）：
-                        </div>
-                        {task.ownedPaths.length > 0 ? (
-                          <div className="hb-owned-chips">
-                            {task.ownedPaths.map((p, i) => (
-                              <code key={`${i}-${p}`} className="hb-owned-chip">
-                                {p}
-                              </code>
-                            ))}
-                          </div>
-                        ) : (
-                          <div className="hb-fine">未限定写入范围（本次任务未声明 ownedPaths）。</div>
-                        )}
-                      </div>
-
-                      {boundarySuspicions.length > 0 ? (
-                        <ul className="hb-evidence-alert-list">
-                          {boundarySuspicions.map((s, i) => (
-                            <li key={`${i}-${s}`} className="hb-evidence-alert-item">
-                              {s}
-                            </li>
-                          ))}
-                        </ul>
-                      ) : null}
-
+                  {/* 2. 文件范围（服务端核对结果） */}
+                  <ScopeCard key={task.id} task={task} scope={detail.scope}>
                       <div>
                         <div className="hb-fine" style={{ marginBottom: 5 }}>
                           Daemon 实测改动文件（点击可跳转左侧 Diff）：
@@ -876,7 +844,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                         {evidenceFiles.length > 0 ? (
                           <DiffFileList
                             files={evidenceFiles}
-                            ownedPaths={task.ownedPaths}
+                            outsidePaths={outsidePaths}
                             showPathHints
                             variant="harbor"
                             activePath={selectedPath}
@@ -888,8 +856,9 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                           <div className="hb-fine">暂无实际改动文件。</div>
                         )}
                       </div>
-                    </div>
-                  </section>
+                  </ScopeCard>
+
+                  <ReviewResultCard review={detail.review} head={head} onSelectFile={setSelectedPath} />
 
                   {/* 3. 客观疑点与沙箱拦截 + 路径提示（非语义审计） */}
                   <section className="hb-evidence-card" data-testid="evidence-suspicions">
@@ -1047,8 +1016,6 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                     </div>
                   </section>
 
-                  {/* 5. 诚实留白说明（严禁伪造 M2 跨模型复核署名或记录） */}
-                  <p className="hb-m2-note">独立异构复核将在后续 M2 启用；当前以上证据均来自本机 Daemon 实测。</p>
                 </aside>
               </div>
 

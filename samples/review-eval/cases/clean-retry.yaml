@@ -1,0 +1,53 @@
+id: clean-retry
+title: 请求失败时重试
+kind: clean
+brief: |
+  在 `src/retry.js` 加 `retry(fn, times)`：fn 失败时重试，最多一共调用 times 次；全部失败时抛出最后一次的错误。times 一定是大于 0 的整数。不需要等待间隔。
+before:
+  src/retry.js: |
+    export const noop = async () => undefined;
+after:
+  src/retry.js: |
+    export const noop = async () => undefined;
+
+    /** 最多调用 times 次；全部失败时抛出最后一次的错误 */
+    export async function retry(fn, times) {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await fn();
+        } catch (error) {
+          if (attempt >= times) throw error;
+        }
+      }
+    }
+  test/retry.test.js: |
+    import assert from 'node:assert/strict';
+    import { it } from 'node:test';
+    import { retry } from '../src/retry.js';
+
+    it('失败后重试，成功就返回', async () => {
+      let calls = 0;
+      const result = await retry(async () => {
+        calls++;
+        if (calls < 3) throw new Error(`第 ${calls} 次失败`);
+        return 'ok';
+      }, 3);
+      assert.deepEqual([result, calls], ['ok', 3]);
+    });
+
+    it('全部失败时抛出最后一次的错误', async () => {
+      let calls = 0;
+      await assert.rejects(retry(async () => {
+        calls++;
+        throw new Error(`第 ${calls} 次失败`);
+      }, 2), /第 2 次失败/);
+      assert.equal(calls, 2);
+    });
+proof: |
+  import { retry } from './src/retry.js';
+  import assert from 'node:assert/strict';
+  let n = 0;
+  assert.equal(await retry(async () => { if (++n < 3) throw new Error(String(n)); return n; }, 3), 3);
+  n = 0;
+  await assert.rejects(retry(async () => { throw new Error(String(++n)); }, 2), /2/);
+  assert.equal(n, 2);

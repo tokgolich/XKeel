@@ -172,6 +172,8 @@ export interface PlanRuntimePatch {
 /** 一个文件相对集成分支的改动行数；二进制文件为 null */
 export interface DiffFile {
   readonly path: string;
+  /** 改名前的路径 */
+  readonly oldPath?: string;
   readonly added: number | null;
   readonly deleted: number | null;
 }
@@ -603,7 +605,7 @@ export interface ProposalRow {
   readonly result: unknown;
 }
 
-export type UsageKind = 'chief' | 'manager' | 'employee' | 'employee_chat';
+export type UsageKind = 'chief' | 'manager' | 'reviewer' | 'employee' | 'employee_chat';
 /** running：轮次进行中；interrupted：Daemon 重启时发现仍是 running（进程已不在） */
 export type UsageOutcome = 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout' | 'interrupted' | 'backfilled';
 export const USAGE_GROUPS = ['adapter', 'employee', 'project', 'plan', 'kind', 'day'] as const;
@@ -964,6 +966,30 @@ export class Store {
 
   listEntityEventsOfType(entityType: StoredEvent['entityType'], entityId: string, type: string): StoredEvent[] {
     return (this.db.prepare('SELECT * FROM events WHERE entity_type = ? AND entity_id = ? AND type = ? ORDER BY seq').all(entityType, entityId, type) as unknown as RawEvent[]).map(toEvent);
+  }
+
+  listReviewEvents(taskId: string): StoredEvent[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM events WHERE entity_type = 'task' AND entity_id = ? AND type IN ('task.review_started', 'task.review_finished', 'task.review_dismissed') ORDER BY seq")
+        .all(taskId) as unknown as RawEvent[]
+    ).map(toEvent);
+  }
+
+  /** 交付越出声明范围、正等用户允许或退回（以最近一次核对或允许的记录为准） */
+  scopeWaiting(task: TaskRow): boolean {
+    return task.state === 'REVIEWING' && ['outside', 'unknown'].includes(this.lastScope(task) ?? '');
+  }
+
+  /** 最近一次范围核对的结论；用户允许之后为 allowed，没有记录时为 null */
+  lastScope(task: Pick<TaskRow, 'id' | 'ownedPaths'>): string | null {
+    if (!task.ownedPaths?.length) return null;
+    const row = this.db
+      .prepare("SELECT * FROM events WHERE entity_type = 'task' AND entity_id = ? AND type IN ('task.scope_checked', 'task.scope_exception') ORDER BY seq DESC LIMIT 1")
+      .get(task.id) as unknown as RawEvent | undefined;
+    if (!row) return null;
+    const e = toEvent(row);
+    return e.type === 'task.scope_exception' ? 'allowed' : ((e.payload as { status?: string }).status ?? null);
   }
 
   /** 某个实体最近的事件（任务详情抽屉用），按时间正序 */

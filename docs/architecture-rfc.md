@@ -120,7 +120,8 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 | 1 | `roster_list()` | 返回当前项目可用员工花名册（岗位、绑定引擎、能力标签、实时状态） |
 | 2 | `plan_propose(summary, tasks[])` | 提交结构化拆解计划（子任务 ≤ 10、依赖 `depends_on[]`、拟派员工、是否开 Worktree），进入 **Plan Gate** 待老板审批；主管调用后即可结束本轮 |
 | 3 | `task_inspect(task_id)` | 返回结构化 `TaskResult`（员工摘要、Daemon 客观采集的 `git diff --stat`、`verify_cmd` 实测输出、以及强制高亮的 **`boss_overrides[]`**；员工文本包裹不可信数据块标记） |
-| 4 | `task_review_decision(task_id, decision, feedback)` | 正式验收出口：`decision ∈ { "approve", "request_changes", "escalate_boss" }`；`approve` 触发 Daemon 合并进集成分支，`request_changes` 附反馈打回原员工（受重做上限约束） |
+| 4 | `task_review_decision(task_id, decision, feedback, head?, comments?, dismissals?)` | 正式验收出口：`decision ∈ { "approve", "request_changes", "escalate_boss" }`；`approve` 触发 Daemon 合并进集成分支，`request_changes` 附反馈打回原员工（受重做上限约束） |
+| 4b | `task_diff(task_id, path?, offset?)` | 2026-12-26 增量：只读查看本计划任务的实际改动，分段返回。有改动的任务必须在本轮看过当前版本，`approve` 时带上 `head` |
 | 5 | `ask_boss(question, options[])` | **非阻塞**：仅登记问题到 Boss Inbox 并置 Plan 为 `AWAITING_BOSS`，主管随即结束本轮释放槽位；老板答复后作为新事件再次唤醒主管。只挂给岗位有 `ask_boss` 权限的主管 |
 | 6 | `task_answer(task_id, answer, citations[])` | **公司模型修订新增（第 4 批已落地）**：主管代答员工 `NEEDS_INPUT` 的问题；`citations` 必填，只能是 `kb_search` 返回的、适用于本项目的知识条目（`kb:<文件名>`）或章程条款（`charter:<二级标题>`），Daemon 逐条核对存在性；无依据不得代答，本轮结束后由 Daemon 自动转老板 |
 
@@ -235,6 +236,13 @@ Daemon 内部先暴露受**每轮次独立短期 Bearer Token** 保护的 HTTP C
 | 任意非终态 | 老板手动取消 | `CANCELLED` | `kill(-pgid)`，终态 |
 
 **Task FSM 补充规则（三审 + M1 增量）**：
+
+> **2026-12-26 增量（状态与转移不变）**：`verify_cmd` 通过后，仍在 `VERIFYING` 内依次做两项检查，全部结束才进入 `REVIEWING`。
+> 1. **范围核对**：任务声明了 `owned_paths` 时，核对完整改动清单（含改名前的路径）。第一次越界沿用 `VERIFY_FAILED` 转移自动打回；之后仍越界，所有合入入口都拒绝，直到用户在浏览器会话中允许这份改动。
+> 2. **独立审查**（按项目开启，默认关闭）：由与执行者工具不同的 Bot 用只读新会话检查有风险的交付。第一次发现必须修的问题时自动打回，每个任务最多审两次。上一轮必须修的问题没确认修好时，下一版改动再小也要复核；次数用完则作为疑点写明没有复核。超时、限流或出错都记为“审查未完成”，作为疑点交给验收人，不当作通过。
+>
+> 返工次数用完后不再自动打回，也不会因此转 `FAILED`。重启时若只差审查，只补跑审查一次，不走 `INTERRUPTED`。
+
 - **终态只有 `COMPLETED` / `CANCELLED`**。`FAILED` / `TIMED_OUT` / `INTERRUPTED` / `BLOCKED` / `RATE_LIMITED` / `MERGE_CONFLICT` 在普通模式下都是“待裁决态”：不会自动流转，必须由主管或老板给出出口；**M1 过夜续航模式例外**：仅允许 Daemon 在过夜截止时间与分离计数（限流等待计数 / 崩溃重试计数）护栏内，对 `RATE_LIMITED` / `INTERRUPTED` / `TIMED_OUT` / 非账单致命 `FAILED` 及 `VERIFYING` 触发 `AUTO_RESUME`（不消耗 `reworkCount`），超限或遇账单致命错后仍停在待裁决态转人工。回归用例：`samples/fsm-golden/task/auto-resume.json`。
 - **审核人**：主管统筹的 Plan 由主管验收；`reviewer=boss`（单兵直派）的 Plan 由老板在 Boss Inbox 中验收，不唤醒主管。
 - **升级链（公司模型修订，第 4 批已落地）**：规则 `task.running.needs_input` 的副作用按审核人区分（主管 → `WAKE_MANAGER`，老板 → `PUSH_QUESTION_CARD`）；新增规则 `task.needs_input.manager_answered`（守卫：`reviewer=manager`）。主管答不了时的升级由 Daemon 执行（§3.4 判定 21），不新增状态。回归用例：`samples/fsm-golden/task/needs-input-*.json`。

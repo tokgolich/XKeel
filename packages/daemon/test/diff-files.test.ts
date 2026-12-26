@@ -44,7 +44,7 @@ describe('parseNumstatZ', () => {
       { path: 'gone.txt', added: 0, deleted: 2 },
       { path: 'img.bin', added: null, deleted: null },
       { path: 'keep.txt', added: 2, deleted: 1 },
-      { path: 'new.md', added: 0, deleted: 0 },
+      { path: 'new.md', oldPath: 'old.md', added: 0, deleted: 0 },
       { path: weirdFile, added: 1, deleted: 0 },
     ]);
     // 全平台同样覆盖 parseNumstatZ 对含制表符/换行路径的解析

@@ -5,9 +5,7 @@
  * - 注入员工的返工清单由服务端确定性生成；「已过时」按批注时的 HEAD 与当前 HEAD 的 diff 只读计算。
  * 所有 git 调用都是参数数组（不经 Shell），路径放在 `--` 之后。
  */
-import { runGit } from '@xkeel/core';
-
-import { planBranch, taskBranch } from './git-ops.ts';
+import { planBranch, runSafeGit, taskBranch } from './git-ops.ts';
 
 /** 单文件超过这么多行（增 + 删）或输出超过 512 KB 时不返回内容 */
 export const DIFF_FILE_MAX_LINES = 3000;
@@ -96,7 +94,7 @@ export function parseUnifiedDiff(text: string): DiffHunk[] {
 
 async function revParse(repo: string, ref: string): Promise<string | null> {
   try {
-    return (await runGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { cwd: repo })).stdout.trim() || null;
+    return (await runSafeGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { cwd: repo })).stdout.trim() || null;
   } catch {
     return null; // 分支不存在（任务还没建 Worktree）
   }
@@ -108,25 +106,31 @@ async function revParse(repo: string, ref: string): Promise<string | null> {
  * 用它的第一父提交（合并前的集成分支）求 merge-base。
  */
 async function diffBase(repo: string, plan: string, head: string): Promise<string> {
-  const mergeBase = (await runGit(['merge-base', plan, head], { cwd: repo })).stdout.trim();
+  const mergeBase = (await runSafeGit(['merge-base', plan, head], { cwd: repo })).stdout.trim();
   if (mergeBase !== head) return mergeBase;
-  const merges = (await runGit(['rev-list', '--first-parent', '--merges', '--parents', plan], { cwd: repo })).stdout.split('\n');
+  const merges = (await runSafeGit(['rev-list', '--first-parent', '--merges', '--parents', plan], { cwd: repo })).stdout.split('\n');
   for (const line of merges) {
     const [, first, ...others] = line.trim().split(' ');
-    if (first && others.includes(head)) return (await runGit(['merge-base', first, head], { cwd: repo })).stdout.trim();
+    if (first && others.includes(head)) return (await runSafeGit(['merge-base', first, head], { cwd: repo })).stdout.trim();
   }
   return mergeBase; // 快进合并等找不到合并提交的情况：如实返回空 diff
 }
 
-/** 任务 diff 的文件列表与头信息；任务分支或集成分支不存在时返回 null */
-export async function taskDiff(repo: string, planId: string, taskId: string): Promise<TaskDiff | null> {
+/** 任务改动的起止提交；任务分支或集成分支不存在时返回 null */
+export async function taskRange(repo: string, planId: string, taskId: string): Promise<{ base: string; head: string } | null> {
   const head = await revParse(repo, taskBranch(taskId));
   const plan = await revParse(repo, planBranch(planId));
-  if (!head || !plan) return null;
-  const base = await diffBase(repo, plan, head);
-  const out = (await runGit(['diff', '--numstat', '-z', '-M', '--no-ext-diff', base, head], { cwd: repo })).stdout;
+  return head && plan ? { base: await diffBase(repo, plan, head), head } : null;
+}
+
+/** 任务 diff 的文件列表与头信息；任务分支或集成分支不存在时返回 null */
+export async function taskDiff(repo: string, planId: string, taskId: string, maxFiles = 300): Promise<TaskDiff | null> {
+  const range = await taskRange(repo, planId, taskId);
+  if (!range) return null;
+  const { base, head } = range;
+  const out = (await runSafeGit(['diff', '--numstat', '-z', '-M', '--no-ext-diff', base, head], { cwd: repo })).stdout;
   const files = parseNumstatZFull(out)
-    .slice(0, 300)
+    .slice(0, maxFiles)
     .map((f) => {
       const binary = f.added === null || f.deleted === null;
       return { ...f, binary, tooLarge: !binary && (f.added ?? 0) + (f.deleted ?? 0) > DIFF_FILE_MAX_LINES };
@@ -138,9 +142,32 @@ export async function taskDiff(repo: string, planId: string, taskId: string): Pr
 export async function fileHunks(repo: string, diff: TaskDiff, file: DiffFileEntry, from = diff.base, to = diff.head, context = 3): Promise<DiffHunk[] | null> {
   if (file.binary || file.tooLarge) return null;
   const paths = file.oldPath ? [file.oldPath, file.path] : [file.path];
-  const out = (await runGit(['diff', '--no-color', '--no-ext-diff', '-M', `-U${context}`, from, to, '--', ...paths], { cwd: repo })).stdout;
+  const out = (await runSafeGit(['diff', '--no-color', '--no-ext-diff', '-M', `-U${context}`, from, to, '--', ...paths], { cwd: repo })).stdout;
   if (Buffer.byteLength(out) > DIFF_FILE_MAX_BYTES) return null;
   return parseUnifiedDiff(out);
+}
+
+/** 给主管 / 审查员分段阅读的文本；行首是旧行号与新行号，过长的行截断 */
+export const DIFF_PAGE_LINES = 400;
+export const DIFF_PAGE_CHARS = 60_000;
+const DIFF_LINE_CHARS = 1000;
+
+export function renderHunks(hunks: readonly DiffHunk[]): string[] {
+  const sign = { add: '+', del: '-', ctx: ' ' } as const;
+  const no = (n: number | null): string => String(n ?? '').padStart(5);
+  return hunks.flatMap((h) => [
+    h.header.slice(0, DIFF_LINE_CHARS),
+    ...h.lines.map((l) => `${no(l.old)} ${no(l.new)} ${sign[l.kind]}${l.text.length > DIFF_LINE_CHARS ? `${l.text.slice(0, DIFF_LINE_CHARS)}…（本行过长，已截断）` : l.text}`),
+  ]);
+}
+
+export function pageLines(lines: readonly string[], offset: number): { content: string; total: number; next: number | null } {
+  let end = offset;
+  for (let size = 0; end < lines.length && end - offset < DIFF_PAGE_LINES; end++) {
+    size += (lines[end] as string).length + 1;
+    if (size > DIFF_PAGE_CHARS && end > offset) break;
+  }
+  return { content: lines.slice(offset, end).join('\n'), total: lines.length, next: end < lines.length ? end : null };
 }
 
 export interface ReviewCommentInput {
@@ -223,7 +250,7 @@ export async function outdatedFlags(repo: string, fromHead: string, toHead: stri
   for (const c of comments) {
     let hunks = cache.get(c.path);
     if (!hunks) {
-      const raw = (await runGit(['diff', '--no-color', '--no-ext-diff', '-U0', fromHead, toHead, '--', c.path], { cwd: repo })).stdout;
+      const raw = (await runSafeGit(['diff', '--no-color', '--no-ext-diff', '-U0', fromHead, toHead, '--', c.path], { cwd: repo })).stdout;
       hunks = parseUnifiedDiff(raw);
       cache.set(c.path, hunks);
     }

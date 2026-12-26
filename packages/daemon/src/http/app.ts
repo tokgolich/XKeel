@@ -31,11 +31,11 @@ import { COMPANY_READ_TOOLS, handleCompanyMcp } from '../mcp/company-mcp.ts';
 import { EMPLOYEE_CHAT_TOOLS, handleEmployeeChatMcp } from '../mcp/employee-chat-mcp.ts';
 import { EXTERNAL_MCP_TOOLS, handleExternalClientMcp } from '../mcp/external-client-mcp.ts';
 import { detectParallelPathConflicts } from '../runtime/path-conflict.ts';
+import { handleReviewerMcp } from '../mcp/reviewer-mcp.ts';
 import { handleManagerMcp, MANAGER_MCP_TOOLS } from '../mcp/manager-mcp.ts';
 import { loadKnowledge } from '../company/knowledge.ts';
 import { permissionsOf } from '../config/company-config.ts';
 import { mountStatic } from './static.ts';
-import { evidenceSuspicions } from '../company/evidence.ts';
 import { CommandInvalidError, CommandRejectedError, CoordinatorRequiredError, MergeBlockedError, type Orchestrator } from '../runtime/orchestrator.ts';
 import { FREEZE_VERDICTS, REASON_CODES, type FreezeVerdict } from '../runtime/audit.ts';
 import { createUnsandboxedGrant, evaluateUnsandboxedGrant, type TrustGrantEvaluation } from '../runtime/trust-grants.ts';
@@ -253,6 +253,14 @@ const ReviewBody = z
   })
   .strict();
 const AcceptAndMergeBody = z.object({ head: z.string().regex(/^[0-9a-f]{40,64}$/), acknowledgeRisks: z.boolean().default(false) }).strict();
+const ScopeDecisionBody = z
+  .object({
+    decision: z.enum(['allow', 'return']),
+    head: z.string().regex(/^[0-9a-f]{40,64}$/).nullable(),
+    files: z.array(z.string().min(1).max(4096)).max(20_000),
+    note: z.string().trim().max(5000).optional(),
+  })
+  .strict();
 const IdParam = z.uuid();
 const UPLOAD_FILE_RE = /^[0-9]{8}-[a-f0-9]{12}\.(png|jpg|webp|gif)$/;
 const UPLOAD_MIME_TO_EXT = {
@@ -478,7 +486,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
           automationId: auto.get(t.id) ?? null,
           resumeAfterAt: t.resumeAfterAt,
           diffFilesCount: t.diffFiles ? t.diffFiles.length : null,
-          suspicionsCount: evidenceSuspicions(t).length,
+          suspicionsCount: deps.orchestrator.suspicionsOf(t).length,
         };
       });
     };
@@ -565,7 +573,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const status = z.enum(['pending', 'approved', 'rejected']).optional().parse(c.req.query('status'));
     return c.json({ proposals: deps.store.listProposals(status) });
   });
-  app.get('/api/tasks/:id', need('read'), (c) => {
+  app.get('/api/tasks/:id', need('read'), async (c) => {
     const task = deps.store.getTask(id(c));
     if (!task) throw new NotFoundError('Task', c.req.param('id'));
     return c.json({
@@ -573,7 +581,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
       pendingApproval: deps.store.pendingApprovalForTask(task.id),
       bossOverrides: deps.store.listBossOverrides(task.planId, task.id),
       // Daemon 客观核对（公司模型修订 §7.2），与主管 task_inspect 同源
-      suspicions: evidenceSuspicions(task),
+      suspicions: deps.orchestrator.suspicionsOf(task),
+      review: deps.orchestrator.reviewOf(task),
+      scope: await deps.orchestrator.taskScope(task.id),
       acceptAndMerge: deps.orchestrator.acceptAndMergeTarget(task.id),
       events: deps.store.listEntityEvents('task', task.id),
     });
@@ -853,7 +863,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
         projectId: plans.get(t.planId)?.projectId ?? null,
         diffStat: t.diffStat,
         verify: t.verify,
-        suspicionsCount: evidenceSuspicions(t).length,
+        suspicionsCount: deps.orchestrator.suspicionsOf(t).length,
         worktreePath: t.worktreePath,
         updatedAt: t.updatedAt,
       })),
@@ -916,6 +926,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
     if (grant) return handleCompanyMcp({ store: deps.store, config: deps.config, orchestrator: deps.orchestrator, chief: deps.chief }, grant, c.req.raw);
     const chatGrant = bearer ? deps.chief.employeeChatGrantFor(bearer) : null;
     if (chatGrant) return handleEmployeeChatMcp(deps.store, deps.config, chatGrant, c.req.raw);
+    const reviewGrant = bearer ? deps.orchestrator.reviewGrantFor(bearer) : null;
+    if (reviewGrant) return handleReviewerMcp(deps.orchestrator, reviewGrant, c.req.raw);
     return handleManagerMcp(deps.orchestrator, c.req.raw);
   });
 
@@ -1489,6 +1501,11 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const body = AcceptAndMergeBody.parse(await c.req.json());
     const result = await deps.orchestrator.acceptAndMerge(id(c), body);
     return c.json({ ...result, task: deps.store.getTask(id(c)) });
+  });
+  // 越界文件：允许（只对当前这份改动有效）或退回（只有浏览器会话）
+  app.post('/api/tasks/:id/scope-exception', need('boss'), async (c) => {
+    const body = ScopeDecisionBody.parse(await c.req.json());
+    return c.json({ task: await deps.orchestrator.decideScope(id(c), body) });
   });
   // 放到后台前的提醒：没提交的改动后台看不到
   app.get('/api/projects/:id/uncommitted', need('read'), async (c) => c.json(await deps.orchestrator.uncommitted(ProjectId.parse(c.req.param('id')))));

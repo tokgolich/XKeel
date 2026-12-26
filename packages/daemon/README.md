@@ -18,7 +18,7 @@
 | **第七批（用量与日志）**：用量台账 `usage_stats`（迁移 v4 + 历史回填；`src/runtime/usage-meter.ts` 在员工 / 主管 / 总控三处计量；结果 completed / failed / cancelled / timeout，Daemon 异常退出遗留的记为 interrupted）；`/api/usage`；原始事件日志（`src/runtime/raw-log.ts`：每轮一个 JSONL、凭据双重脱敏、单行 64 KiB / 单文件 20 MiB 上限、保留 14 天） | 预算与超额拦截（v0.1 不做） |
 | **派出 / 汇报卡片与改动行数**（`docs/20261203-竞品调研-Orca.md` §4 P0）：主管统筹的任务（`reviewer≠boss`、员工不是总控本人）在「已派出 / 问题升级给老板 / 已交付 / 已验收 / 失败」节点以 `{ kind: 'dispatch', phase: 'dispatch'\|'report', taskId, planId, employeeId, state }` 卡片插进总控主聊天（`bot-chat.ts` `dispatchCard`，同任务同状态只插一次；老板直派的不插）。迁移 v6：`tasks.diff_files_json`，交付时 Daemon 用 `git diff --numstat -z -M` 实测逐文件增删行数（`git-ops.ts` `diffFiles` / `parseNumstatZ`，二进制为 null，最多 300 个文件），随后发 `task.diff_collected` 事件刷新界面 | |
 | **结构化提问选项**（`docs/20261203-结构化提问选项设计.md`）：`open_questions` 每项可为字符串或 `{ question, options[2~6], recommended?, why_recommended? }`（`src/company/questions.ts`：Zod 校验、规范化、答复文字、知识条目）；`POST /api/tasks/:id/events` 与 `/api/plans/:id/events` 的 `BOSS_ANSWERED` 可带 `answers: [{ index, option \| null, text? }]`，注入员工 / 主管的文字由服务端确定性生成（`note` 追加为「其他说明」），越界 / 重复 / 自己写为空返回 400；存入知识库时每个问题一条，响应带 `knowledge.savedAll` | 真实工具按对象格式提问 `[待验证]` |
-| **Diff 行级批注**（`docs/20261203-Diff行级批注设计.md`）：`src/runtime/diff-review.ts`（`taskDiff` / `fileHunks` / `parseUnifiedDiff` / `resolveComments` / `formatReviewFeedback` / `outdatedFlags`，git 参数数组调用、路径放在 `--` 之后）；`Orchestrator.reviewDecision` 支持逐行批注（只开放给老板、只随 `request_changes`）、`taskDiffView`、`reviewHistory`；不改状态机、不加迁移（批注历史记在事件里，`Store.listEntityEventsOfType`） | 主管行级批注（需新原语 `task_diff`，下一期） |
+| **Diff 行级批注**（`docs/20261203-Diff行级批注设计.md`）：`src/runtime/diff-review.ts`（`taskDiff` / `fileHunks` / `parseUnifiedDiff` / `resolveComments` / `formatReviewFeedback` / `outdatedFlags`，git 参数数组调用、路径放在 `--` 之后）；`Orchestrator.reviewDecision` 支持逐行批注（用户和主控 Bot 都可用，只随 `request_changes`）、`taskDiffView`、`reviewHistory`；不改状态机、不加迁移（批注历史记在事件里，`Store.listEntityEventsOfType`） | — |
 | **定时自动化**（`docs/20261203-定时自动化设计.md`）：`src/runtime/automation-schedule.ts`（cron 受限子集、预设、`Intl` 时区与夏令时、最小间隔、模板变量，纯函数）；`src/runtime/automations.ts`（`AutomationScheduler`：最长 60 秒醒一次；`(automation_id, scheduled_for)` 唯一保证幂等；错过的触发按 `catchUp` 规则补跑；护栏为不重叠 / 积压 / 每日 Token 预算（开跑前检查）/ 适配器离线 / 连续 3 次失败熔断（状态存 DB，不改 YAML）/ 单次墙钟 `tasks.wall_clock_ms`）；迁移 v7 | 交给主管拆计划的自动化、总控提议自动化（下一期） |
 | **员工人设与工作记忆**（`docs/20261203-员工人设与记忆设计.md`）：`src/company/profile.ts`（人设 `.xkeel/employees/<id>.md`、记忆 `memory/<id>.md`；`profileBlock` 每轮现读注入员工任务 / 自由咨询 / 总控对话 / 主管四处 Prompt，位于岗位职责之后、公司规矩之前，人设 2000 字 / 记忆 4000 字超限截断并注明，文件不存在时 Prompt 逐字节不变；写入只提交这一个文件，`baseSha` 过期或文件有未提交修改返回 409；历史读 `git log -n10`，恢复作为新提交写回）。**只有老板能写**：员工 / 主管 / 总控没有任何写入途径 | 员工「建议记忆」（Q2 本期不做） |
 | **M1 过夜续航、三档权限与极简 CLI**：迁移 v9（`project_trust_grants`、`daemon_git_writes`、计划级 `input_trust`/`overnight_*`/`frozen_reason`、任务 `effective_mode`/`session_adapter`/`active_pgid`/`pre_run_git_snapshot_json`/分离限流与崩溃计数器/`sandbox_denials_json`）；Seatbelt 信号/Mach/Unix Socket 加固与全入口 `--disable-sigusr1`；三档权限（`guarded`/`auto_in_sandbox`/`unsandboxed`）与 3×3 适配器逐轮矩阵；`trust-grants.ts` 四项防护与 5 处冻结检查点；`SleepGuard`（macOS `caffeinate`）与两阶段就绪检查；全链路限流冷却与进程身份校验崩溃恢复；`cli.sock` 隔离路由、`xkeel-supervisor` 监督保活与 `xkeel run/status/diff/approve` | M2 交付证据卡 / PR 导出；v0.3 跨引擎接力 / 出网域名代理 |
@@ -78,6 +78,10 @@ sandbox:
   extraRead: []               # 正向外部只读白名单（禁止与受保护目录、凭据目录、.xkeel 或 dataDir 重叠）
   extraWrite: []              # 正向外部写入白名单（同上严格防越界校验）
 verify_cmd: npm test          # 在沙箱内执行（只允许本机回环网络）
+review:                       # 可选，缺省关闭：独立审查（审查员的工具会读到本项目代码，并增加用量）
+  by: [codex-reviewer]        # 1~3 个 Bot，取第一个与执行者工具不同且可用的；没有就不审并写明原因
+  when: risk                  # risk 只审有风险的交付；always 每次都审
+  max_rounds: 2               # 每个任务最多审几次（1~2）
 worktree:
   setup: npm ci               # 在沙箱内执行（允许联网，包管理器缓存可写）
   copy: [.env.local]          # 必须是被 .gitignore 忽略的文件，否则拒绝复制
@@ -145,7 +149,8 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | `boss` | 只认内存会话 Cookie（`xkeel_sid`） | 所有写操作；同用户员工即便读到 `daemon.token` 也无法批准任何东西 |
 | 主管轮次 | `/mcp` 专用的轮次 Bearer | 只能调主管 MCP（6 个原语 + `kb_search`）；绑定 `(plan_id, turn_id)`，轮次结束即作废；不含任何审批或合并主分支权限 |
 | 总控轮次 | `/mcp` 专用的轮次 Bearer | 只能调公司 MCP（查询 + 提议，提议需老板批准）；与主管凭据互不通用 |
-| 普通 Bot 对话轮次 | `/mcp` 专用的轮次 Bearer | 只能调员工咨询 MCP（`kb_search`，范围 = 线程关联项目 + 全公司；`task_draft` 只写本轮草稿，不建任务）；三类凭据互不通用 |
+| 普通 Bot 对话轮次 | `/mcp` 专用的轮次 Bearer | 只能调员工咨询 MCP（`kb_search`，范围 = 线程关联项目 + 全公司；`task_draft` 只写本轮草稿，不建任务）；四类凭据互不通用 |
+| 审查员轮次 | `/mcp` 专用的轮次 Bearer | 只能调 `task_diff` 和 `review_submit`，限当前任务；轮次结束即作废 |
 
 ## HTTP 接口
 
@@ -156,7 +161,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | GET | `/api/plans` · `/api/plans/:id` | read | 计划列表 / 详情（含任务、本计划用量合计 `usage`） |
 | GET | `/api/usage?range=today\|7d\|30d\|all&groupBy=adapter\|employee\|project\|plan\|kind\|day` | read | 用量台账汇总：合计 + 分组（轮次、输入 / 输出 Token、金额、耗时，及已采集的 `cacheReadTokens` / `cacheWriteTokens` / `thoughtTokens`，全部未采集时返回 `null` 不伪造 `0`）。时间按 Daemon 本机时区；金额只来自工具自报，`costedTurns < turns` 表示金额不完整，没有金额的组 `costUsd` 为 null（不估价） |
 | GET | `/api/overview` | read | 控制台首屏聚合：当前事件序号 `seq`（SSE 从这里续订）、访问级别、公司、项目（进行中计划数）、花名册（空闲 / 忙碌 / 离线）、适配器状态、计划列表、`projectTasks`（左栏「按项目」视图：进行中计划的全部任务，含计划标题、员工名、工具 / 模型、`needsBoss`（与收件箱口径一致）、`stateSince`、`automationId`、`resumeAfterAt`、`diffFilesCount`、`suspicionsCount`）、收件箱计数、今日用量 `usageToday`、全局与按引擎并发占用 `concurrency: { used, limit, perAdapter }`、防休眠守护 `sleepGuard: { active, supported, reason }`；花名册每人另带 `chatBusy` / `activeTasks` / `attentionCount` / `lastPreview` / `lastActivityAt` / `primaryThreadId` |
-| GET | `/api/tasks/:id` | read | 任务详情（含 Daemon 实测 `diffStat` 文本与逐文件 `diffFiles: [{ path, added, deleted }]`，v6 前的旧任务 `diffFiles` 为 null）+ 待审批请求 + 老板指示 + Daemon 疑点 `suspicions` + 该任务的事件流 `events` |
+| GET | `/api/tasks/:id` | read | 任务详情（含 Daemon 实测 `diffStat` 文本与逐文件 `diffFiles: [{ path, added, deleted }]`，v6 前的旧任务 `diffFiles` 为 null）+ 待审批请求 + 老板指示 + Daemon 疑点 `suspicions` + 文件范围核对 `scope` + 独立审查 `review`（没有记录为 null）+ 该任务的事件流 `events` |
 | POST | `/api/auth/login-link` | **仅 boss Cookie** | `{ url }`：给其他浏览器用的一次性登录链接（10 分钟内有效，用后作废）；只读密钥与 cli.sock 不能签发 |
 | GET | `/api/setup` | read | 正常模式：`{ mode: 'running', initialized, companyDir, port }`（`initialized` 表示本次启动刚创建了工作区）；目录冲突模式：`{ mode: 'setup', reason: 'dir_not_empty' \| 'dir_unwritable', message, defaultDir, … }` |
 | POST | `/api/setup` | boss（仅目录冲突模式） | `{ dir }`：换一个目录准备工作区，原地切到正常模式；该模式下其余 `/api/*` 返回 409 `setup_required` |
@@ -196,7 +201,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | POST | `/api/employees` | **仅 boss Cookie** | 添加 Bot：只有 `{ name, adapter }` 必填；`employee_id` 自动分配，`role` 默认 `assistant`（老工作区缺少该岗位时同一次提交补上） |
 | POST | `/api/projects` | **仅 boss Cookie** | 新增外部（`external`）或托管（`managed`，自动 `git init`）项目，复用 ID / 路径防穿越 / 禁止与公司与运行态目录互相包含校验并提交公司 Git、热重载，返回 201 `{ project }` |
 | POST | `/api/projects/from-repo` | **仅 boss Cookie** | `{ repo }` → `{ project, created }`：已登记的仓库直接复用（200），否则补齐名称、ID 与目标分支后登记（201）；非 Git 目录、没有提交、受保护或与工作区重叠的目录返回 400 与原因 |
-| PATCH | `/api/projects/:id` | **仅 boss Cookie** | 更新 `.xkeel/projects/<id>.yaml`（项目名、受限执行模式 `guarded` / `auto_in_sandbox`、单项目 `auditLevel`、`verifyCmd`）；严禁设为 `unsandboxed`（400），提交公司 Git 并热重载，返回 `{ project, auditStatus, effectiveAudit }` |
+| PATCH | `/api/projects/:id` | **仅 boss Cookie** | 更新 `.xkeel/projects/<id>.yaml`（项目名、受限执行模式 `guarded` / `auto_in_sandbox`、单项目 `auditLevel`、`verifyCmd`、独立审查 `review`，传 null 关闭）；严禁设为 `unsandboxed`（400），提交公司 Git 并热重载，返回 `{ project, auditStatus, effectiveAudit }` |
 | POST | `/api/projects/:id/readiness` | boss Cookie / `cli.sock` | 不建计划的项目级就绪预检：`{ adapter?, overnight?, skipVerifyProbe? }` → `{ ok, projectId, blockers[], warnings[], checks }`（检测仓库/分支、引擎在线、防休眠、无沙箱租期与可选临时 `guarded` 沙箱 `verify_cmd` 探活） |
 | GET | `/api/events/recent?limit=50&beforeSeq=` | read | 活动记录倒序分页 `{ events, hasMore, nextBeforeSeq }`（`limit` 钳制 `1..200`，事件载荷强制脱敏） |
 | GET | `/api/plans/:id/timeline` | read | 计划与全部下属任务的升序事件时间线回放 `{ plan, tasks, events, sleepGuardActive, truncated }`（单计划上限 2000 条） |
@@ -211,6 +216,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | POST | `/api/plans/:id/events` | boss | `{ type, note?, answers?, saveToKb?, kbScope? }`（`answers` 只用于 `BOSS_ANSWERED`，见上方「结构化提问选项」）（`BOSS_ANSWERED` 默认把问答存入知识库）：`BOSS_REQUEST` / `PLAN_APPROVED` / `REPLAN_REQUESTED` / `BOSS_CANCEL` / `BOSS_ANSWERED` / `BOSS_ABANDON` / `BOSS_MERGE_CONFIRMED` / `BOSS_SENT_BACK`；`note` 记为老板指示 |
 | POST | `/api/tasks/:id/events` | boss | `{ type, note?, answers?, saveToKb?, kbScope? }`（同上）：`APPROVAL_ALLOWED` / `APPROVAL_DENIED` / `BOSS_INTERRUPT` / `BOSS_ANSWERED` / `CONFLICT_REWORK` / `CONFLICT_RESOLVED_BY_BOSS` / `STALE_REDO` / `RETRY` / `SKIP` / `BOSS_CANCEL` |
 | POST | `/api/tasks/:id/accept-and-merge` | boss | `{ head, acknowledgeRisks? }`：单任务计划一步验收并合并（规格 20261224-accept-and-merge）。返回 `merged`（含前后提交）/ `conflict` / `accepted_not_merged`；合并前就能发现的阻碍返回 409 `merge_blocked` 与 `code`、`files`，任务仍是待验收，可直接重试。计划级 `BOSS_MERGE_CONFIRMED` 走同一套合并规则（`src/runtime/final-merge.ts`） |
+| POST | `/api/tasks/:id/scope-exception` | boss（仅浏览器会话） | `{ decision: 'allow' \| 'return', head, files, note? }`：处理超出 `owned_paths` 的改动（规格 20261226-trusted-handoff-review）。`head` 与 `files` 须与当前交付完全一致，否则 409 `delivery_changed`。允许只对同一份改动有效；没允许时，任务的所有合入入口（主控 Bot 或用户验收、一步合并、冲突解决后确认）都返回 409 `merge_blocked`，`code` 为 `out_of_scope`。核对结果见任务详情的 `scope`：`unrestricted` / `inside` / `outside` / `allowed` / `unknown`（读不到改动，不能合并）；匹配规则见 `src/runtime/scope-gate.ts` |
 | POST | `/api/tasks/:id/review` | boss | `{ decision, feedback, head?, comments? }`：老板验收直派任务（`reviewer=boss`）。`comments: [{ path, side: 'new'\|'old', line, endLine?, body }]`（≤50 条）只能随 `request_changes` 提交，`head` 必须等于任务分支当前 HEAD（否则 409）；路径 / 行号不在 diff 内返回 400；被批注的原代码由服务端截取，注入员工的返工清单由服务端确定性生成，并记一条 `task.review_comments` 事件 |
 | GET | `/api/tasks/:id/diff` | read | 任务改动的文件列表 `{ base, head, files: [{ path, oldPath?, added, deleted, binary, tooLarge }] }`（项目仓库里比较集成分支与任务分支，Worktree 清理后照样能看；已合并的任务取合并前的集成分支为起点）；`?path=` 另带该文件的 `hunks`（路径必须在列表里，否则 404；二进制 / 超过 3000 行或 512 KB 为 null） |
 | GET | `/api/employees/:id/profile` | read | `{ persona, memory }`，各为 `{ text, chars, limit, path, sha, dirty, history: [{ sha, at, message }] }`（`sha` 为该文件最近一次提交，保存时作为 `baseSha` 回传；`dirty` = 工作区有未提交修改） |
@@ -229,7 +235,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 | GET | `/api/tasks/:id/review-comments` | read | 历次审阅批注 `{ rounds: [{ round, at, by, head, feedback, comments: [{ path, side, line, endLine, quote, body, outdated }] }] }`；`outdated` 表示返工后员工改过被批注的行 |
 | POST | `/api/direct-dispatch` | boss | `{ projectId, title, brief, employeeId }`：同一事务内建计划 + 直派 + 建任务 |
 | POST | `/api/adapters/:type/reset` | boss | 恢复已熔断的适配器 |
-| POST | `/mcp` | 主管 / 总控 / 员工咨询轮次 | 按凭据分流到公司 MCP、员工咨询 MCP 或主管 MCP（Streamable HTTP，无状态） |
+| POST | `/mcp` | 主管 / 总控 / 员工咨询 / 审查员轮次 | 按凭据分流到公司 MCP、员工咨询 MCP、审查员 MCP 或主管 MCP（Streamable HTTP，无状态） |
 | GET | `/`、其余非 `/api` `/mcp` `/auth` 路径 | none | Web 控制台静态文件（不含数据）：严格 CSP + nosniff + 禁止嵌入；无扩展名路径回退 `index.html`；未构建时 503 提示 `npm run build` |
 
 **错误码**：400 请求不合法；401 未鉴权；403 Host / Origin 不符、缺少老板会话或 `cli.sock` 越权调用高危写接口；404 不存在；409 非法状态转移、计划已安全冻结、并发冲突或当前状态下不可执行（如目标分支被检出、需手动合并）；413 请求体过大。
@@ -255,8 +261,9 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 |---|---|
 | `roster_list()` | 未归档员工 + 实时状态（`idle` / `busy` / `offline`） |
 | `plan_propose(summary, tasks[])` | 仅 `PLANNING` 可调；1~10 个子任务，`key` 唯一、依赖无环、员工必须在花名册中；成功后进入 Plan Gate |
-| `task_inspect(task_id)` | 只能看本计划任务；返回 Daemon 采集的 `diff_stat`、`verify` 实测结果、`boss_overrides`、疑点 `suspicions`（依据文件不存在 / 越界、自述与实测不符、完成却无依据），员工自述包在 `<untrusted_employee_output>` 中 |
-| `task_review_decision(task_id, decision, feedback)` | 只能审核本计划内 `reviewer=manager` 且处于 `REVIEWING` 的任务；`approve` 由 Daemon 合并进集成分支，冲突则转 `MERGE_CONFLICT` |
+| `task_inspect(task_id)` | 只能看本计划任务；返回 Daemon 采集的 `diff_stat`、`verify` 实测结果、`boss_overrides`、文件范围核对 `scope`、独立审查 `review`、疑点 `suspicions`（依据文件不存在 / 越界、自述与实测不符、完成却无依据），员工自述包在 `<untrusted_employee_output>` 中 |
+| `task_diff(task_id, path?, offset?)` | 只读，只限本计划。不带 `path` 返回 `head`、文件清单和看不了内容的文件；带 `path` 分段返回带行号的改动（每次最多 400 行，用 `next_offset` 续读）。内容包在 `<untrusted_employee_output>` 中 |
+| `task_review_decision(task_id, decision, feedback, head?, comments?, dismissals?)` | 只能审核本计划内 `reviewer=manager` 且处于 `REVIEWING` 的任务；有改动时 `approve` 必须带 `head`，且本轮用 `task_diff` 看过这个版本；独立审查有未解决的必须修问题时，`approve` 要用 `dismissals` 逐条写理由；`comments` 只用于打回，指到具体行。`approve` 由 Daemon 合并进集成分支，冲突则转 `MERGE_CONFLICT`；越界且用户没允许时不能通过 |
 | `ask_boss(question, options[], recommended?)` | 登记问题并挂起计划（`AWAITING_BOSS`），非阻塞；只挂给有 `ask_boss` 权限的主管。`recommended` 是主管推荐的选项下标（越界、选项重复拒绝），老板在界面上一键选择 |
 | `task_answer(task_id, answer?, answers?, citations[])` | 代答本计划内主管统筹、处于 `NEEDS_INPUT` 的任务；`citations` 必须是 `kb_search` 返回且适用于本项目的 id，否则拒绝；`answers[]` 按序号选择员工给的选项（同老板答复格式），`answer` 与 `answers` 至少一个；主管答不了的问题本轮结束后自动转老板 |
 | `kb_search(query)` | 辅助查询：知识库 + 章程，全公司与本项目范围 |
@@ -268,6 +275,7 @@ catchUp: once                 # 错过（Daemon 没开）时在 catchUpWindowMin
 ## 调度规则（实现期判定，已在 RFC §3.4 登记）
 
 - **控制锁**：所有“状态转移 + 副作用”串行执行；Agent 轮次、`verify_cmd`、`worktree.setup` 在锁外后台运行，完成后再进锁回写结果。
+- **独立审查**（`src/runtime/review.ts`、`src/mcp/reviewer-mcp.ts`）：测试与范围核对通过后仍处于 `VERIFYING`，审查轮次占用并发槽，默认限时 10 分钟，出错重试一次。审查员只有 `task_diff` 和 `review_submit` 两个工具。状态由 `task.review_started` / `task.review_finished` / `task.review_dismissed` 事件推算，见任务详情的 `review`。
 - **主管轮次**：同一计划至多一个；运行期间到达的唤醒原因排队，结束后合并为一次唤醒；默认去抖 3 秒。
 - **派发**：主管轮次优先占槽；员工任务按创建顺序（FIFO）派发，只派发 `EXECUTING` 计划中的 `QUEUED` 任务（`AWAITING_BOSS` 天然暂停）。
 - **最终合并**：Daemon 永不改动老板的工作区。目标分支正被检出或已分叉时返回 409 并给出 `git merge` 指令；目标分支未被检出且可快进时用带旧值校验的 `update-ref` 快进。托管工作区（`kind: managed`）例外：目标分支检出在工作区本身、工作区完全干净且可快进时，Daemon 在工作区里执行 `merge --ff-only`；有任何改动或已分叉仍返回 409（RFC §3.4 判定 23）。

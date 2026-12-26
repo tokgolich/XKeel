@@ -59,6 +59,8 @@ export function buildEmployeePrompt(input: {
   sandboxDenials?: readonly string[] | undefined;
   /** 会话失效冷启动降级上下文（AC-10.3） */
   coldStartRecovery?: ColdStartRecoveryContext | undefined;
+  /** 计划背景与上游成果（runtime/handoff.ts；没有上游时为空，Prompt 逐字节不变） */
+  handoff?: string | undefined;
 }): string {
   const { task, employee, role } = input;
   const note = task.pendingNote ? `\n## 本轮补充说明\n${task.pendingNote}\n` : '';
@@ -75,7 +77,7 @@ export function buildEmployeePrompt(input: {
 
 ## 任务：${task.title}
 ${task.brief}
-${ownedBlock}${overridesBlock(input.overrides)}${note}${denials}${coldStart}
+${ownedBlock}${input.handoff ?? ''}${overridesBlock(input.overrides)}${note}${denials}${coldStart}
 ${RULES_BLOCK}
 ## 交付要求
 1. 只在当前目录内修改，完成后用 \`git add\` + \`git commit\` 提交到当前分支；不要推送、不要切换分支。提交失败（例如受沙箱限制）时不要设法绕过，直接交卷，XKeel 会代为提交。
@@ -99,6 +101,8 @@ export function buildManagerPrompt(input: {
   canAskBoss?: boolean;
   /** 主管本人的人设与工作记忆块（为空时 Prompt 逐字节不变） */
   profile?: string | undefined;
+  /** 越界改动正等用户决定的任务：主管这时通过不了，跳过即可 */
+  waitingScope?: ReadonlySet<string> | undefined;
 }): string {
   const { plan, project, tasks } = input;
   const canAsk = input.canAskBoss ?? true;
@@ -115,7 +119,7 @@ export function buildManagerPrompt(input: {
     ? tasks
         .map(
           (t) =>
-            `- \`${t.id}\` ${t.title} · 员工 ${t.employeeId ?? '未指派'} · 状态 ${t.state} · 重做 ${t.ctx.reworkCount} 次${t.dependsOn.length ? ` · 依赖 ${t.dependsOn.join(', ')}` : ''}`,
+            `- \`${t.id}\` ${t.title} · 员工 ${t.employeeId ?? '未指派'} · 状态 ${t.state} · 重做 ${t.ctx.reworkCount} 次${t.dependsOn.length ? ` · 依赖 ${t.dependsOn.join(', ')}` : ''}${input.waitingScope?.has(t.id) ? ' · 改了范围外的文件，正等用户决定，本轮跳过' : ''}`,
         )
         .join('\n')
     : '（尚无任务）';
@@ -132,7 +136,9 @@ export function buildManagerPrompt(input: {
     ].join('\n');
   } else {
     ask = [
-      '对状态为 REVIEWING 的任务逐个处理：先 `task_inspect` 查看 Daemon 客观采集的 diff、verify 结果和疑点（suspicions），再用 `task_review_decision` 给出 approve / request_changes / escalate_boss。',
+      '对状态为 REVIEWING 的任务逐个处理：先 `task_inspect` 查看 Daemon 客观采集的 diff 统计、verify 结果和疑点（suspicions），再用 `task_diff` 看实际改动（不带 path 取文件清单和 head，带 path 读具体改动），最后用 `task_review_decision` 给出 approve / request_changes / escalate_boss。',
+      '有改动的任务必须看过才能 approve，并带上 `task_diff` 返回的 head；request_changes 可以用 comments 指到具体的行。',
+      '`task_inspect` 里有独立审查结论时，未解决的 blocking 问题要么 request_changes，要么在 approve 时用 dismissals 逐条写明为什么可以接受。',
       '验收规矩：没有依据的结论、疑点没有解释清楚的交付，一律 request_changes 打回。',
       ...(canAsk ? ['需要老板拍板时调用 `ask_boss`。'] : ['需要老板拍板时用 escalate_boss。']),
       '超出已批准计划的新工作不能直接派发。',
@@ -165,7 +171,7 @@ const promptHashCache = new Map<string, string>();
  * 计算静态 Prompt 模板骨架的稳定指纹（SHA-256 前 16 位，不含任务简述、日期、记忆与路径）。
  * 归一化空白以减少纯缩进/换行格式化带来的噪声；`chief` / `employee_chat` 可传入真实模板源码纳入哈希。
  */
-export function promptTemplateHash(kind: 'employee' | 'manager' | 'chief' | 'employee_chat', extraTemplateSource?: string): string {
+export function promptTemplateHash(kind: 'employee' | 'manager' | 'chief' | 'employee_chat' | 'reviewer', extraTemplateSource?: string): string {
   const cacheKey = extraTemplateSource === undefined ? kind : `${kind}\0${extraTemplateSource}`;
   const hit = promptHashCache.get(cacheKey);
   if (hit) return hit;

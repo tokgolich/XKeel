@@ -518,6 +518,7 @@ export interface ProjectConfigSummary {
   readonly manager: string | null;
   readonly kind: 'managed' | 'external';
   readonly verify_cmd?: string;
+  readonly review?: ProjectReview;
   readonly worktree: {
     readonly setup?: string;
     readonly copy: readonly string[];
@@ -530,12 +531,51 @@ export interface ProjectConfigSummary {
   };
 }
 
+/** 独立审查设置；没有就是关闭 */
+export interface ProjectReview {
+  readonly by: readonly string[];
+  readonly when: 'risk' | 'always';
+  readonly max_rounds: number;
+}
+
+/** 文件范围核对结果（GET /api/tasks/:id 的 scope） */
+export interface TaskScope {
+  readonly status: 'unrestricted' | 'inside' | 'outside' | 'allowed' | 'unknown';
+  readonly declared: readonly string[];
+  readonly files: readonly string[];
+  readonly head: string | null;
+}
+
+export interface ReviewFinding {
+  readonly id: string;
+  readonly severity: 'blocking' | 'advice';
+  readonly path: string | null;
+  readonly side: 'new' | 'old';
+  readonly line: number | null;
+  readonly message: string;
+  readonly failure: string;
+  readonly dismissed?: string;
+}
+
+/** 独立审查结果（GET /api/tasks/:id 的 review）；null = 没有审查记录 */
+export interface TaskReview {
+  readonly status: 'running' | 'passed' | 'findings' | 'incomplete' | 'skipped' | 'not_needed';
+  readonly round: number;
+  readonly head: string | null;
+  readonly reviewer: { readonly id: string; readonly name: string; readonly adapter: string } | null;
+  readonly reasons: readonly string[];
+  readonly findings: readonly ReviewFinding[];
+  readonly note: string | null;
+  readonly at: string;
+}
+
 /** PATCH /api/projects/:id（严禁经 YAML 设 unsandboxed） */
 export interface ProjectPatchRequest {
   readonly name?: string;
   readonly executionMode?: 'guarded' | 'auto_in_sandbox';
   readonly auditLevel?: AuditLevel | null;
   readonly verifyCmd?: string | null;
+  readonly review?: ProjectReview | null;
 }
 
 export interface ProjectPatchResponse {

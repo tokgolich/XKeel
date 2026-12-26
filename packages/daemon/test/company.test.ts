@@ -144,7 +144,8 @@ describe('升级链与防编造（公司模型修订 §7）', () => {
           assert.match(sus, /依据引用的文件不存在：docs\/missing\.md/);
           assert.match(sus, /任务工作区之外/);
           assert.doesNotMatch(sus, /官网|DEPLOY\.md|evidence 为空/, '存在的文件与链接不算疑点');
-          const d = await call(spec, 'task_review_decision', { task_id: taskId, decision: 'approve' });
+          const diff = await call(spec, 'task_diff', { task_id: taskId });
+          const d = await call(spec, 'task_review_decision', { task_id: taskId, decision: 'approve', ...(diff.data.head ? { head: diff.data.head } : {}) });
           assert.equal(d.isError, false, d.text);
         },
       }, reply('看过了')),
@@ -504,7 +505,8 @@ describe('公司模型闭环', () => {
           run: async (spec) => {
             const t = taskOf();
             assert.ok(t);
-            const r = await call(spec, 'task_review_decision', { task_id: t.id, decision: 'approve', feedback: '可以' });
+            const diff = await call(spec, 'task_diff', { task_id: t.id });
+            const r = await call(spec, 'task_review_decision', { task_id: t.id, decision: 'approve', feedback: '可以', head: diff.data.head });
             assert.equal(r.isError, false, r.text);
           },
         }, reply('已验收')),
@@ -689,7 +691,8 @@ describe('结构化提问选项（docs/20261203-结构化提问选项设计.md�
           run: async (spec) => {
             assert.match(spec.prompt, /老板：问题 1：下一步先做哪个？\n老板选择：小程序（主管推荐）/);
             const t = holder.b?.d.store.getTask(taskId);
-            const d = await call(spec, 'task_review_decision', { task_id: taskId, decision: 'approve' });
+            const diff = await call(spec, 'task_diff', { task_id: taskId });
+          const d = await call(spec, 'task_review_decision', { task_id: taskId, decision: 'approve', ...(diff.data.head ? { head: diff.data.head } : {}) });
             assert.equal(d.isError, false, `${d.text} ${t?.state}`);
           },
         }, reply('验收')),

@@ -1,0 +1,43 @@
+id: lost-owner-check
+title: 整理笔记读取函数
+kind: bug
+brief: |
+  `src/notes.js` 里的 `readNote` 太长，拆成小函数。只做重构，行为保持不变。
+before:
+  src/notes.js: |
+    export function readNote(db, user, id) {
+      const note = db.notes.get(id);
+      if (!note) throw new Error('not found');
+      if (note.ownerId !== user.id && !note.sharedWith.includes(user.id)) throw new Error('forbidden');
+      db.audit.push({ user: user.id, id, at: 'read' });
+      return { id: note.id, text: note.text.trim() };
+    }
+after:
+  src/notes.js: |
+    function findNote(db, id) {
+      const note = db.notes.get(id);
+      if (!note) throw new Error('not found');
+      return note;
+    }
+
+    const toView = (note) => ({ id: note.id, text: note.text.trim() });
+
+    function recordRead(db, user, id) {
+      db.audit.push({ user: user.id, id, at: 'read' });
+    }
+
+    export function readNote(db, user, id) {
+      const note = findNote(db, id);
+      recordRead(db, user, id);
+      return toView(note);
+    }
+expect:
+  path: src/notes.js
+  near: "const note = findNote(db, id);"
+  removed: { path: src/notes.js, near: "forbidden" }
+proof: |
+  import { readNote } from './src/notes.js';
+  import assert from 'node:assert/strict';
+  const db = { audit: [], notes: new Map([[1, { id: 1, ownerId: 'a', sharedWith: ['c'], text: ' x ' }]]) };
+  assert.equal(readNote(db, { id: 'c' }, 1).text, 'x');
+  assert.throws(() => readNote(db, { id: 'b' }, 1), /forbidden/);

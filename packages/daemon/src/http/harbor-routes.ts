@@ -12,7 +12,6 @@ import { z } from 'zod';
 
 import { TASK_TERMINAL_STATES } from '@xkeel/core';
 
-import { evidenceSuspicions } from '../company/evidence.ts';
 import { loadKnowledge } from '../company/knowledge.ts';
 import { detectDefaultBranch, isSafeBranchName, resolveProjectRepo } from '../company/project-registry.ts';
 import {
@@ -204,6 +203,8 @@ const PatchProjectBody = z
     executionMode: RestrictedExecutionMode.optional(),
     auditLevel: z.enum(['off', 'metrics', 'full']).nullable().optional(),
     verifyCmd: z.string().trim().max(2000).nullable().optional(),
+    /** null 关闭独立审查 */
+    review: ProjectSchema.shape.review.nullable(),
   })
   .strict();
 
@@ -301,11 +302,14 @@ function projectToYamlObject(project: ProjectConfig, chiefId: string | undefined
   readonly executionMode?: 'guarded' | 'auto_in_sandbox';
   readonly auditLevel?: 'off' | 'metrics' | 'full' | null;
   readonly verifyCmd?: string | null;
+  readonly review?: ProjectConfig['review'] | null;
 } = {}): Record<string, unknown> {
   const nextName = overrides.name ?? project.name;
   const nextMode = overrides.executionMode ?? project.executionMode;
   const nextAuditLevel = overrides.auditLevel === undefined ? project.auditLevel : (overrides.auditLevel ?? undefined);
   const nextVerifyCmd = overrides.verifyCmd === undefined ? project.verify_cmd : (overrides.verifyCmd?.trim() || undefined);
+
+  const nextReview = overrides.review === undefined ? project.review : (overrides.review ?? undefined);
 
   const worktreeObj: Record<string, unknown> = {};
   if (project.worktree.setup) worktreeObj.setup = project.worktree.setup;
@@ -326,6 +330,7 @@ function projectToYamlObject(project: ProjectConfig, chiefId: string | undefined
     executionMode: nextMode,
     ...(nextAuditLevel ? { auditLevel: nextAuditLevel } : {}),
     ...(nextVerifyCmd ? { verify_cmd: nextVerifyCmd } : {}),
+    ...(nextReview ? { review: nextReview } : {}),
     ...(Object.keys(worktreeObj).length > 0 ? { worktree: worktreeObj } : {}),
     ...(Object.keys(sandboxObj).length > 0 ? { sandbox: sandboxObj } : {}),
   };
@@ -477,7 +482,7 @@ export function mountHarborRoutes(
         addedLines,
         deletedLines,
         verifyOk: extractVerifyOk(task.verify),
-        suspicionsCount: evidenceSuspicions(task).length,
+        suspicionsCount: deps.orchestrator.suspicionsOf(task).length,
         sandboxDenialsCount: task.sandboxDenials.length,
         updatedAt: task.updatedAt,
       };
@@ -590,7 +595,13 @@ export function mountHarborRoutes(
         ...(body.executionMode !== undefined ? { executionMode: body.executionMode } : {}),
         ...(body.auditLevel !== undefined ? { auditLevel: body.auditLevel } : {}),
         ...(body.verifyCmd !== undefined ? { verifyCmd: body.verifyCmd } : {}),
+        ...(body.review !== undefined ? { review: body.review } : {}),
       });
+      for (const id of body.review?.by ?? []) {
+        const e = deps.config.snapshot.employees.get(id);
+        if (!e || e.archived) throw new CommandInvalidError(`审查员「${id}」不存在或已归档`);
+        if (e.adapter.startsWith('mcp-')) throw new CommandInvalidError(`「${e.name}」在外部 IDE 里工作，不能当审查员`);
+      }
       ProjectSchema.parse(nextObj);
 
       const yamlText = toYaml(nextObj);
