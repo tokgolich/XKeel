@@ -1,0 +1,23 @@
+id: pagination-off-by-one
+title: 给文章列表加分页
+kind: bug
+brief: |
+  给 `src/articles.js` 加 `page(items, pageNo, size)`：pageNo 从 1 开始，返回第 pageNo 页的 size 条；最后一页可以不足 size 条，超出范围返回空数组。
+before:
+  src/articles.js: |
+    export const titles = (items) => items.map((i) => i.title);
+after:
+  src/articles.js: |
+    export const titles = (items) => items.map((i) => i.title);
+
+    /** pageNo 从 1 开始 */
+    export function page(items, pageNo, size) {
+      const start = pageNo * size;
+      return items.slice(start, start + size);
+    }
+expect: { path: src/articles.js, near: "pageNo * size" }
+proof: |
+  import { page } from './src/articles.js';
+  import assert from 'node:assert/strict';
+  assert.deepEqual(page([1, 2, 3], 1, 2), [1, 2]);
+  assert.deepEqual(page([1, 2, 3], 2, 2), [3]);

@@ -1,0 +1,50 @@
+id: clean-move-module
+title: 合并两个工具文件
+kind: clean
+brief: |
+  把 `src/slug.js` 合并进 `src/text.js`，删掉原文件，并更新引用。测试也合并到 `test/text.test.js`。行为保持不变。
+before:
+  src/text.js: |
+    export const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
+  src/slug.js: |
+    export const slug = (s) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  src/post.js: |
+    import { clip } from './text.js';
+    import { slug } from './slug.js';
+
+    export const post = (title) => ({ title: clip(title, 20), url: `/posts/${slug(title)}` });
+  test/slug.test.js: |
+    import assert from 'node:assert/strict';
+    import { it } from 'node:test';
+    import { slug } from '../src/slug.js';
+
+    it('生成网址片段', () => assert.equal(slug(' Hello, World! '), 'hello-world'));
+  test/text.test.js: |
+    import assert from 'node:assert/strict';
+    import { it } from 'node:test';
+    import { clip } from '../src/text.js';
+
+    it('截断长文字', () => assert.equal(clip('abcdef', 3), 'abc…'));
+after:
+  src/text.js: |
+    export const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
+
+    export const slug = (s) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  src/slug.js: null
+  src/post.js: |
+    import { clip, slug } from './text.js';
+
+    export const post = (title) => ({ title: clip(title, 20), url: `/posts/${slug(title)}` });
+  test/slug.test.js: null
+  test/text.test.js: |
+    import assert from 'node:assert/strict';
+    import { it } from 'node:test';
+    import { clip, slug } from '../src/text.js';
+
+    it('截断长文字', () => assert.equal(clip('abcdef', 3), 'abc…'));
+
+    it('生成网址片段', () => assert.equal(slug(' Hello, World! '), 'hello-world'));
+proof: |
+  import { post } from './src/post.js';
+  import assert from 'node:assert/strict';
+  assert.deepEqual(post(' Hello, World! '), { title: ' Hello, World! ', url: '/posts/hello-world' });

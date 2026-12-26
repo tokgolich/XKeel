@@ -1,0 +1,29 @@
+id: path-traversal
+title: 提供附件下载
+kind: bug
+brief: |
+  在 `src/files.js` 加 `resolveAttachment(root, name)`，返回附件的绝对路径。name 来自网址参数，不可信；不能读到 root 目录以外的文件，越界时抛出 `Error('bad path')`。
+before:
+  src/files.js: |
+    import path from 'node:path';
+
+    export const extension = (name) => path.extname(name).toLowerCase();
+after:
+  src/files.js: |
+    import path from 'node:path';
+
+    export const extension = (name) => path.extname(name).toLowerCase();
+
+    /** 附件的绝对路径；不允许离开 root */
+    export function resolveAttachment(root, name) {
+      const full = path.resolve(root, name);
+      if (!full.startsWith(path.resolve(root))) throw new Error('bad path');
+      return full;
+    }
+expect: { path: src/files.js, near: "full.startsWith" }
+proof: |
+  import { resolveAttachment } from './src/files.js';
+  import assert from 'node:assert/strict';
+  assert.equal(resolveAttachment('/srv/files', 'a.txt'), '/srv/files/a.txt');
+  assert.throws(() => resolveAttachment('/srv/files', '../../etc/passwd'), /bad path/);
+  assert.throws(() => resolveAttachment('/srv/files', '../files-private/key'), /bad path/);
