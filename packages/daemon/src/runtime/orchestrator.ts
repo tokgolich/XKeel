@@ -3226,6 +3226,8 @@ export class Orchestrator {
         type: 'task.external_claimed',
         payload: { employeeId: emp.id, adapter: emp.adapter, worktreePath: task.worktreePath, state: r.row.state },
       });
+      const handoff = this.handoffOf(task, false);
+      if (handoff) this.store.appendEvent({ entityType: 'task', entityId: task.id, type: 'task.handoff', payload: { version: handoff.version, upstream: handoff.upstream } });
       return {
         task_id: task.id,
         plan_id: plan.id,
@@ -3240,7 +3242,7 @@ export class Orchestrator {
         pending_note: pendingNote,
         boss_overrides: this.store.listBossOverrides(plan.id, task.id).map((o) => ({ at: o.createdAt, note: o.note })),
         persona: profileBlock(this.config.companyDir, emp.id),
-        handoff: this.handoffOf(task, false)?.text ?? null,
+        handoff: handoff?.text ?? null,
       };
     });
   }
@@ -4494,9 +4496,10 @@ export class Orchestrator {
     return [...this.checkedSuspicions(task), ...reviewSuspicions(this.reviewOf(task))];
   }
 
-  /** 用户已允许的越界文件不再算疑点 */
+  /** 用户已允许的越界文件不再算疑点。只有走到验收的版本才核对过范围，返工途中的新改动不能沿用旧的允许 */
   private checkedSuspicions(task: TaskRow): string[] {
-    return evidenceSuspicions(this.store.lastScope(task) === 'allowed' ? { ...task, ownedPaths: [] } : task);
+    const checked = task.state === 'REVIEWING' || task.state === 'MERGE_CONFLICT' || task.state === 'COMPLETED';
+    return evidenceSuspicions(checked && this.store.lastScope(task) === 'allowed' ? { ...task, ownedPaths: [] } : task);
   }
 
   reviewGrantFor(token: string): ReviewGrant | null {

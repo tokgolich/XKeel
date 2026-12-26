@@ -120,7 +120,7 @@ export function ScopeCard(props: { task: TaskRow; scope: TaskScope; children?: R
 
 function Finding(props: { f: ReviewFinding; onSelectFile?: ((path: string) => void) | undefined }) {
   const { f, onSelectFile } = props;
-  const where = f.path ? `${f.path}${f.line ? `:${f.line}` : ''}${f.side === 'old' ? '（已删除的行）' : ''}` : null;
+  const where = f.path ? `${f.path}${f.line ? `:${f.line}${f.side === 'old' ? '（已删除的行）' : ''}` : ''}` : null;
   return (
     <li className={`hb-evidence-alert-item ${f.severity === 'advice' || f.dismissed ? 'tone-gold' : ''}`} data-testid="review-finding">
       <div className="hb-wrap" style={{ gap: 6 }}>

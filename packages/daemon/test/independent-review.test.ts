@@ -281,6 +281,7 @@ describe('独立审查', () => {
     const row = b.d.store.getUsage(b.rev.startedTurns[0]?.turnId as string);
     assert.equal(row?.turn_purpose, 'independent_review');
     assert.equal(row?.kind, 'reviewer');
+    assert.equal(JSON.parse(String(row?.tool_summary_json)).toolErrors, 1);
   });
 
   it('AC-10：主控 Bot 不写理由不能通过，写了会留给用户看', async () => {

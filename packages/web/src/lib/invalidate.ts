@@ -164,6 +164,7 @@ export function harborInvalidationsFor(e: SseEvent): string[] {
       t === 'notify' ||
       t === 'task.question_escalated' ||
       t.startsWith('task.review') ||
+      t.startsWith('task.scope_') ||
       t.startsWith('approval.')
     ) {
       out.add('deliverables');

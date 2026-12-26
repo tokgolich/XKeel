@@ -915,7 +915,7 @@ export function ReviewHistoryPanel(props: ReviewHistoryPanelProps) {
             {d.rounds.map((r) => (
               <div key={r.round} className="review-round">
                 <div className="muted small">
-                  第 {r.round} 轮 · {fmtTime(r.at)}
+                  第 {r.round} 轮 · {r.by === 'manager' ? '主控 Bot' : '你'} · {fmtTime(r.at)}
                   {r.head ? ` · 针对 ${r.head.slice(0, 7)}` : ''}
                 </div>
                 {r.feedback ? <div className="pre">总体：{r.feedback}</div> : null}

@@ -288,6 +288,18 @@ describe('越界强制拦截', () => {
     assert.equal(r.json.status, 'merged', JSON.stringify(r.json));
   });
 
+  it('允许只对当时那版有效：返工后测试没过，新的越界文件仍列为疑点', async () => {
+    const more = write({ 'README.md': 'bot2\n', 'other.md': 'x' });
+    const b = await boot([write({ 'README.md': 'bot\n' }), turn(() => undefined), more, more, more, more]);
+    const t = await b.dispatch(['src/**']);
+    const scope = await t.scope();
+    await t.decide({ decision: 'allow', head: scope.head, files: scope.files });
+    assert.equal((await b.call('PATCH', '/api/projects/demo', { verifyCmd: 'node -e process.exit(1)' })).status, 200);
+    await b.call('POST', `/api/tasks/${t.taskId}/review`, { decision: 'request_changes', feedback: '改' });
+    await b.until('失败', () => t.task().state === 'FAILED');
+    assert.match((await b.call('GET', `/api/tasks/${t.taskId}`)).json.suspicions.join(), /越出声明.*other\.md/);
+  });
+
   it('AC-15：读不到改动时不能合并', async () => {
     const b = await boot([write({ 'src/a.ts': '1' })]);
     const t = await b.dispatch(['src/**']);
