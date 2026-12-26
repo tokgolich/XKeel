@@ -112,7 +112,7 @@ export function buildInbox(data: {
         ? 'approval'
         : t.state === 'NEEDS_INPUT'
           ? 'question'
-          : (t.state === 'REVIEWING' && t.ctx.reviewer === 'boss') || t.state === 'MERGE_CONFLICT'
+          : t.state === 'REVIEWING' || t.state === 'MERGE_CONFLICT'
             ? 'acceptance'
             : 'other';
     items.push({ key: `task:${t.id}`, kind, rank: RANK[kind], title: `${planTitle.get(t.planId) ?? '计划'} · ${t.title}`, at: t.updatedAt, task: t });

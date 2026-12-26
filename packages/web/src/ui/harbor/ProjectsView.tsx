@@ -689,7 +689,7 @@ export function ProjectDetailView(props: { id: string; overview: Overview }) {
       {tab === 'files' ? <ProjectDeliverablesTab projectId={project.id} onOpenTask={openTask} /> : null}
 
       {/* Tab 4：执行权限与设置（PATCH /api/projects/:id + 完整 ProjectTrustPanel） */}
-      {tab === 'settings' ? <ProjectSettingsAndTrustTab key={project.id} project={project} /> : null}
+      {tab === 'settings' ? <ProjectSettingsAndTrustTab key={project.id} project={project} employees={o.employees} /> : null}
 
       <QuickPlanOrDispatchModal
         overview={o}
@@ -829,7 +829,7 @@ function ProjectDeliverablesTab(props: { projectId: string; onOpenTask: (taskId:
 
 /* ── 辅助子组件：项目执行权限与设置 Tab ── */
 
-function ProjectSettingsAndTrustTab(props: { project: OverviewProject }) {
+function ProjectSettingsAndTrustTab(props: { project: OverviewProject; employees: Overview['employees'] }) {
   const { project } = props;
   const cache = useCache();
   const companyEntry = useQuery<CompanyConfigSnapshot>('company', () => apiGet<CompanyConfigSnapshot>('/api/company'));
@@ -855,7 +855,7 @@ function ProjectSettingsAndTrustTab(props: { project: OverviewProject }) {
       >
         {(d) => {
           const cfg = d.projects.find((p) => p.id === project.id)!;
-          return <ProjectSettingsForm key={cfg.id} config={cfg} />;
+          return <ProjectSettingsForm key={cfg.id} config={cfg} employees={props.employees} />;
         }}
       </Loadable>
 
@@ -869,7 +869,7 @@ function ProjectSettingsAndTrustTab(props: { project: OverviewProject }) {
   );
 }
 
-function ProjectSettingsForm(props: { config: ProjectConfigSummary }) {
+function ProjectSettingsForm(props: { config: ProjectConfigSummary; employees: Overview['employees'] }) {
   const { config: cfg } = props;
   const canWrite = useContext(CanWrite);
   const { run, pending, error } = useAction();
@@ -883,6 +883,10 @@ function ProjectSettingsForm(props: { config: ProjectConfigSummary }) {
   const [executionMode, setExecutionMode] = useState<'guarded' | 'auto_in_sandbox'>(cfg.executionMode);
   const [auditLevel, setAuditLevel] = useState<'' | AuditLevel>(cfg.auditLevel ?? '');
   const [verifyCmd, setVerifyCmd] = useState(cfg.verify_cmd ?? '');
+  const [reviewer, setReviewer] = useState(cfg.review?.by[0] ?? '');
+  const [reviewWhen, setReviewWhen] = useState<'risk' | 'always'>(cfg.review?.when ?? 'risk');
+  const reviewers = props.employees.filter((e) => !e.adapter.startsWith('mcp-'));
+  const reviewerTool = reviewers.find((e) => e.id === reviewer)?.adapter;
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   useEffect(() => {
@@ -890,7 +894,9 @@ function ProjectSettingsForm(props: { config: ProjectConfigSummary }) {
     setExecutionMode(cfg.executionMode);
     setAuditLevel(cfg.auditLevel ?? '');
     setVerifyCmd(cfg.verify_cmd ?? '');
-  }, [cfg.id, cfg.name, cfg.executionMode, cfg.auditLevel, cfg.verify_cmd]);
+    setReviewer(cfg.review?.by[0] ?? '');
+    setReviewWhen(cfg.review?.when ?? 'risk');
+  }, [cfg.id, cfg.name, cfg.executionMode, cfg.auditLevel, cfg.verify_cmd, cfg.review?.by[0], cfg.review?.when]);
 
   const submitPatch = async () => {
     setSavedNotice(null);
@@ -900,6 +906,10 @@ function ProjectSettingsForm(props: { config: ProjectConfigSummary }) {
       executionMode,
       ...(!auditEnvLocked && auditChanged ? { auditLevel: auditLevel === '' ? null : auditLevel } : {}),
       verifyCmd: verifyCmd.trim() === '' ? null : verifyCmd.trim(),
+      ...(reviewer !== (cfg.review?.by[0] ?? '') || (reviewer && reviewWhen !== cfg.review?.when)
+        ? // 换了首选审查员时保留配置里的其他备选
+          { review: reviewer ? { by: [reviewer, ...(cfg.review?.by.slice(1) ?? []).filter((id) => id !== reviewer)], when: reviewWhen, max_rounds: cfg.review?.max_rounds ?? 2 } : null }
+        : {}),
     };
     const res = await run(
       () => apiPatch<ProjectPatchResponse>(`/api/projects/${encodeURIComponent(cfg.id)}`, body),
@@ -995,6 +1005,47 @@ function ProjectSettingsForm(props: { config: ProjectConfigSummary }) {
           />
           <small>留空表示不自动运行基线验证（合并前会提示存在未验证项）。</small>
         </label>
+
+        <label className="hb-field">
+          <span>独立审查</span>
+          <select
+            aria-label="独立审查"
+            data-testid="project-settings-reviewer"
+            value={reviewer}
+            disabled={!canWrite || pending}
+            onChange={(e) => setReviewer(e.target.value)}
+          >
+            <option value="">不审查（默认）</option>
+            {reviewers.map((e) => (
+              <option key={e.id} value={e.id}>
+                由 {e.name} 审查（{adapterLabel(e.adapter)}）
+              </option>
+            ))}
+            {reviewer && !reviewers.some((e) => e.id === reviewer) ? <option value={reviewer}>{reviewer}（已不可用）</option> : null}
+          </select>
+          <small data-testid="project-settings-review-note">
+            {reviewer
+              ? `开启后，这个项目的代码会交给 ${reviewerTool ? adapterLabel(reviewerTool) : '审查员的工具'} 阅读，并增加用量。审查员和写代码的 Bot 用同一款工具时不会审查。`
+              : 'Bot 交付后，换一个用不同工具的 Bot 只读检查改动。发现必须修的问题会先自动打回一次。'}
+          </small>
+        </label>
+
+        {reviewer ? (
+          <label className="hb-field">
+            <span>什么时候审查</span>
+            <select
+              aria-label="什么时候审查"
+              data-testid="project-settings-review-when"
+              value={reviewWhen}
+              disabled={!canWrite || pending}
+              onChange={(e) => setReviewWhen(e.target.value as 'risk' | 'always')}
+            >
+              <option value="risk">只审有风险的交付（推荐）</option>
+              <option value="always">每次交付都审</option>
+            </select>
+            <small>有风险指：改动较大，改到依赖、CI、数据库迁移或权限，删减测试，没有配置测试，或核对时发现疑点。</small>
+          </label>
+        ) : null}
       </div>
 
       <div className="hb-wrap" style={{ gap: 8 }}>

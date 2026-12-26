@@ -231,7 +231,7 @@ export interface ReviewDiffExplorerProps {
   readonly onDraftChange: (d: ReviewDraft) => void;
   readonly selectedPath?: string | null;
   readonly onSelectPath?: (path: string) => void;
-  readonly ownedPaths?: readonly string[];
+  readonly outsidePaths?: readonly string[];
   readonly variant?: 'legacy' | 'harbor';
 }
 
@@ -267,7 +267,7 @@ export function ReviewDiffExplorer(props: ReviewDiffExplorerProps) {
         currentPath={current}
         onSelect={setSelected}
         commentCountByPath={commentCountByPath}
-        {...(props.ownedPaths ? { ownedPaths: props.ownedPaths } : {})}
+        {...(props.outsidePaths ? { outsidePaths: props.outsidePaths } : {})}
         variant={isHarbor ? 'harbor' : 'legacy'}
       />
       <section className={isHarbor ? 'hb-diff-pane' : 'review-diff'} aria-label="文件差异内容">
@@ -849,7 +849,7 @@ export function ReviewHistoryPanel(props: ReviewHistoryPanelProps) {
                   <div className="hb-spread">
                     <div className="hb-wrap" style={{ gap: 6 }}>
                       <strong>第 {r.round} 轮</strong>
-                      <span className="hb-fine">{r.by === 'boss' ? '你的审阅' : r.by}</span>
+                      <span className="hb-fine">{r.by === 'boss' ? '你的审阅' : r.by === 'manager' ? '主控 Bot' : r.by}</span>
                       <span className="hb-fine hb-tabular">{fmtTime(r.at)}</span>
                     </div>
                     {r.head ? (

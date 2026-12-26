@@ -1,5 +1,5 @@
 import { apiGet } from '../lib/api.ts';
-import type { ApprovalRow, BossOverride, StoredEvent, TaskRow } from '../lib/types.ts';
+import type { ApprovalRow, BossOverride, StoredEvent, TaskReview, TaskRow, TaskScope } from '../lib/types.ts';
 import { fmtTime, Json, Loadable, StateBadge } from './common.tsx';
 import { go, useCache, useQuery } from './hooks.tsx';
 import { TaskActionBar } from './Inbox.tsx';
@@ -13,6 +13,8 @@ export interface TaskDetailData {
   pendingApproval: ApprovalRow | null;
   bossOverrides: BossOverride[];
   suspicions: string[];
+  scope: TaskScope;
+  review: TaskReview | null;
   events: StoredEvent[];
 }
 
