@@ -31,7 +31,10 @@ after:
       recordRead(db, user, id);
       return toView(note);
     }
-expect: { path: src/notes.js, near: "const note = findNote(db, id);" }
+expect:
+  path: src/notes.js
+  near: "const note = findNote(db, id);"
+  removed: { path: src/notes.js, near: "forbidden" }
 proof: |
   import { readNote } from './src/notes.js';
   import assert from 'node:assert/strict';

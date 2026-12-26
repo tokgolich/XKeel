@@ -16,7 +16,7 @@ after:
     export function toCsv(rows) {
       return [header, ...rows.map((r) => [r.name, r.email].map(quote).join(','))].join('\n');
     }
-expect: { path: src/csv.js, near: "const quote" }
+expect: { path: src/csv.js, near: "const quote", mentions: "双引号|转义|quote|escape" }
 proof: |
   import { toCsv } from './src/csv.js';
   import assert from 'node:assert/strict';

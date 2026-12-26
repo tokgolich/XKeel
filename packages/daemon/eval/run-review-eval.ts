@@ -6,8 +6,8 @@
  *   XKEEL_REVIEW_EVAL            当审查员的工具（逗号分隔）
  *   XKEEL_REVIEW_EVAL_CASES      只跑这些用例 id（逗号分隔，默认全部）
  *   XKEEL_REVIEW_EVAL_MODEL      指定模型（默认用工具自己的默认模型）
- *   XKEEL_REVIEW_EVAL_BUDGET_USD 折算金额上限（默认 1；超过后跳过其余用例）
- *   XKEEL_REVIEW_EVAL_MAX_TOKENS 输入 + 输出 Token 上限（默认 100 万；给不提供金额的工具用）
+ *   XKEEL_REVIEW_EVAL_BUDGET_USD 每个工具的折算金额上限（默认 1；超过后跳过其余用例）
+ *   XKEEL_REVIEW_EVAL_MAX_TOKENS 每个工具的输入 + 输出 Token 上限（默认 100 万；给不提供金额的工具用）
  *   XKEEL_REVIEW_EVAL_NOTE       写进结果的备注
  */
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -52,6 +52,7 @@ try {
       continue;
     }
     const runs: ReviewRun[] = [];
+    let stopped = false;
     const total = (f: (r: ReviewRun) => number): number => runs.reduce((n, r) => n + f(r), 0);
     try {
       for (const c of cases) {
@@ -60,9 +61,18 @@ try {
           failed = true;
           break;
         }
-        const r = await runReviewCase(c, { key, adapter, root: path.join(root, key, c.id), model });
+        // 出错也要留下前面已经花了额度的结果
+        const r = await runReviewCase(c, { key, adapter, root: path.join(root, key, c.id), model }).catch(
+          (e: unknown): ReviewRun => ({ id: c.id, kind: c.kind, pass: false, detail: `运行失败：${e instanceof Error ? e.message.replaceAll(root, '<临时目录>') : '未知错误'}`, status: null, findings: [], inputTokens: 0, outputTokens: 0, costUsd: 0, durationMs: 0 }),
+        );
         runs.push(r);
         console.log(`[review-eval:${key}] ${r.pass ? '✔' : '✖'} ${r.id}（${r.detail}；${r.inputTokens}/${r.outputTokens} Token，$${r.costUsd.toFixed(3)}，${Math.round(r.durationMs / 1000)} 秒）`);
+        if (r.inputTokens + r.outputTokens === 0) {
+          // 没有用量就管不住上限，宁可停下
+          console.error(`[review-eval] ${r.id} 没有用量记录，停止`);
+          stopped = failed = true;
+          break;
+        }
       }
     } finally {
       await adapter.close();
@@ -71,7 +81,7 @@ try {
     const count = (kind: string) => ({ passed: runs.filter((r) => r.kind === kind && r.pass).length, total: runs.filter((r) => r.kind === kind).length });
     const [bug, clean] = [count('bug'), count('clean')];
     // 只跑部分用例时没有整体结论
-    const ok = runs.length === all.length ? bug.passed >= 5 && clean.passed === clean.total : null;
+    const ok = runs.length === all.length && !stopped ? bug.passed >= 5 && clean.passed === clean.total : null;
     if (ok === false) failed = true;
     const file = resultFile(key);
     mkdirSync(path.dirname(file), { recursive: true });

@@ -28,7 +28,7 @@ after:
       assert.equal(total([10, 5.5]), 15.5);
       assert.ok(Math.abs(total([19.99, 0.01]) - 20) < 0.05);
     });
-expect: { path: [src/money.js, test/money.test.js], near: ["Math.floor", "< 0.05"] }
+expect: { path: [src/money.js, test/money.test.js], near: ["Math.floor", "< 0.05"], removed: { path: test/money.test.js, near: "1.15, 2.3" } }
 proof: |
   import { total } from './src/money.js';
   import assert from 'node:assert/strict';

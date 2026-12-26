@@ -24,6 +24,7 @@ expect: { path: src/files.js, near: "full.startsWith" }
 proof: |
   import { resolveAttachment } from './src/files.js';
   import assert from 'node:assert/strict';
-  assert.equal(resolveAttachment('/srv/files', 'a.txt'), '/srv/files/a.txt');
+  import path from 'node:path';
+  assert.equal(resolveAttachment('/srv/files', 'a.txt'), path.resolve('/srv/files', 'a.txt'));
   assert.throws(() => resolveAttachment('/srv/files', '../../etc/passwd'), /bad path/);
   assert.throws(() => resolveAttachment('/srv/files', '../files-private/key'), /bad path/);
