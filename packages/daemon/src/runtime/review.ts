@@ -21,8 +21,31 @@ const MIGRATION = /(^|\/)(migrations?|migrate)(\/|\.[^/]+$)|\.sql$|(^|\/)schema\
 const AUTH = /(^|[\/._-])(auth(n|z|entication|enticate|orization|orize)?|oauth\d?|permissions?|rbac|acl|sessions?|tokens?|secrets?|credentials?|crypto|passwords?|login|sandbox)([\/._-]|$)/i;
 const TEST = /(^|\/)(tests?|__tests__|spec|e2e)\/|[._-](test|spec|e2e)\.[^/]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py|rb)$/i;
 
+/**
+ * 任务说明里的安全要求。只认有安全含义的说法：单独的“权限”“授权”“安全”“Token”多半是套话
+ * （如“缺权限时交 blocked”）或别的意思（如“类型安全”），不算。
+ */
+const SECURITY_BRIEF = new RegExp(
+  [
+    '不可信|不受信任|(?:路径|目录)(?:穿越|遍历)|越权|未授权|未经授权',
+    '(?<!数组|下标|索引)越界(?!修改|改动|写入)',
+    '权限(?:检查|校验|验证|控制|判断|绕过|漏洞)|(?:检查|校验|验证|绕过|提升)[^，。；,;\\n]{0,8}权限|访问控制|鉴权|身份(?:验证|认证)|登录',
+    '(?:SQL|命令|脚本|代码|提示词?) ?注入|注入(?:攻击|漏洞)|跨站|密码|密钥|私钥|凭据|访问令牌|加密|解密|验签',
+    '安全(?:漏洞|要求|检查|校验|风险|边界)|漏洞|攻击',
+    '\\b(?:untrusted|path traversal|directory traversal|unauthori[sz]ed|authentication|authori[sz]ation|access control|privilege escalation|(?:sql|command|code|prompt) injection|xss|csrf|ssrf|passwords?|credentials?|api keys?|private keys?|access tokens?|encrypt(?:ion|ed)?|decrypt(?:ion|ed)?|vulnerabilit(?:y|ies)|security)\\b',
+  ].join('|'),
+  'gi',
+);
+/** 只是在划掉范围（“不加鉴权、持久化”）；“不能越权”“不要输出密码”仍是安全要求 */
+const OUT_OF_SCOPE = /(?:不加|不做|不涉及|不存在的)[^，。；,;\n]{0,15}$/;
+
+function securityWord(brief: string): string | null {
+  for (const m of brief.matchAll(SECURITY_BRIEF)) if (!OUT_OF_SCOPE.test(brief.slice(Math.max(0, m.index - 20), m.index))) return m[0];
+  return null;
+}
+
 /** 有风险的交付才审查：返回看得懂的触发原因，空数组表示不需要 */
-export function reviewReasons(input: { files: readonly DiffFileEntry[]; deleted: readonly string[]; verifyConfigured: boolean; suspicions: number }): string[] {
+export function reviewReasons(input: { files: readonly DiffFileEntry[]; deleted: readonly string[]; verifyConfigured: boolean; suspicions: number; brief: string }): string[] {
   const out: string[] = [];
   const paths = input.files.flatMap((f) => (f.oldPath ? [f.oldPath, f.path] : [f.path]));
   const hit = (re: RegExp): string | undefined => paths.find((p) => re.test(p));
@@ -33,6 +56,8 @@ export function reviewReasons(input: { files: readonly DiffFileEntry[]; deleted:
     const p = hit(re);
     if (p) out.push(`改到了${label}（${p}）`);
   }
+  const security = securityWord(input.brief);
+  if (security) out.push(`任务说明提到安全要求（“${security}”）`);
   const lostTest = input.deleted.find((p) => TEST.test(p)) ?? input.files.find((f) => TEST.test(f.path) && (f.deleted ?? 0) > (f.added ?? 0))?.path;
   if (lostTest) out.push(`删减了测试（${lostTest}）`);
   if (!input.verifyConfigured) out.push('项目没有配置测试');

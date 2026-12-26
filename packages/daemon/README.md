@@ -80,7 +80,7 @@ sandbox:
 verify_cmd: npm test          # 在沙箱内执行（只允许本机回环网络）
 review:                       # 可选，缺省关闭：独立审查（审查员的工具会读到本项目代码，并增加用量）
   by: [codex-reviewer]        # 1~3 个 Bot，取第一个与执行者工具不同且可用的；没有就不审并写明原因
-  when: risk                  # risk 只审有风险的交付；always 每次都审
+  when: risk                  # risk 只审有风险的交付（含任务说明提到安全要求）；always 每次都审
   max_rounds: 2               # 每个任务最多审几次（1~2）
 worktree:
   setup: npm ci               # 在沙箱内执行（允许联网，包管理器缓存可写）

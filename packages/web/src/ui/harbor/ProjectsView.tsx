@@ -1045,7 +1045,7 @@ function ProjectSettingsForm(props: { config: ProjectConfigSummary; employees: O
               <option value="risk">只审有风险的交付（推荐）</option>
               <option value="always">每次交付都审</option>
             </select>
-            <small>有风险指：改动较大，改到依赖、CI、数据库迁移或权限，删减测试，没有配置测试，或核对时发现疑点。</small>
+            <small>有风险指：改动较大，任务说明提到安全要求，改到依赖、CI、数据库迁移或权限，删减测试，没有配置测试，或核对时发现疑点。</small>
           </label>
         ) : null}
       </div>

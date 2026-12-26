@@ -98,8 +98,8 @@ async function boot(o: Opts) {
       await new Promise((r) => setTimeout(r, 20));
     }
   };
-  const dispatch = async (wait = true) => {
-    const r = await first.call('POST', '/api/direct-dispatch', { projectId: 'demo', title: '任务', brief: '写文件', employeeId: 'dev' });
+  const dispatch = async (wait = true, brief = '写文件') => {
+    const r = await first.call('POST', '/api/direct-dispatch', { projectId: 'demo', title: '任务', brief, employeeId: 'dev' });
     const id = r.json.task.id as string;
     if (wait) await until('待验收', () => first.d.store.getTask(id)?.state === 'REVIEWING');
     return id;
@@ -110,7 +110,7 @@ async function boot(o: Opts) {
 
 describe('是否需要审查（AC-8）', () => {
   const file = (p: string, added = 1, deleted = 0): DiffFileEntry => ({ path: p, added, deleted, binary: false, tooLarge: false });
-  const reasons = (files: DiffFileEntry[], o: Partial<Parameters<typeof reviewReasons>[0]> = {}) => reviewReasons({ files, deleted: [], verifyConfigured: true, suspicions: 0, ...o }).join('；');
+  const reasons = (files: DiffFileEntry[], o: Partial<Parameters<typeof reviewReasons>[0]> = {}) => reviewReasons({ files, deleted: [], verifyConfigured: true, suspicions: 0, brief: '', ...o }).join('；');
   it('普通小改动不触发', () => {
     for (const p of ['src/view.ts', 'docs/author.md', 'src/tokenizer.ts', 'test/a.test.ts']) assert.equal(reasons([file(p)]), '', p);
   });
@@ -135,6 +135,40 @@ describe('是否需要审查（AC-8）', () => {
     assert.match(reasons([file('a.ts')], { verifyConfigured: false }), /没有配置测试/);
     assert.match(reasons([file('a.ts')], { suspicions: 2 }), /2 条疑点/);
   });
+  const small = (brief: string) => reasons([file('src/files.js', 9)], { brief });
+  it('任务说明提到安全要求：改动再小、文件名再普通也审查，并写明是哪个词', () => {
+    for (const [brief, word] of [
+      ['name 来自网址参数，不可信；不能读到 root 以外的文件', '不可信'],
+      ['路径越界时抛出 bad path', '越界'],
+      ['防止路径穿越', '路径穿越'],
+      ['删除前检查当前用户的权限', '检查当前用户的权限'],
+      ['加上权限校验', '权限校验'],
+      ['修复越权读取', '越权'],
+      ['拼接查询时防 SQL 注入', 'SQL 注入'],
+      ['转义评论内容，避免 XSS', 'XSS'],
+      ['重置密码的链接 10 分钟后失效', '密码'],
+      ['日志里不能出现访问令牌', '访问令牌'],
+      ['修复一个安全漏洞', '安全漏洞'],
+      ['普通用户不能越权查看', '越权'],
+      ['不要在日志里输出密码', '密码'],
+      ['不做分页。提交前校验登录状态', '登录'],
+      ['Reject untrusted input', 'untrusted'],
+      ['Require authentication for this endpoint', 'authentication'],
+    ] as const) assert.match(small(brief), new RegExp(`任务说明提到安全要求（“${word}”）`), brief);
+  });
+  it('套话和无关用法不触发', () => {
+    for (const brief of [
+      '缺信息或需要取舍时交 needs_input，缺权限等无法继续时交 blocked，并写清原因。',
+      '只改授权的两个文件，不要越界修改其他文件。',
+      '修复数组越界导致的崩溃',
+      '保证类型安全和线程安全',
+      '统计每轮消耗的 Token，更新 tokenizer',
+      '把依赖注入改成构造函数传参',
+      'Update the author name in the footer',
+      '不加鉴权、持久化、请求体大小限制等额外功能',
+      '不要写实现中不存在的分页、鉴权、查询参数或错误码',
+    ]) assert.equal(small(brief), '', brief);
+  });
 });
 
 describe('独立审查', () => {
@@ -144,6 +178,14 @@ describe('独立审查', () => {
     assert.equal(b.rev.startedTurns.length, 0);
     assert.equal((await b.view(id)).review, null);
     assert.equal(b.d.store.listReviewEvents(id).length, 0);
+  });
+
+  it('AC-8：任务标题或说明提到安全要求时，小改动也会审查', async () => {
+    const b = await boot({ dev: [work()], rev: [review([])], verifyCmd: 'node -e 0' });
+    const id = await b.dispatch(true, 'name 来自网址，不可信');
+    const v = await b.view(id);
+    assert.equal(v.review?.status, 'passed');
+    assert.deepEqual(v.review?.reasons, ['任务说明提到安全要求（“不可信”）']);
   });
 
   it('AC-7：由不同工具的 Bot 用新会话只读检查；看不到执行者的自述；只有两个工具，凭据用完作废', async () => {

@@ -4557,7 +4557,7 @@ export class Orchestrator {
       if (!diff?.files.length) return drop('这个版本没有任何改动');
       head = diff.head;
       const deleted = (await runSafeGit(['diff', '--name-only', '-z', '--no-renames', '--diff-filter=D', diff.base, diff.head], { cwd: project.repo })).stdout.split('\0').filter(Boolean);
-      reasons = reviewReasons({ files: diff.files, deleted, verifyConfigured: !!project.verify_cmd, suspicions: this.checkedSuspicions(task).length + task.sandboxDenials.length });
+      reasons = reviewReasons({ files: diff.files, deleted, verifyConfigured: !!project.verify_cmd, suspicions: this.checkedSuspicions(task).length + task.sandboxDenials.length, brief: `${task.title}\n${task.brief}` });
       if (unresolved) reasons.unshift(`上一轮指出的 ${unresolved} 个必须修的问题还没有确认修好`);
       if (cfg.when === 'always') reasons.unshift('项目设置为每次都审查');
     } catch (e) {
