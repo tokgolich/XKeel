@@ -886,6 +886,8 @@ function ProjectSettingsForm(props: { config: ProjectConfigSummary; employees: O
   const [reviewer, setReviewer] = useState(cfg.review?.by[0] ?? '');
   const [reviewWhen, setReviewWhen] = useState<'risk' | 'always'>(cfg.review?.when ?? 'risk');
   const reviewers = props.employees.filter((e) => !e.adapter.startsWith('mcp-'));
+  const configured = cfg.review?.by ?? [];
+  const backups = (configured.includes(reviewer) ? configured : configured.slice(1)).filter((id) => id !== reviewer && reviewers.some((e) => e.id === id));
   const reviewerTool = reviewers.find((e) => e.id === reviewer)?.adapter;
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
@@ -907,8 +909,8 @@ function ProjectSettingsForm(props: { config: ProjectConfigSummary; employees: O
       ...(!auditEnvLocked && auditChanged ? { auditLevel: auditLevel === '' ? null : auditLevel } : {}),
       verifyCmd: verifyCmd.trim() === '' ? null : verifyCmd.trim(),
       ...(reviewer !== (cfg.review?.by[0] ?? '') || (reviewer && reviewWhen !== cfg.review?.when)
-        ? // 换了首选审查员时保留配置里的其他备选
-          { review: reviewer ? { by: [reviewer, ...(cfg.review?.by.slice(1) ?? []).filter((id) => id !== reviewer)], when: reviewWhen, max_rounds: cfg.review?.max_rounds ?? 2 } : null }
+        ? // 换了首选审查员时保留配置里的其他备选；已归档或不能当审查员的不带上，否则会保存失败
+          { review: reviewer ? { by: [reviewer, ...backups], when: reviewWhen, max_rounds: cfg.review?.max_rounds ?? 2 } : null }
         : {}),
     };
     const res = await run(

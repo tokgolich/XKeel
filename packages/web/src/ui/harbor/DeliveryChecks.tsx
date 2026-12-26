@@ -8,7 +8,7 @@ import { adapterLabel } from '../../lib/adapters.ts';
 import { apiPost } from '../../lib/api.ts';
 import type { ReviewFinding, TaskReview, TaskRow, TaskScope } from '../../lib/types.ts';
 import { CanWrite, ErrorBox } from '../common.tsx';
-import { useAction } from '../hooks.tsx';
+import { useAction, useCache } from '../hooks.tsx';
 import { IconFolder, IconShieldAlert, IconShieldCheck } from '../Icons.tsx';
 
 const refreshKeys = (t: TaskRow): string[] => ['inbox', 'overview', 'deliverables', `task:${t.id}`, `task:${t.id}:diff`, `task:${t.id}:review`, `plan:${t.planId}`, `merge-preview:${t.planId}`];
@@ -16,6 +16,7 @@ const refreshKeys = (t: TaskRow): string[] => ['inbox', 'overview', 'deliverable
 export function ScopeCard(props: { task: TaskRow; scope: TaskScope; children?: React.ReactNode }) {
   const { task, scope } = props;
   const canWrite = useContext(CanWrite);
+  const cache = useCache();
   const { run, pending, error } = useAction();
   const [note, setNote] = useState('');
   const n = scope.files.length;
@@ -30,11 +31,15 @@ export function ScopeCard(props: { task: TaskRow; scope: TaskScope; children?: R
   )[scope.status];
   const canAllow = scope.status === 'outside' && (task.state === 'REVIEWING' || task.state === 'MERGE_CONFLICT');
   const canReturn = (scope.status === 'outside' || scope.status === 'unknown') && task.state === 'REVIEWING';
-  const decide = (decision: 'allow' | 'return') =>
-    void run(
+  const decide = async (decision: 'allow' | 'return') => {
+    const ok = await run(
       () => apiPost(`/api/tasks/${task.id}/scope-exception`, { decision, head: scope.head, files: scope.files, ...(decision === 'return' && note.trim() ? { note: note.trim() } : {}) }),
       refreshKeys(task),
     );
+    if (ok) setNote('');
+    // 多半是交付又变了：重新拉取，让用户看到新的越界文件再决定
+    else for (const k of refreshKeys(task)) cache.invalidate(k);
+  };
   return (
     <section className="hb-evidence-card" data-testid="evidence-scope">
       <div className="hb-evidence-head">
@@ -82,24 +87,24 @@ export function ScopeCard(props: { task: TaskRow; scope: TaskScope; children?: R
           <div className="hb-stack" style={{ gap: 8 }}>
             {canReturn ? (
               <label className="hb-field">
-              <input
-                aria-label="退回说明"
-                placeholder="退回说明（可选）"
-                maxLength={2000}
-                value={note}
-                disabled={pending}
-                onChange={(e) => setNote(e.target.value)}
-              />
+                <input
+                  aria-label="退回说明"
+                  placeholder="退回说明（可选）"
+                  maxLength={2000}
+                  value={note}
+                  disabled={pending}
+                  onChange={(e) => setNote(e.target.value)}
+                />
               </label>
             ) : null}
             <div className="hb-wrap" style={{ gap: 8 }}>
               {canReturn ? (
-                <button type="button" className="hb-btn hb-btn-primary" data-testid="scope-return" disabled={pending} onClick={() => decide('return')}>
+                <button type="button" className="hb-btn hb-btn-primary" data-testid="scope-return" disabled={pending} onClick={() => void decide('return')}>
                   退回，让 Bot 撤回
                 </button>
               ) : null}
               {canAllow ? (
-                <button type="button" className="hb-btn hb-btn-outline" data-testid="scope-allow" disabled={pending} onClick={() => decide('allow')}>
+                <button type="button" className="hb-btn hb-btn-outline" data-testid="scope-allow" disabled={pending} onClick={() => void decide('allow')}>
                   允许这 {n} 个文件
                 </button>
               ) : null}
@@ -115,7 +120,7 @@ export function ScopeCard(props: { task: TaskRow; scope: TaskScope; children?: R
 
 function Finding(props: { f: ReviewFinding; onSelectFile?: ((path: string) => void) | undefined }) {
   const { f, onSelectFile } = props;
-  const where = f.path ? `${f.path}${f.line ? `:${f.line}` : ''}` : null;
+  const where = f.path ? `${f.path}${f.line ? `:${f.line}` : ''}${f.side === 'old' ? '（已删除的行）' : ''}` : null;
   return (
     <li className={`hb-evidence-alert-item ${f.severity === 'advice' || f.dismissed ? 'tone-gold' : ''}`} data-testid="review-finding">
       <div className="hb-wrap" style={{ gap: 6 }}>
@@ -139,12 +144,13 @@ function Finding(props: { f: ReviewFinding; onSelectFile?: ((path: string) => vo
 export function ReviewResultCard(props: { review: TaskReview | null; head: string | null; onSelectFile?: (path: string) => void }) {
   const r = props.review;
   if (!r) return null;
-  const blocking = r.findings.filter((f) => f.severity === 'blocking').length;
+  const blocking = r.findings.filter((f) => f.severity === 'blocking');
+  const open = blocking.filter((f) => !f.dismissed).length;
   const [tone, label] = (
     {
       running: ['tone-dim', '正在审查'],
       passed: ['tone-green', '没发现必须修的问题'],
-      findings: ['tone-hot', `${blocking} 个必须修的问题`],
+      findings: open ? ['tone-hot', `${open} 个必须修的问题`] : ['tone-gold', `主控 Bot 接受了 ${blocking.length} 个问题`],
       incomplete: ['tone-hot', '审查未完成'],
       skipped: ['tone-hot', '没有审查'],
       not_needed: ['tone-dim', '不需要审查'],

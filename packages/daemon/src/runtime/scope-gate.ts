@@ -67,7 +67,11 @@ export const outsideOwnedPaths = (files: Iterable<string>, owned: readonly strin
 
 /** 读取任务改动并和声明比较；不含“已允许”的判断（由调用方按 key 查记录） */
 export async function readTaskScope(repo: string, planId: string, taskId: string, declared: readonly string[], start: string | null): Promise<TaskScope> {
-  if (!declared.length) return { status: 'unrestricted', declared, files: [], head: null, key: null };
+  if (!declared.length) {
+    // head 供界面判断审查结论是不是针对旧版本；读不到不影响结论
+    const range = await taskRange(repo, planId, taskId).catch(() => null);
+    return { status: 'unrestricted', declared, files: [], head: range?.head ?? null, key: null };
+  }
   try {
     const range = await taskRange(repo, planId, taskId);
     if (!range) return { status: 'unknown', declared, files: [], head: null, key: null };

@@ -728,14 +728,14 @@
 
 /* ── 右栏：真实 Daemon 客观证据栏 ── */
 
-.xkharbor .hb-evidence-card {
+:is(.xkharbor, .xkharbor-modal) .hb-evidence-card {
   background: var(--hb-panel);
   border: 1px solid var(--hb-line);
   border-radius: var(--hb-curve);
   overflow: hidden;
 }
 
-.xkharbor .hb-evidence-head {
+:is(.xkharbor, .xkharbor-modal) .hb-evidence-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -745,7 +745,7 @@
   background: var(--hb-sub);
 }
 
-.xkharbor .hb-evidence-head h2 {
+:is(.xkharbor, .xkharbor-modal) .hb-evidence-head h2 {
   font-size: 13.5px;
   font-weight: 620;
   display: inline-flex;
@@ -753,7 +753,7 @@
   gap: 7px;
 }
 
-.xkharbor .hb-evidence-body {
+:is(.xkharbor, .xkharbor-modal) .hb-evidence-body {
   padding: 13px 15px;
   display: flex;
   flex-direction: column;
@@ -776,13 +776,13 @@
   overflow: auto;
 }
 
-.xkharbor .hb-owned-chips {
+:is(.xkharbor, .xkharbor-modal) .hb-owned-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-.xkharbor .hb-owned-chip {
+:is(.xkharbor, .xkharbor-modal) .hb-owned-chip {
   font-family: var(--hb-mono);
   font-size: 11.5px;
   padding: 2px 7px;
@@ -859,7 +859,7 @@
   padding-top: 1px;
 }
 
-.xkharbor .hb-evidence-alert-list {
+:is(.xkharbor, .xkharbor-modal) .hb-evidence-alert-list {
   list-style: none;
   padding: 0;
   display: flex;
@@ -867,7 +867,7 @@
   gap: 6px;
 }
 
-.xkharbor .hb-evidence-alert-item {
+:is(.xkharbor, .xkharbor-modal) .hb-evidence-alert-item {
   padding: 8px 10px;
   border-radius: 8px;
   font-size: 12.5px;
@@ -880,12 +880,12 @@
   overflow-wrap: anywhere;
 }
 
-.xkharbor .hb-scope-files {
+:is(.xkharbor, .xkharbor-modal) .hb-scope-files {
   max-height: 260px;
   overflow: auto;
 }
 
-.xkharbor .hb-evidence-alert-item.tone-gold {
+:is(.xkharbor, .xkharbor-modal) .hb-evidence-alert-item.tone-gold {
   background: var(--hb-gold-soft);
   border-color: color-mix(in srgb, var(--hb-gold) 28%, var(--hb-line));
   color: var(--hb-gold);

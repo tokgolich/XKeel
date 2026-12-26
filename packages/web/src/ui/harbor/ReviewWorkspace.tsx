@@ -351,11 +351,17 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
           const project = plan ? (projectMap.get(plan.projectId) ?? null) : null;
           const employee = task.employeeId ? (employeeMap.get(task.employeeId) ?? null) : null;
 
+          const scopeBlocked = detail.scope.status === 'outside' || detail.scope.status === 'unknown';
+          // 允许过的不再标红，文件范围卡片里仍会列出
+          const outsidePaths = scopeBlocked ? detail.scope.files : [];
+
           const canReview = canWrite && task.state === 'REVIEWING' && task.ctx.reviewer === 'boss';
           const readonlyReason = !canWrite
             ? '当前处于只读或断线状态，仅可查看代码改动与实测证据。'
             : task.ctx.reviewer !== 'boss'
-              ? '该任务由主控 Bot 验收，此处仅提供改动与实测证据只读查看。'
+              ? scopeBlocked && task.state === 'REVIEWING'
+                ? '该任务由主控 Bot 验收，但文件范围要你先处理：请在右侧「文件范围」里决定。'
+                : '该任务由主控 Bot 验收，此处仅提供改动与实测证据只读查看。'
               : task.state !== 'REVIEWING'
                 ? `当前任务状态为「${STATE_LABEL[task.state] ?? task.state}」，下方保留历史改动与审阅批注（只读）。`
                 : null;
@@ -369,8 +375,6 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                 : [];
           const fileTotals = diffTotals(evidenceFiles);
 
-          const outsidePaths = detail.scope.files;
-          const scopeBlocked = detail.scope.status === 'outside' || detail.scope.status === 'unknown';
 
           // 客观路径提示（非语义审计）
           const pathHints = collectSensitivePathHints(evidenceFiles);
@@ -717,7 +721,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                     {scopeBlocked ? (
                       <div className="hb-review-readonly-note" data-testid="scope-blocked-note">
                         <IconAlertTriangle size={14} />
-                        <span>有文件超出了任务范围。先在「文件范围」里允许或退回，之后才能合并。</span>
+                        <span>{detail.scope.status === 'unknown' ? '现在读不到这个任务的改动，没法核对文件范围，所以不能合并。可以在「文件范围」里退回重做。' : '有文件超出了任务范围。先在「文件范围」里允许或退回，之后才能合并。'}</span>
                       </div>
                     ) : null}
                     <ReviewActionBar
@@ -832,7 +836,7 @@ export function ReviewWorkspace({ taskId, overview }: ReviewWorkspaceProps) {
                   </section>
 
                   {/* 2. 文件范围（服务端核对结果） */}
-                  <ScopeCard task={task} scope={detail.scope}>
+                  <ScopeCard key={task.id} task={task} scope={detail.scope}>
                       <div>
                         <div className="hb-fine" style={{ marginBottom: 5 }}>
                           Daemon 实测改动文件（点击可跳转左侧 Diff）：

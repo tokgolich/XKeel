@@ -2,6 +2,7 @@
  * 越界处理、独立审查与项目设置（规格 20261226-trusted-handoff-review）：真实 Daemon + 真实 Git + Chromium，工具用替身（零 Token）。
  */
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -54,13 +55,14 @@ async function boot(name: string, dev: StubScript[], rev: StubScript[] = []) {
   const dir = path.join(root, name);
   mkdirSync(dir);
   const { companyDir, repo } = makeCompany(dir, { employees: [{ id: 'dev', adapter: 'stub-dev' }, { id: 'rev', adapter: 'stub-rev' }] });
+  const devAdapter = new StubAdapter(dev);
   const d = await startDaemon({
     dataDir: path.join(dir, 'data'),
     companyDir,
     port: 0,
     webDir: fileURLToPath(new URL('../dist', import.meta.url)),
     watchConfig: false,
-    adapters: new Map([['stub-mgr', new StubAdapter([])], ['stub-dev', new StubAdapter(dev)], ['stub-rev', new StubAdapter(rev)]]),
+    adapters: new Map([['stub-mgr', new StubAdapter([])], ['stub-dev', devAdapter], ['stub-rev', new StubAdapter(rev)]]),
     limits: { managerDebounceMs: 60_000 },
   });
   closers.push(() => d.close());
@@ -83,6 +85,13 @@ async function boot(name: string, dev: StubScript[], rev: StubScript[] = []) {
     base,
     errors,
     until,
+    prompt: (i: number) => devAdapter.startedTurns[i]?.prompt ?? '',
+    /** 绕过 Daemon 直接在任务分支上提交，模拟页面打开之后交付又变了 */
+    late: (id: string, file: string) => {
+      const cwd = d.store.getTask(id)?.worktreePath as string;
+      writeFileSync(path.join(cwd, file), 'late\n');
+      for (const args of [['add', file], ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit', '-qm', 'late']]) execFileSync('git', args, { cwd });
+    },
     deliver: async (ownedPaths?: string[]) => {
       const r = await page.request.post(`${base}/api/direct-dispatch`, { headers: { origin: base }, data: { projectId: 'demo', title: '任务', brief: '写文件', employeeId: 'dev', ...(ownedPaths ? { ownedPaths } : {}) } });
       assert.ok(r.ok(), await r.text());
@@ -117,8 +126,16 @@ it('AC-13 / AC-14：越界文件没允许就合并不了；允许后可以合并
   const merge = page.getByRole('button', { name: '验收并合并到 main' });
   assert.equal(await merge.isDisabled(), true);
   await page.getByTestId('scope-blocked-note').waitFor();
+
+  // 打开之后交付又变了：不能直接允许，刷新出新的文件后再决定
+  w.late(id, 'late.md');
   await page.getByTestId('scope-allow').click();
-  await page.getByTestId('scope-status').getByText('已允许 1 个超出范围的文件').waitFor();
+  await page.getByTestId('scope-status').getByText('2 个文件超出范围').waitFor();
+  assert.deepEqual(await page.getByTestId('scope-file').allTextContents(), ['b.md', 'late.md']);
+  await page.getByTestId('evidence-scope').getByText(/又变了/).waitFor();
+  await page.getByTestId('scope-allow').click();
+  await page.getByTestId('scope-status').getByText('已允许 2 个超出范围的文件').waitFor();
+  await page.waitForFunction(() => !document.querySelector('[data-testid="out-of-scope-badge"]'));
   await merge.click();
   await page.getByTestId('review-flash').getByText('已合并到 main').waitFor();
   assert.equal(readFileSync(path.join(w.repo, 'b.md'), 'utf8'), '乙\n');
@@ -133,7 +150,9 @@ it('AC-12 / AC-16：退回说明会交给 Bot；没限定范围时显示中性�
   await w.review(id);
   await page.getByLabel('退回说明').fill('别动 b.md');
   await page.getByTestId('scope-return').click();
-  await w.until('退回', () => (w.d.store.getTask(id)?.ctx.reworkCount ?? 0) === 2);
+  await w.until('改完重新交付', () => w.prompt(2) !== '' && w.d.store.getTask(id)?.state === 'REVIEWING');
+  assert.match(w.prompt(2), /别动 b\.md/);
+  assert.equal(w.d.store.getTask(id)?.ctx.reworkCount, 2);
   const free = await w.deliver();
   await w.review(free);
   await page.getByTestId('scope-status').getByText('未限定范围').waitFor();
@@ -165,6 +184,16 @@ it('AC-7 ~ AC-10：在项目设置里开启审查；验收页显示谁审的、�
   assert.match(await card.getByTestId('review-finding').first().innerText(), /必须修[\s\S]*a\.md:1[\s\S]*标题写错了[\s\S]*会出什么错：读者会看错/);
   assert.equal(await card.getByTestId('review-finding').count(), 2);
   await w.shot('findings');
+
+  // 任务弹窗：同一张卡片有样式；没限定范围的任务也能看出审查的是旧版本
+  w.late(id, 'late.md');
+  await page.goto(`${w.base}/#/home?task=${id}`);
+  await page.reload();
+  const modal = page.getByTestId('task-modal').getByTestId('evidence-review');
+  await modal.getByText(/审查的是旧版本/).waitFor();
+  assert.equal(await modal.evaluate((el) => getComputedStyle(el).borderTopWidth), '1px');
+  assert.equal(await modal.getByTestId('review-finding').first().evaluate((el) => getComputedStyle(el).whiteSpace), 'pre-wrap');
+  await w.shot('modal');
 
   await page.goto(`${w.base}/#/project/demo?tab=settings`);
   await page.getByTestId('project-settings-reviewer').selectOption('');

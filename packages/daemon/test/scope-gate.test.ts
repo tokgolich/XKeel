@@ -304,7 +304,8 @@ describe('越界强制拦截', () => {
   it('AC-16：没声明范围不拦截；声明全部无效则拒绝派活', async () => {
     const b = await boot([write({ 'any.txt': '1' })]);
     const t = await b.dispatch();
-    assert.equal((await t.scope()).status, 'unrestricted');
+    const scope = await t.scope();
+    assert.deepEqual([scope.status, scope.head], ['unrestricted', t.head()]);
     assert.equal((await t.accept()).json.status, 'merged');
     const bad = await b.call('POST', '/api/direct-dispatch', { projectId: 'demo', title: 'x', brief: 'x', employeeId: 'dev', ownedPaths: ['../x'] });
     assert.equal(bad.status, 400);

@@ -166,7 +166,7 @@ function TaskModalBody(props: { taskId: string; onClose: () => void }) {
                 {/* 当前合法操作按钮（审批 / 结构化提问 / 打断 / 重试 / 验收 / 取消） */}
                 <TaskActionBar task={t} onDone={() => cache.invalidate(`task:${t.id}`)} />
 
-                {d.scope.status === 'outside' || d.scope.status === 'allowed' || d.scope.status === 'unknown' ? <ScopeCard task={t} scope={d.scope} /> : null}
+                {d.scope.status === 'outside' || d.scope.status === 'allowed' || d.scope.status === 'unknown' ? <ScopeCard key={t.id} task={t} scope={d.scope} /> : null}
                 <ReviewResultCard review={d.review} head={d.scope.head} />
 
                 {/* Daemon 核对疑点 */}
