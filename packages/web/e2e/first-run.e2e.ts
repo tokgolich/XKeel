@@ -377,6 +377,46 @@ describe('首次使用（Chromium + 真实 Daemon）', () => {
     }),
   );
 
+  it('模型菜单：旧型号收进「更多模型」；按完整 ID 保存的旧配置也显示版本名', { timeout: 60_000 }, () =>
+    checked(async () => {
+      const efforts = [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }];
+      const models = [
+        { id: 'opus', resolvedId: 'claude-opus-5-6', label: 'Opus 5.6', isDefault: true, efforts, defaultEffort: 'low' },
+        { id: 'claude-opus-5-5', label: 'Opus 5.5', more: true, efforts, defaultEffort: 'low' },
+      ];
+      const { page, d } = await open('more-models', {
+        companyDir: path.join(root, 'more-models', 'home', 'company'),
+        tools: [tool('stub-a')],
+        adapters: new Map<string, AgentRuntimeAdapter>([['stub-a', Object.assign(new StubAdapter([]), { listModels: async () => models })]]),
+      });
+      const model = () => d.config.snapshot.employees.get('stub-a')?.model ?? '';
+      const until = async (want: string) => {
+        for (let i = 0; i < 100 && model() !== want; i++) await new Promise((r) => setTimeout(r, 50));
+        assert.equal(model(), want);
+      };
+      const button = page.getByTestId('composer-engine-select');
+      const menu = page.getByTestId('engine-menu');
+      const item = (name: string) => menu.getByRole('menuitem', { name, exact: true });
+      await button.filter({ hasText: 'Opus 5.6' }).waitFor();
+      await button.click();
+      await item('Opus 5.6').waitFor();
+      assert.equal(await item('Opus 5.5').count(), 0, '旧型号默认收起');
+      await item('更多模型').click();
+      await shot(page, 'engine-more');
+      await item('Opus 5.5').click();
+      await until('claude-opus-5-5');
+      await button.filter({ hasText: 'Opus 5.5' }).waitFor();
+      await button.click();
+      await item('Opus 5.5').waitFor(); // 当前用的是旧型号时直接展开
+
+      await item('手动填写模型 ID…').click();
+      await menu.getByLabel('自定义模型名').fill('claude-opus-5-6');
+      await menu.getByRole('button', { name: '应用' }).click();
+      await until('claude-opus-5-6');
+      await button.filter({ hasText: 'Opus 5.6' }).waitFor();
+    }),
+  );
+
   it('输入框级联菜单：工具 › 模型 › 推理强度一次选定；不超出屏幕；窄屏逐级进入；键盘可用', { timeout: 60_000 }, () =>
     checked(async () => {
       const efforts = [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }];

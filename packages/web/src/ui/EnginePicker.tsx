@@ -35,7 +35,7 @@ function matchModel(m: AdapterModelOption, model: string, effort: string): { rea
   if (!model) return { matched: false };
   const variant = m.efforts?.find((e) => e.modelId && e.modelId === model);
   if (variant) return { matched: true, effortOpt: variant };
-  return m.id === model ? { matched: true, effortOpt: m.efforts?.find((e) => e.id === effort) } : { matched: false };
+  return m.id === model || m.resolvedId === model ? { matched: true, effortOpt: m.efforts?.find((e) => e.id === effort) } : { matched: false };
 }
 
 export function EnginePicker(props: {
@@ -55,6 +55,7 @@ export function EnginePicker(props: {
   /** 逐级进入时当前停在第几级 */
   const [level, setLevel] = useState(0);
   const [draft, setDraft] = useState<string | null>(null);
+  const [showMore, setShowMore] = useState(false);
   const [catalog, setCatalog] = useState<Readonly<Record<string, ModelsState>>>({});
 
   const load = (adapter: string, refresh = false) => {
@@ -116,6 +117,7 @@ export function EnginePicker(props: {
     window.clearTimeout(timer.current);
     if (key !== pane) {
       setPane(key);
+      setShowMore(false);
       setModelId(null);
       setDraft(null);
     }
@@ -131,6 +133,7 @@ export function EnginePicker(props: {
     setPane(isIde ? (tools[0] ?? UNAVAILABLE) : current.adapter);
     setModelId(currentGroup?.efforts?.length ? currentGroup.id : null);
     setDraft(null);
+    setShowMore(currentGroup?.more === true);
     setLevel(0);
     setOpen(true);
   };
@@ -205,10 +208,39 @@ export function EnginePicker(props: {
       </button>
     ) : null;
 
+  const modelItem = (m: AdapterModelOption) => {
+    const active = isActiveModel(m) && !followsDefault;
+    const efforts = m.efforts ?? [];
+    const def = efforts.find((e) => e.id === m.defaultEffort) ?? efforts[0];
+    return (
+      <button
+        key={m.id}
+        type="button"
+        role="menuitem"
+        aria-haspopup={efforts.length ? 'menu' : undefined}
+        className={`popover-item ${active ? 'active' : ''} ${modelId === m.id ? 'hovered' : ''}`}
+        onMouseEnter={() => later(() => setModelId(efforts.length ? m.id : null))}
+        onFocus={() => {
+          if (!stacked) setModelId(efforts.length ? m.id : null);
+        }}
+        onClick={() => {
+          if (stacked && efforts.length) {
+            setModelId(m.id);
+            setLevel(2);
+          } else choose({ adapter: pane, model: def?.modelId ?? m.id, effort: def?.id ?? '' });
+        }}
+      >
+        <span className="engine-label">{m.label}</span>
+        {active ? <IconCheck size={13} /> : null}
+        {efforts.length ? <IconChevronRight size={12} className="muted" /> : null}
+      </button>
+    );
+  };
+
   const shown = (i: number) => !stacked || level === i;
   const title = isIde
     ? adapterLabel(current.adapter)
-    : `${adapterLabel(current.adapter)} · ${current.model || currentGroup?.label || '默认模型'}${effortLabel ? ` · ${effortLabel}` : ''}`;
+    : `${adapterLabel(current.adapter)} · ${currentGroup?.label ?? (current.model || '默认模型')}${effortLabel ? ` · ${effortLabel}` : ''}`;
 
   return (
     <div className="engine-picker" ref={root} onKeyDown={onKeyDown}>
@@ -289,34 +321,23 @@ export function EnginePicker(props: {
                   {state.models.length === 0 ? (
                     <div className="popover-empty">{state.loading ? '正在读取本机模型列表…' : '没有读到模型列表，可以用默认模型或手动填写模型 ID。'}</div>
                   ) : (
-                    state.models.map((m) => {
-                      const active = isActiveModel(m) && !followsDefault;
-                      const efforts = m.efforts ?? [];
-                      const def = efforts.find((e) => e.id === m.defaultEffort) ?? efforts[0];
-                      return (
+                    <>
+                      {state.models.filter((m) => !m.more).map(modelItem)}
+                      {state.models.some((m) => m.more) ? (
                         <button
-                          key={m.id}
                           type="button"
                           role="menuitem"
-                          aria-haspopup={efforts.length ? 'menu' : undefined}
-                          className={`popover-item ${active ? 'active' : ''} ${modelId === m.id ? 'hovered' : ''}`}
-                          onMouseEnter={() => later(() => setModelId(efforts.length ? m.id : null))}
-                          onFocus={() => {
-                            if (!stacked) setModelId(efforts.length ? m.id : null);
-                          }}
-                          onClick={() => {
-                            if (stacked && efforts.length) {
-                              setModelId(m.id);
-                              setLevel(2);
-                            } else choose({ adapter: pane, model: def?.modelId ?? m.id, effort: def?.id ?? '' });
-                          }}
+                          aria-expanded={showMore}
+                          className="popover-item"
+                          onMouseEnter={() => later(() => setModelId(null))}
+                          onClick={() => setShowMore(!showMore)}
                         >
-                          <span className="engine-label">{m.label}</span>
-                          {active ? <IconCheck size={13} /> : null}
-                          {efforts.length ? <IconChevronRight size={12} className="muted" /> : null}
+                          <span className="engine-label">更多模型</span>
+                          {showMore ? <IconChevronDown size={12} className="muted" /> : <IconChevronRight size={12} className="muted" />}
                         </button>
-                      );
-                    })
+                      ) : null}
+                      {showMore ? state.models.filter((m) => m.more).map(modelItem) : null}
+                    </>
                   )}
                   <div className="popover-sep" />
                   {draft !== null ? (

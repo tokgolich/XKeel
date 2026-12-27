@@ -34,6 +34,10 @@ export interface AdapterModelOption {
   readonly id: string;
   readonly label: string;
   readonly isDefault?: boolean;
+  /** 选用值是别名时，它当前对应的完整模型 ID（用来认出按完整 ID 保存的旧配置） */
+  readonly resolvedId?: string;
+  /** 较旧的模型，界面收进「更多模型」 */
+  readonly more?: boolean;
   /** 该模型支持的推理强度或变体（来自该 Agent 真实能力探测） */
   readonly efforts?: readonly AdapterModelEffortOption[];
   /** 该模型的默认推理强度 id */

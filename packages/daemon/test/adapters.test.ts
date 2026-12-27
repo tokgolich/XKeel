@@ -168,6 +168,87 @@ describe('ClaudeAdapter（假 claude 进程 + 真实 Hook 脚本）', () => {
     const missing = await new ClaudeAdapter({ bin: '/nonexistent/claude', hookTimeoutSec: 30 }).probe();
     assert.equal(missing.installed, false);
   });
+
+  describe('模型列表', () => {
+    const withHome = async (settings: unknown, env: Record<string, string>, fn: (home: string) => Promise<void>): Promise<void> => {
+      const home = sandboxDir();
+      mkdirSync(path.join(home, '.claude'), { recursive: true });
+      writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify(settings));
+      writeFileSync(path.join(home, '.claude', 'stats-cache.json'), JSON.stringify({ modelUsage: { 'claude-sonnet-4-5-20250929': {}, 'claude-opus-5-5': {} } }));
+      const next: Record<string, string | undefined> = { HOME: home, USERPROFILE: home, ANTHROPIC_BASE_URL: undefined, ...env };
+      const saved = Object.keys(next).map((k) => [k, process.env[k]] as const);
+      const put = (k: string, v: string | undefined): void => {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      };
+      for (const [k, v] of Object.entries(next)) put(k, v);
+      try {
+        await fn(home);
+      } finally {
+        for (const [k, v] of saved) put(k, v);
+      }
+    };
+    const make = (): ClaudeAdapter => {
+      const adapter = new ClaudeAdapter({ bin: fakeBin('fake-claude.ts'), hookTimeoutSec: 30 });
+      closers.push(() => adapter.close());
+      return adapter;
+    };
+
+    it('用 Claude Code 自己的列表：名称带版本号，旧型号归入更多，不混入使用记录，不带出账号信息', async () => {
+      const calls = path.join(sandboxDir(), 'models.jsonl');
+      await withHome({ model: 'opus' }, { FAKE_MODELS: calls }, async () => {
+        const adapter = make();
+        const models = await adapter.listModels();
+        assert.deepEqual(
+          models.map((m) => [m.id, m.label, m.resolvedId ?? null, m.isDefault === true, m.more === true, m.efforts?.length ?? 0]),
+          [
+            ['opus', 'Opus 5.6', 'claude-opus-5-6', true, false, 5],
+            ['fable', 'Fable 5.2', 'claude-fable-5-2', false, false, 5],
+            ['claude-opus-5-5', 'Opus 5.5', null, false, true, 5],
+            ['claude-haiku-4-5-20251001', 'Haiku 4.5', null, false, true, 0],
+          ],
+        );
+        assert.equal(JSON.stringify(models).includes('secret@'), false);
+        await adapter.listModels();
+        assert.equal(readLog(calls).length, 1, '有缓存时不重复启动 Claude Code');
+        await adapter.listModels(true);
+        const log = readLog(calls);
+        assert.equal(log.length, 2, '点刷新时重新读取');
+        assert.equal(log[0].settings.disableAllHooks, true, '不触发用户自己的 Hook');
+        assert.ok(log[0].args.includes('--no-session-persistence') && log[0].args.includes('--strict-mcp-config'));
+      });
+    });
+
+    it('默认模型：没配置时取官方默认，配置了完整 ID 时对应到那一项，列表外的单独列出', async () => {
+      const calls = path.join(sandboxDir(), 'models.jsonl');
+      for (const [settings, id, label] of [
+        [{}, 'opus', 'Opus 5.6'],
+        [{ model: 'claude-fable-5-2' }, 'fable', 'Fable 5.2'],
+        [{ model: 'claude-opus-4-1-20250805' }, 'claude-opus-4-1-20250805', 'Opus 4.1'],
+      ] as const) {
+        await withHome(settings, { FAKE_MODELS: calls }, async () => {
+          const def = (await make().listModels()).filter((m) => m.isDefault);
+          assert.deepEqual(def.map((m) => [m.id, m.label]), [[id, label]]);
+        });
+      }
+    });
+
+    it('自定义网关：保留官方列表，并补上用户配置的渠道模型', async () => {
+      const calls = path.join(sandboxDir(), 'models.jsonl');
+      const env = { ANTHROPIC_BASE_URL: 'https://gateway.example.invalid', ANTHROPIC_MODEL: 'vendor/model-x' };
+      await withHome({ env }, { FAKE_MODELS: calls }, async () => {
+        const ids = (await make().listModels()).map((m) => m.id);
+        assert.ok(ids.includes('opus') && ids.includes('vendor/model-x'), ids.join());
+      });
+    });
+
+    it('读不到列表时退回本机推断，名称里不出现别名说明', async () => {
+      await withHome({ model: 'opus' }, {}, async () => {
+        const models = await make().listModels();
+        assert.deepEqual(models.map((m) => m.label), ['Opus', 'Sonnet 4.5', 'Opus 5.5', 'Sonnet', 'Haiku']);
+      });
+    });
+  });
 });
 
 describe('Hook 脚本与审批桥', () => {

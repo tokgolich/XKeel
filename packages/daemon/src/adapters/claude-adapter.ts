@@ -148,6 +148,37 @@ interface ClaudeTurn {
   cancelled: boolean;
 }
 
+interface ClaudeModelInfo {
+  readonly value: string;
+  readonly resolved: string;
+  readonly label: string;
+  readonly more: boolean;
+  readonly efforts: readonly string[];
+}
+
+const CATALOG_TIMEOUT_MS = 15_000;
+const CATALOG_TTL_MS = 60 * 60_000;
+const EFFORT_LABELS: Readonly<Record<string, string>> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Max' };
+
+/** 解析握手回包里的 models；没有可用条目时返回 null（旧版 Claude Code 不带这一项） */
+function parseClaudeModels(raw: unknown): readonly ClaudeModelInfo[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: ClaudeModelInfo[] = [];
+  for (const item of raw as unknown[]) {
+    if (!item || typeof item !== 'object') continue;
+    const m = item as Record<string, unknown>;
+    if (typeof m.value !== 'string' || !m.value || typeof m.displayName !== 'string' || !m.displayName) continue;
+    out.push({
+      value: m.value,
+      resolved: typeof m.resolvedModel === 'string' && m.resolvedModel ? m.resolvedModel : m.value,
+      label: m.displayName,
+      more: m.overflow === true,
+      efforts: Array.isArray(m.supportedEffortLevels) ? m.supportedEffortLevels.filter((e): e is string => typeof e === 'string') : [],
+    });
+  }
+  return out.some((m) => m.value !== 'default') ? out : null;
+}
+
 export class ClaudeAdapter implements AgentRuntimeAdapter {
   readonly adapterType = 'claude';
   private readonly bin: string;
@@ -182,16 +213,59 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
 
   private cachedApiProvider: string | null = null;
 
+  /** 上次向 Claude Code 读到的模型列表（null 表示还没读到） */
+  private cachedCatalog: { readonly at: number; readonly models: readonly ClaudeModelInfo[] } | null = null;
+
+  /** 没读到官方列表时的兜底名称：只写认得出的版本号，别名不猜版本 */
   private formatClaudeLabel(id: string): string {
-    const m = /^claude-(opus|sonnet|haiku|fable)-(\d+)[-.](\d+)(.*)$/i.exec(id);
-    if (m) {
-      const fam = m[1]![0]!.toUpperCase() + m[1]!.slice(1).toLowerCase();
-      return `Claude ${fam} ${m[2]}.${m[3]}${m[4] ? m[4].replace(/-/g, ' ') : ''}`;
+    const m = /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:[-.](\d{1,2})(?!\d))?(?:-\d{8})?(.*)$/i.exec(id);
+    const family = m?.[1] ?? (/^(?:opus|sonnet|haiku|fable)$/.test(id) ? id : null);
+    if (!family) return id;
+    const name = family[0]!.toUpperCase() + family.slice(1).toLowerCase();
+    return m ? `${name} ${m[2]}${m[3] ? `.${m[3]}` : ''}${m[4]!.replace(/-/g, ' ')}` : name;
+  }
+
+  /**
+   * 向 Claude Code 读取它自己 `/model` 菜单里的模型列表：只做启动握手，不发消息，不消耗额度。
+   * 关掉用户的 Hook 与 MCP，不留会话记录；回包里的账号信息一律丢弃。
+   */
+  private async fetchCatalog(): Promise<readonly ClaudeModelInfo[] | null> {
+    const tmp = makeTurnDir('claude');
+    let proc: AgentProcess | null = null;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const settings = path.join(tmp.dir, 'settings.json');
+      writeFileSync(settings, JSON.stringify({ disableAllHooks: true }), { mode: 0o600 });
+      const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--strict-mcp-config', '--settings', settings];
+      const p = (proc = spawnAgent(this.bin, args, { cwd: tmp.dir, env: chatEnv({}) }));
+      p.child.stdin.on('error', () => undefined);
+      return await new Promise<readonly ClaudeModelInfo[] | null>((resolve) => {
+        timer = setTimeout(() => resolve(null), CATALOG_TIMEOUT_MS);
+        void p.exited.then(() => resolve(null));
+        onLines(p.child.stdout, (line) => {
+          try {
+            const msg = JSON.parse(line) as { type?: unknown; response?: { response?: { models?: unknown } } };
+            if (msg.type === 'control_response') resolve(parseClaudeModels(msg.response?.response?.models));
+          } catch {
+            // 非 JSON 行忽略
+          }
+        });
+        p.child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } })}\n`);
+      });
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      await proc?.kill(500);
+      tmp.dispose();
     }
-    if (id === 'opus') return 'Opus（官方最新别名）';
-    if (id === 'sonnet') return 'Sonnet（官方最新别名）';
-    if (id === 'haiku') return 'Haiku（官方最新别名）';
-    return id;
+  }
+
+  /** Claude Code 会自己升级，所以缓存过期后重新读；读取失败时保留上次的结果 */
+  private async refreshCatalog(force: boolean): Promise<void> {
+    if (!force && this.cachedCatalog && Date.now() - this.cachedCatalog.at < CATALOG_TTL_MS) return;
+    const models = await this.fetchCatalog();
+    if (models) this.cachedCatalog = { at: Date.now(), models };
   }
 
   private effortsForClaudeModel(id: string): readonly AdapterModelEffortOption[] {
@@ -212,7 +286,8 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
   }
 
   /**
-   * 读取本机 Claude Code 的非敏感模型配置（绝不触碰凭据字段）：
+   * 模型列表：以 Claude Code 自己给出的为准，再补用户配置里的；没读到时才从本机配置与使用记录推断。
+   * 只读非敏感的模型配置（绝不触碰凭据字段）：
    * - 直连 Anthropic 官方（firstParty 且未设 ANTHROPIC_BASE_URL）时，严格过滤掉历史第三方路由前缀模型（如 vendor/model）；
    * - 仅在用户实际启用自定义 ANTHROPIC_BASE_URL 网关时，才纳入自定义渠道模型。
    */
@@ -244,25 +319,49 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
 
     const out: AdapterModelOption[] = [];
     const seen = new Set<string>();
+    const push = (m: { id: string; label: string; efforts: readonly AdapterModelEffortOption[]; isDefault: boolean; resolvedId?: string; more?: boolean }) => {
+      seen.add(m.id);
+      const effDefault = m.efforts.some((e) => e.id === defaultEffort) ? defaultEffort : 'medium';
+      out.push({
+        id: m.id,
+        label: m.label,
+        ...(m.isDefault ? { isDefault: true } : {}),
+        ...(m.resolvedId && m.resolvedId !== m.id ? { resolvedId: m.resolvedId } : {}),
+        ...(m.more ? { more: true } : {}),
+        ...(m.efforts.length ? { efforts: m.efforts, defaultEffort: effDefault, effortTitle: '推理强度（--effort）' } : {}),
+      });
+    };
     const add = (id: string, isDefault = false) => {
       const clean = id.trim();
       if (!clean || seen.has(clean)) return;
       // 直连官方时剔除第三方路由前缀（如 xuedingtoken/...、derouter-ai/...）
       if (directOfficial && clean.includes('/')) return;
-      seen.add(clean);
-      const efforts = this.effortsForClaudeModel(clean);
-      const effDefault = efforts.some((e) => e.id === defaultEffort) ? defaultEffort : 'medium';
-      out.push({
-        id: clean,
-        label: this.formatClaudeLabel(clean),
-        ...(isDefault ? { isDefault: true } : {}),
-        efforts,
-        defaultEffort: effDefault,
-        effortTitle: '推理强度（--effort）',
-      });
+      push({ id: clean, label: this.formatClaudeLabel(clean), efforts: this.effortsForClaudeModel(clean), isDefault });
     };
 
-    if (typeof settings.model === 'string' && settings.model.trim()) add(settings.model, true);
+    const catalog = this.cachedCatalog?.models;
+    if (catalog) {
+      const listed = catalog.filter((m) => m.value !== 'default');
+      const configured = typeof settings.model === 'string' ? settings.model.trim() : '';
+      const wanted = configured && configured !== 'default' ? configured : (catalog.find((m) => m.value === 'default')?.resolved ?? '');
+      const current = listed.find((m) => m.value === wanted) ?? listed.find((m) => m.resolved === wanted);
+      if (!current && wanted) add(wanted, true);
+      for (const m of listed) {
+        if (seen.has(m.value)) continue;
+        push({
+          id: m.value,
+          label: m.label,
+          efforts: m.efforts.map((e) => ({ id: e, label: EFFORT_LABELS[e] ?? e })),
+          isDefault: m === current,
+          resolvedId: m.resolved,
+          more: m.more,
+        });
+        seen.add(m.resolved);
+      }
+      if (directOfficial) return out;
+    }
+
+    if (typeof settings.model === 'string' && settings.model.trim()) add(settings.model, !catalog);
     if (Array.isArray(settings.availableModels)) {
       for (const item of settings.availableModels) {
         if (typeof item === 'string') add(item);
@@ -290,6 +389,7 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
     } catch {
       // 忽略统计缓存异常
     }
+    if (catalog) return out;
     // Claude Code 原生内置短别名
     add('opus');
     add('sonnet');
@@ -298,6 +398,7 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
   }
 
   async listModels(refresh = false): Promise<readonly AdapterModelOption[]> {
+    const catalog = this.refreshCatalog(refresh);
     if (refresh || this.cachedApiProvider === null) {
       const auth = await runQuick(this.bin, ['auth', 'status']).catch(() => ({ ok: false, stdout: '' }));
       try {
@@ -307,6 +408,7 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
         // 保留现状
       }
     }
+    await catalog;
     return this.discoverLocalModels(this.cachedApiProvider);
   }
 
@@ -325,6 +427,7 @@ export class ClaudeAdapter implements AgentRuntimeAdapter {
       loggedIn = false;
     }
     this.cachedApiProvider = apiProvider;
+    if (loggedIn) await this.refreshCatalog(false);
     const models = loggedIn ? this.discoverLocalModels(apiProvider) : [];
     return { installed: true, version: version.stdout.trim().split(/\s+/)[0] ?? null, loggedIn, capabilities: this.capabilities, models };
   }

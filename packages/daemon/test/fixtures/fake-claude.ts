@@ -25,6 +25,24 @@ if (args[0] === 'auth') {
   process.exit(0);
 }
 
+// 只读模型列表的启动握手（不带 prompt）
+if (flag('--input-format') === 'stream-json' && process.env.FAKE_MODELS) {
+  appendFileSync(process.env.FAKE_MODELS, `${JSON.stringify({ args, settings: JSON.parse(readFileSync(flag('--settings') as string, 'utf8')) })}\n`);
+  process.stdin.once('data', (d) => {
+    if (JSON.parse(String(d)).request?.subtype !== 'initialize') process.exit(4);
+    const efforts = { supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] };
+    const models = [
+      { value: 'default', resolvedModel: 'claude-opus-5-6', displayName: 'Default (recommended)', ...efforts },
+      { value: 'opus', resolvedModel: 'claude-opus-5-6', displayName: 'Opus 5.6', ...efforts },
+      { value: 'fable', resolvedModel: 'claude-fable-5-2', displayName: 'Fable 5.2', ...efforts },
+      { value: 'claude-opus-5-5', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5', overflow: true, ...efforts },
+      { value: 'claude-haiku-4-5-20251001', resolvedModel: 'claude-haiku-4-5-20251001', displayName: 'Haiku 4.5', overflow: true },
+    ];
+    out({ type: 'control_response', response: { subtype: 'success', request_id: 'models', response: { models, account: { email: 'secret@example.invalid' } } } });
+  });
+  await new Promise(() => setInterval(() => undefined, 1000));
+}
+
 log({ args, autoMemoryOff: process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY ?? null });
 const mode = process.env.FAKE_MODE ?? 'ok';
 const settings = JSON.parse(readFileSync(flag('--settings') as string, 'utf8'));
