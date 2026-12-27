@@ -592,12 +592,12 @@ pub fn now_utc_rfc3339() -> String {
     format_utc_rfc3339(secs)
 }
 
-/// 托盘菜单版本状态项：无新版时禁用显示 `当前版本 vX.Y.Z`，有新版时启用显示 `发现新版本 vA.B.C — 前往下载`
+/// 托盘菜单版本状态项：无新版时禁用显示 `当前版本 vX.Y.Z`，有新版时启用显示 `发现新版本 vA.B.C — 查看更新`
 pub fn tray_status_label(state: &UpdateState) -> (String, bool) {
     if state.status == UpdateStatus::Available {
         if let Some(ver) = state.latest_version.as_deref().and_then(parse_semver) {
             return (
-                format!("发现新版本 v{} — 前往下载", format_semver(ver)),
+                format!("发现新版本 v{} — 查看更新", format_semver(ver)),
                 true,
             );
         }
@@ -623,7 +623,7 @@ pub fn update_notification_copy(version: &str) -> Option<(String, String)> {
     let clean_ver = format_semver(ver);
     Some((
         "发现 XKeel 新版本".into(),
-        format!("新版本 v{clean_ver} 已发布，点此前往 GitHub 下载。"),
+        format!("新版本 v{clean_ver} 已发布，点此查看更新。"),
     ))
 }
 
@@ -1363,7 +1363,7 @@ mod tests {
         // 通知文案绝不包含任何远端自由文本
         let (title, body) = update_notification_copy("0.2.0").unwrap();
         assert_eq!(title, "发现 XKeel 新版本");
-        assert_eq!(body, "新版本 v0.2.0 已发布，点此前往 GitHub 下载。");
+        assert_eq!(body, "新版本 v0.2.0 已发布，点此查看更新。");
         assert_eq!(update_notification_copy("0.2.0<script>"), None);
     }
 
@@ -1717,7 +1717,7 @@ mod tests {
         st.latest_version = Some("0.2.0".into());
         assert_eq!(
             tray_status_label(&st),
-            ("发现新版本 v0.2.0 — 前往下载".into(), true)
+            ("发现新版本 v0.2.0 — 查看更新".into(), true)
         );
 
         let disabled = UpdateState::initial("0.1.0", true);

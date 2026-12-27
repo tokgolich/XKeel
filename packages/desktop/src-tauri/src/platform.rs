@@ -82,12 +82,20 @@ pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
 
 /// 跨平台阻塞式退出确认弹窗（必须在非主线程调用，`quit_flow` 已运行在后台线程中）。
 pub fn confirm_quit(app: &AppHandle, message: &str) -> bool {
+    confirm(app, "退出 XKeel", message, "退出")
+}
+
+pub fn confirm_update(app: &AppHandle, message: &str) -> bool {
+    confirm(app, "更新 XKeel", message, "重启更新")
+}
+
+fn confirm(app: &AppHandle, title: &str, message: &str, ok: &str) -> bool {
     app.dialog()
         .message(message)
-        .title("退出 XKeel")
+        .title(title)
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
-            "退出".into(),
+            ok.into(),
             "取消".into(),
         ))
         .blocking_show()

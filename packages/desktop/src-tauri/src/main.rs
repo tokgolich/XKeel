@@ -4,7 +4,7 @@
 //! - Daemon 以宿主模式作为子进程拉起，登录链接经私有 stdout 交给窗口（D2）；
 //! - 关窗口 = 隐藏，Daemon 继续干活；菜单栏「退出」才停（D7）。
 //!
-//! 远程源（Daemon 页面）只拿到拖动窗口的两个内置权限 + HostBridge 的 6 个受控命令（3b + 轻量更新检查）；
+//! 远程源（Daemon 页面）只拿到拖动窗口的两个内置权限 + HostBridge 的受控命令（3b + 更新）；
 //! 角标、更新检查与通知由壳自己执行（§8），不向网页开放外网或任意跳转权限。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -18,6 +18,7 @@ mod protocol;
 mod runtime;
 mod settings;
 mod updater;
+mod updater_install;
 mod watcher;
 
 use std::collections::{HashMap, HashSet};
@@ -34,10 +35,12 @@ use tauri::tray::TrayIconBuilder;
 use tauri::TitleBarStyle;
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_updater::UpdaterExt;
 
 use daemon::{Daemon, Event, Launch};
 use protocol::{valid_login_url, valid_ready, HostMsg, Ready};
 use settings::Settings;
+use updater_install::{Installer, Phase, Progress};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
@@ -66,6 +69,20 @@ fn resolve_notify_action(target: Option<&NotifyTarget>) -> NotifyAction {
     }
 }
 
+/// 已通过签名校验、等用户点重启的更新包
+struct ReadyPackage {
+    update: tauri_plugin_updater::Update,
+    bytes: Vec<u8>,
+}
+
+/// 网页看到的更新状态：检查结果 + 应用内安装进度
+#[derive(serde::Serialize)]
+struct HostUpdateState {
+    #[serde(flatten)]
+    check: updater::UpdateState,
+    install: updater_install::InstallState,
+}
+
 #[derive(Default)]
 struct Shared {
     settings: Settings,
@@ -85,6 +102,10 @@ struct Shared {
     inbox_item: Mutex<Option<MenuItem<Wry>>>,
     /// 轻量更新状态管理
     update: Arc<updater::UpdateManager>,
+    /// 应用内下载与安装
+    install: Installer<ReadyPackage>,
+    /// 进行中的下载；取消时中止
+    download: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     /// 菜单栏版本 / 发现新版本项
     update_status_item: Mutex<Option<MenuItem<Wry>>>,
     /// 菜单栏「检查更新」项
@@ -117,6 +138,9 @@ openExternal:(url)=>inv('open_external',{{url:String(url)}}),
 getUpdateState:()=>inv('get_update_state'),
 checkForUpdates:()=>inv('check_for_updates'),
 openUpdatePage:()=>inv('open_update_page'),
+startUpdateDownload:()=>inv('start_update_download'),
+cancelUpdateDownload:()=>inv('cancel_update_download'),
+installUpdateAndRestart:()=>inv('install_update_and_restart'),
 pickDirectory:()=>inv('pick_directory')
 }}),writable:false,configurable:false}});
 }}catch(e){{}}}})();"#
@@ -214,6 +238,10 @@ fn resolve_runtime(
 fn start_daemon(app: AppHandle) {
     std::thread::spawn(move || {
         let s = shared(&app);
+        // 正在替换应用：不能再拉起旧版后台服务
+        if s.install.phase() == Phase::Installing {
+            return;
+        }
         navigate(&app, "tauri://localhost/index.html");
         let shell_env = env::resolve(Duration::from_secs(5));
         // 先开日志：找运行时失败的原因也要能在「查看日志」里看到
@@ -383,7 +411,7 @@ fn busy_count(s: &Shared) -> usize {
 fn quit_flow(app: AppHandle) {
     std::thread::spawn(move || {
         let s = shared(&app);
-        if s.quitting.load(Ordering::SeqCst) {
+        if s.quitting.load(Ordering::SeqCst) || s.install.phase() == Phase::Installing {
             return;
         }
         let busy = busy_count(&s);
@@ -435,19 +463,43 @@ fn open_external(url: String) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-fn get_update_state(app: AppHandle) -> updater::UpdateState {
-    shared(&app).update.state()
+fn get_update_state(app: AppHandle) -> HostUpdateState {
+    host_update_state(&app)
 }
 
 #[tauri::command(async)]
-fn check_for_updates(app: AppHandle) -> updater::UpdateState {
-    run_update_check(&app, updater::CheckTrigger::Manual)
+fn check_for_updates(app: AppHandle) -> HostUpdateState {
+    run_update_check(&app, updater::CheckTrigger::Manual);
+    host_update_state(&app)
 }
 
 /// 不接收任何 URL 参数：仅打开壳内已通过白名单校验的官方 Release 页面
 #[tauri::command(async)]
 fn open_update_page(app: AppHandle) -> Result<(), String> {
     open_verified_update_page(&app)
+}
+
+/// 下载的版本与网址都由壳决定，网页不能指定
+#[tauri::command(async)]
+fn start_update_download(app: AppHandle) -> Result<(), String> {
+    start_download(&app)
+}
+
+#[tauri::command(async)]
+fn cancel_update_download(app: AppHandle) {
+    let s = shared(&app);
+    if s.install.cancel() {
+        if let Some(task) = s.download.lock().unwrap().take() {
+            task.abort();
+        }
+        host_log(&app, "已取消下载更新");
+        emit_update_state(&app);
+    }
+}
+
+#[tauri::command(async)]
+fn install_update_and_restart(app: AppHandle) -> Result<(), String> {
+    install_and_restart(&app)
 }
 
 /// 系统目录选择框：网页不能指定起始路径或选项；取消返回 null。选中的路径仍由 Daemon 校验
@@ -465,12 +517,27 @@ fn open_verified_update_page(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// 托盘与通知的入口：能在应用内更新就打开更新弹窗，否则打开下载页
+fn open_update_entry(app: &AppHandle) -> Result<(), String> {
+    let s = shared(app);
+    if s.install.blocked().is_some() || s.ready.lock().unwrap().is_none() {
+        return open_verified_update_page(app);
+    }
+    show_main(app);
+    dispatch_page_event(app, "xkeel:open-update");
+    Ok(())
+}
+
 /// 仅向 Daemon 同源页面派发无参数事件，前端收到后再调用 getUpdateState() 拉取结构化状态（零远端文本拼接）
 fn emit_update_state(app: &AppHandle) {
+    dispatch_page_event(app, "xkeel:update-state");
+}
+
+fn dispatch_page_event(app: &AppHandle, event: &'static str) {
     let port = shared(app).settings.port;
     if let Some(w) = main_window(app) {
         let _ = w.eval(format!(
-            "if(location.origin==='http://127.0.0.1:{port}')window.dispatchEvent(new CustomEvent('xkeel:update-state'));"
+            "if(location.origin==='http://127.0.0.1:{port}')window.dispatchEvent(new CustomEvent('{event}'));"
         ));
     }
 }
@@ -531,8 +598,164 @@ fn notify_update_if_needed(app: &AppHandle, state: &updater::UpdateState) {
     );
 }
 
+fn host_update_state(app: &AppHandle) -> HostUpdateState {
+    let s = shared(app);
+    let check = s.update.state();
+    let available = check.status == updater::UpdateStatus::Available;
+    HostUpdateState {
+        check,
+        install: s.install.state(available),
+    }
+}
+
+// ───── 应用内更新：下载 → 用户点重启 → 停后台服务 → 替换 → 重启 ─────
+
+fn start_download(app: &AppHandle) -> Result<(), String> {
+    let s = shared(app);
+    let check = s.update.state();
+    let Some(expected) = check
+        .latest_version
+        .filter(|_| check.status == updater::UpdateStatus::Available)
+    else {
+        return Err("当前没有可下载的新版本".into());
+    };
+    if let Some(b) = s.install.blocked() {
+        return Err(b.message().into());
+    }
+    let Some(run) = s.install.begin() else {
+        return Ok(());
+    };
+    host_log(app, &format!("开始下载更新 v{expected}"));
+    emit_update_state(app);
+    let app2 = app.clone();
+    let mut slot = s.download.lock().unwrap();
+    *slot = Some(tauri::async_runtime::spawn(async move {
+        let s = shared(&app2);
+        let line = match download_package(&app2, run, &expected).await {
+            Ok(p) => s
+                .install
+                .finish(run, p)
+                .then(|| format!("更新 v{expected} 已下载并通过校验，等待重启")),
+            Err((copy, detail)) => s
+                .install
+                .fail(run, copy)
+                .then(|| format!("下载更新失败：{}", clean(&detail, 200))),
+        };
+        if let Some(line) = line {
+            host_log(&app2, &line);
+            emit_update_state(&app2);
+        }
+    }));
+    Ok(())
+}
+
+async fn download_package(
+    app: &AppHandle,
+    run: u64,
+    expected: &str,
+) -> Result<ReadyPackage, (&'static str, String)> {
+    let fail = |e: tauri_plugin_updater::Error| (updater_install::error_copy(&e), e.to_string());
+    let update = app
+        .updater_builder()
+        .configure_client(|c| {
+            c.connect_timeout(updater_install::CONNECT_TIMEOUT)
+                .read_timeout(updater_install::STALL_TIMEOUT)
+        })
+        .build()
+        .map_err(fail)?
+        .check()
+        .await
+        .map_err(fail)?
+        .ok_or((
+            updater_install::ERR_MANIFEST,
+            "更新清单里没有更高的版本".to_owned(),
+        ))?;
+    if !updater_install::accept_candidate(
+        &update.version,
+        update.download_url.as_str(),
+        expected,
+        env!("CARGO_PKG_VERSION"),
+        updater::CURRENT_OS,
+        updater::CURRENT_ARCH,
+    ) {
+        return Err((
+            updater_install::ERR_UNTRUSTED,
+            "更新清单的版本或下载地址与预期不符".into(),
+        ));
+    }
+    let s = shared(app);
+    let bytes = update
+        .download(
+            |n, total| match s.install.progress(run, n as u64, total, Instant::now()) {
+                Progress::Quiet => {}
+                Progress::Emit => emit_update_state(app),
+                Progress::Stop => {
+                    if let Some(task) = s.download.lock().unwrap().as_ref() {
+                        task.abort();
+                    }
+                    emit_update_state(app);
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(fail)?;
+    Ok(ReadyPackage { update, bytes })
+}
+
+/// 用户取消确认时什么都不变；替换失败时重新拉起后台服务，继续用旧版
+fn install_and_restart(app: &AppHandle) -> Result<(), String> {
+    let s = shared(app);
+    if s.install.phase() != Phase::Ready {
+        return Err("更新还没有下载好".into());
+    }
+    let busy = busy_count(&s);
+    let msg =
+        format!("还有 {busy} 个 Bot 正在工作。重启更新会中断正在进行的工作。确定现在更新吗？");
+    if busy > 0 && !platform::confirm_update(app, &msg) {
+        return Ok(());
+    }
+    if s.quitting.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let Some(package) = s.install.take_for_install() else {
+        return Ok(());
+    };
+    emit_update_state(app);
+    host_log(
+        app,
+        &format!("正在安装更新 v{}", clean(&package.update.version, 30)),
+    );
+    stop_daemon(&s);
+    // Windows 上安装程序启动后本进程直接退出，不会返回
+    match package.update.install(&package.bytes) {
+        Ok(()) => {
+            host_log(app, "更新已安装，正在重启");
+            s.quitting.store(true, Ordering::SeqCst);
+            app.request_restart();
+            Ok(())
+        }
+        Err(e) => {
+            host_log(
+                app,
+                &format!(
+                    "安装更新失败，继续使用当前版本：{}",
+                    clean(&e.to_string(), 200)
+                ),
+            );
+            s.install.install_failed();
+            start_daemon(app.clone());
+            show_main(app);
+            Err(updater_install::ERR_INSTALL.into())
+        }
+    }
+}
+
 fn run_update_check(app: &AppHandle, trigger: updater::CheckTrigger) -> updater::UpdateState {
     let s = shared(app);
+    if s.install.holds_version() {
+        return s.update.state();
+    }
     let report = s.update.check_now(trigger, || {
         sync_update_tray(app);
         emit_update_state(app);
@@ -809,7 +1032,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         "update_status" => {
             let app = app.clone();
             std::thread::spawn(move || {
-                if let Err(e) = open_verified_update_page(&app) {
+                if let Err(e) = open_update_entry(&app) {
                     host_log(&app, &format!("打开更新页失败：{e}"));
                 }
             });
@@ -835,6 +1058,7 @@ fn main() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             reveal_task,
             open_task_in_ide,
@@ -842,6 +1066,9 @@ fn main() {
             get_update_state,
             check_for_updates,
             open_update_page,
+            start_update_download,
+            cancel_update_download,
+            install_update_and_restart,
             pick_directory
         ])
         .setup(|app| {
@@ -864,7 +1091,7 @@ fn main() {
                 update,
                 ..Default::default()
             }));
-            // 远程源（Daemon 页面）：拖动窗口的两个内置权限 + HostBridge 6 个最小权限命令；不给通知、fs、shell 等任何插件权限
+            // 远程源（Daemon 页面）：拖动窗口的两个内置权限 + HostBridge 最小权限命令；不给通知、fs、shell 等任何插件权限
             app.add_capability(
                 CapabilityBuilder::new("daemon-page")
                     .remote(format!("http://127.0.0.1:{port}/*"))
@@ -877,6 +1104,9 @@ fn main() {
                     .permission("allow-get-update-state")
                     .permission("allow-check-for-updates")
                     .permission("allow-open-update-page")
+                    .permission("allow-start-update-download")
+                    .permission("allow-cancel-update-download")
+                    .permission("allow-install-update-and-restart")
                     .permission("allow-pick-directory"),
             )?;
             // 点通知：分派到对应任务或已校验的更新下载页，互不干扰
@@ -897,7 +1127,7 @@ fn main() {
                         "点击了系统通知（动作 {}，{}）",
                         clean(p.action_id(), 20),
                         match &action {
-                            NotifyAction::UpdatePage => "打开官方更新下载页",
+                            NotifyAction::UpdatePage => "查看更新",
                             NotifyAction::Task(_) => "跳到对应任务",
                             NotifyAction::Inbox => "打开收件箱",
                         }
@@ -907,7 +1137,7 @@ fn main() {
                     NotifyAction::UpdatePage => {
                         let app = tap.clone();
                         std::thread::spawn(move || {
-                            if let Err(e) = open_verified_update_page(&app) {
+                            if let Err(e) = open_update_entry(&app) {
                                 host_log(&app, &format!("点击更新通知打开下载页失败：{e}"));
                             }
                         });
@@ -966,7 +1196,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn init_script_only_on_daemon_origin_and_exposes_six_commands() {
+    fn init_script_only_on_daemon_origin_and_exposes_listed_commands() {
         let s = init_script(3737, None);
         assert!(s.contains("location.port!=='3737'"));
         assert!(s.contains("location.hostname!=='127.0.0.1'"));
@@ -994,6 +1224,9 @@ mod tests {
                 "get_update_state",
                 "check_for_updates",
                 "open_update_page",
+                "start_update_download",
+                "cancel_update_download",
+                "install_update_and_restart",
                 "pick_directory"
             ]
         );
@@ -1005,6 +1238,13 @@ mod tests {
             s.contains("openUpdatePage:()=>inv('open_update_page')"),
             "openUpdatePage 不接收任何 URL 参数"
         );
+        for call in [
+            "startUpdateDownload:()=>inv('start_update_download')",
+            "cancelUpdateDownload:()=>inv('cancel_update_download')",
+            "installUpdateAndRestart:()=>inv('install_update_and_restart')",
+        ] {
+            assert!(s.contains(call), "更新动作不接收参数：{call}");
+        }
         assert!(init_script(3737, Some("vscode")).contains(r#"ide:"VS Code""#));
         assert!(
             init_script(3737, Some("/bin/sh")).contains("ide:null"),

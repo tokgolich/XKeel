@@ -8,6 +8,9 @@ fn main() {
             "get_update_state",
             "check_for_updates",
             "open_update_page",
+            "start_update_download",
+            "cancel_update_download",
+            "install_update_and_restart",
             "pick_directory",
         ]),
     ))

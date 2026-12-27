@@ -13,5 +13,13 @@
     "targets": ["app"],
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico", "icons/icon.png"],
     "macOS": { "minimumSystemVersion": "13.0" }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/tokgolich/XKeel/releases/latest/download/latest.json"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU3MEEwOTY0QjM2NzlDM0IKUldRN25HZXpaQWtLVjQ0TkY3VVNCMEpJZGJLc3RxNVZtYmRtRlBDT0JNMGUvS29Ubkp3VDM1U1YK",
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
+    }
   }
 }
