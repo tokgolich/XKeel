@@ -1,11 +1,11 @@
 # XKeel 桌面端工作流说明
 
-本目录包含两个彼此隔离的全 4 平台桌面端 GitHub Actions 工作流（已全面启用 **macOS Apple Silicon `arm64`**、**macOS Intel `x64`**、**Linux `x64`** 与 **Windows `x64`**，单次发版统一产出 5 个安装包与 1 份 5 行 `SHA256SUMS`）：
+本目录包含两个彼此隔离的全 4 平台桌面端 GitHub Actions 工作流（已全面启用 **macOS Apple Silicon `arm64`**、**macOS Intel `x64`**、**Linux `x64`** 与 **Windows `x64`**，单次发版统一产出 5 个安装包、2 个 macOS 更新包、更新清单 `latest.json` 与 1 份 7 行 `SHA256SUMS`）：
 
 | 工作流文件 | 名称 | 触发方式 | 最高权限 | 用途 |
 | --- | --- | --- | --- | --- |
 | [desktop.yml](./desktop.yml) | `XKeel Desktop Build` | 仅手动 `workflow_dispatch` | 顶层 `{}`；`build` 矩阵仅 `contents: read` | 分支全 4 平台矩阵构建、真机沙箱实测与 Artifact 测试下载，不创建 Release |
-| [release-desktop.yml](./release-desktop.yml) | `XKeel Desktop Release` | 推送 `vX.Y.Z` 标签，或手动 `workflow_dispatch` 指定已有标签 | 顶层 `{}`；`prepare` 与 `build` 仅 `contents: read`；独立 `publish` 才持 `contents: write` | 三段式全 4 平台矩阵构建、5 产物统一校验合并与正式 GitHub Release 发布 |
+| [release-desktop.yml](./release-desktop.yml) | `XKeel Desktop Release` | 推送 `vX.Y.Z` 标签，或手动 `workflow_dispatch` 指定已有标签 | 顶层 `{}`；`prepare`、`build` 与 `sign` 仅 `contents: read`；独立 `publish` 才持 `contents: write` | 四段式：全 4 平台矩阵构建、统一校验合并、更新包签名与正式 GitHub Release 发布 |
 
 ---
 
@@ -62,7 +62,7 @@ Get-Content .\SHA256SUMS.windows-x64
 
 ---
 
-## 3. 正式版本三段式全平台发布（`release-desktop.yml`）
+## 3. 正式版本四段式全平台发布（`release-desktop.yml`）
 
 ### 触发方式
 
@@ -71,9 +71,9 @@ Get-Content .\SHA256SUMS.windows-x64
    git tag v0.1.2
    git push origin v0.1.2
    ```
-2. **手动补发已有标签**：在 GitHub 的 **Actions → XKeel Desktop Release → Run workflow** 中填写必填参数 `tag`（已推送到仓库的正式标签）。工作流严格按 `refs/tags/<tag>` 检出并锁定提交 SHA，不会误用 `main` 分支代码。
+2. **手动补发已有标签**：在 GitHub 的 **Actions → XKeel Desktop Release → Run workflow** 中填写必填参数 `tag`（已推送到仓库的正式标签）。工作流严格按 `refs/tags/<tag>` 检出并锁定提交 SHA，不会误用 `main` 分支代码。**「Use workflow from」必须选同一个标签**：签名密钥所在的 `release-signing` 环境只允许 `v*` 标签读取，选分支会在签名任务失败。
 
-### 三段式架构与最小权限隔离
+### 四段式架构与最小权限隔离
 
 ```text
 prepare (ubuntu-latest, contents: read)
@@ -84,25 +84,31 @@ prepare (ubuntu-latest, contents: read)
         │
         ▼
 build 矩阵 (needs: [prepare], fail-fast: false, contents: read)
-   ├─ macos-arm64 (macos-15)        ─► XKeel_<v>_aarch64.dmg                                  + SHA256SUMS.macos-arm64
-   ├─ macos-x64   (macos-15-intel)  ─► XKeel_<v>_x64.dmg                                      + SHA256SUMS.macos-x64
+   ├─ macos-arm64 (macos-15)        ─► XKeel_<v>_aarch64.dmg + XKeel_<v>_aarch64.app.tar.gz   + SHA256SUMS.macos-arm64
+   ├─ macos-x64   (macos-15-intel)  ─► XKeel_<v>_x64.dmg + XKeel_<v>_x64.app.tar.gz           + SHA256SUMS.macos-x64
    ├─ linux-x64   (ubuntu-24.04)    ─► XKeel_<v>_amd64.AppImage + XKeel_<v>_amd64.deb         + SHA256SUMS.linux-x64
    └─ windows-x64 (windows-latest)  ─► XKeel_<v>_x64-setup.exe                                + SHA256SUMS.windows-x64
    （全员复验 HEAD == commit_sha 与 uname -m，跑全量真机沙箱测试、双 crate 门禁与自包含验包后独立上传 Artifact）
         │
         ▼
-publish (needs: [prepare, build], ubuntu-latest, contents: write)
-   ├─ 不检出仓库代码，仅按 4 个目标子目录下载本轮 Artifact（启用 digest-mismatch: error）
+sign (needs: [prepare, build], ubuntu-latest, contents: read, environment: release-signing)
+   ├─ 按 4 个目标子目录下载本轮 Artifact（启用 digest-mismatch: error）
    ├─ 拒绝未知目录/多余文件/符号链接/空文件/CR 换行；重跑时按目标自动选取最新 attempt
-   ├─ 逐目标执行 sha256sum -c --strict，按文件名排序合并生成 5 行统一 SHA256SUMS
-   ├─ 复验统一 SHA256SUMS 行数（5 行）、格式、文件清单及 sha256sum -c --strict SHA256SUMS
+   ├─ 逐目标执行 sha256sum -c --strict，按文件名排序合并生成并复验 7 行统一 SHA256SUMS
+   ├─ 下载固定 SHA-256 的官方预编译 tauri-cli，签名 4 个更新包并绑定版本号（不安装依赖、不编译代码）
+   └─ 用应用内置公钥逐个核对签名后写出 latest.json，上传唯一的最终 Artifact
+        │
+        ▼
+publish (needs: [prepare, build, sign], ubuntu-latest, contents: write)
+   ├─ 不检出仓库代码，只下载 sign 产出的最终 Artifact，复验文件清单、SHA256SUMS 与 latest.json
    ├─ 最终执行 gh release view 防覆盖门禁
-   └─ 一次性 gh release create --verify-tag 严格白名单上传 5 个安装包 + 统一 SHA256SUMS（绝不上传 SHA256SUMS.* 碎片）
+   └─ 一次性 gh release create --verify-tag 严格白名单上传 9 个文件（绝不上传 SHA256SUMS.* 碎片）
 ```
 
 ### 安全红线
 
-- **零浮动依赖**：所有 GitHub Actions 均固定完整 40 位 commit SHA（`actions/checkout`、`actions/setup-node`、`actions/upload-artifact`、`actions/download-artifact`），零第三方 Action、零自定义密钥。
+- **零浮动依赖**：所有 GitHub Actions 均固定完整 40 位 commit SHA（`actions/checkout`、`actions/setup-node`、`actions/upload-artifact`、`actions/download-artifact`），零第三方 Action。
+- **更新签名密钥**：唯一的自定义密钥 `TAURI_SIGNING_PRIVATE_KEY`（及其密码）存在 `release-signing` 环境，仅 `v*` 标签可用，且只注入 `sign` 任务的签名步骤。更换密钥须同步改 `tauri.conf.json` 的 `pubkey`，且旧版本将无法自动更新到新密钥签的版本。
 - **权限最小化**：顶层强制 `permissions: {}`；所有拉代码、装依赖、跑测试与打包步骤都限制在 `contents: read`；仅独立、不检出代码的 `publish` job 拥有 `contents: write`。
 - **防表达式注入**：所有 `${{ ... }}` 变量均通过 `env:` 传递并在 Shell 中加双引号引用，严禁直接拼接到 `run:` 脚本。
 - **防 TOCTOU 与防覆盖**：`prepare` 锁定标签对应的 40 位 `commit_sha`，各 `build` 节点二次核对 `git rev-parse HEAD`；`prepare` 提前快检且 `publish` 再次通过 `gh release view` 阻止同名 Release 被静默覆盖。
