@@ -350,6 +350,42 @@ function buildWinSandbox(cargoBin: string, cargoEnv: NodeJS.ProcessEnv, rustTarg
   return binPath;
 }
 
+export interface TauriStep {
+  readonly args: readonly string[];
+  readonly attempts: number;
+}
+
+/** macOS 把编译与打包分开：hdiutil 制作 DMG 会偶发 Resource busy，只重试打包，编译出错立即失败 */
+export function tauriSteps(spec: PlatformBuildSpec, extraArgs: readonly string[]): readonly TauriStep[] {
+  const common = ['--config', spec.tauriConfig, ...(spec.rustTarget ? ['--target', spec.rustTarget] : [])];
+  if (spec.os !== 'macos') {
+    return [{ args: ['tauri', 'build', '--bundles', spec.bundles, ...common, ...extraArgs], attempts: 1 }];
+  }
+  return [
+    { args: ['tauri', 'build', '--no-bundle', ...common, ...extraArgs], attempts: 1 },
+    { args: ['tauri', 'bundle', '--bundles', spec.bundles, ...common], attempts: 3 },
+  ];
+}
+
+const RETRY_WAIT_MS = 15_000;
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+export function runWithRetry(run: () => void, attempts: number, wait: (ms: number) => void = sleepSync): void {
+  for (let i = 1; ; i += 1) {
+    try {
+      run();
+      return;
+    } catch (e: unknown) {
+      if (i >= attempts) throw e;
+      console.warn(`[xkeel] 打包失败（第 ${i}/${attempts} 次），${RETRY_WAIT_MS / 1000} 秒后重试`);
+      wait(RETRY_WAIT_MS);
+    }
+  }
+}
+
 export function runDesktopCargo(parsed: ParsedCliArgs): void {
   const cargoBin = findCargo();
   const cargoEnv = buildCargoEnv(cargoBin);
@@ -396,17 +432,9 @@ export function runDesktopCargo(parsed: ParsedCliArgs): void {
       : spec.os === 'linux' && !process.env.APPIMAGE_EXTRACT_AND_RUN
         ? buildCargoEnv(cargoBin, { APPIMAGE_EXTRACT_AND_RUN: '1' })
         : cargoEnv;
-  const tauriArgs = [
-    'tauri',
-    'build',
-    '--bundles',
-    spec.bundles,
-    '--config',
-    spec.tauriConfig,
-    ...(spec.rustTarget ? ['--target', spec.rustTarget] : []),
-    ...parsed.extraArgs,
-  ];
-  runCommand(cargoBin, tauriArgs, { cwd: SRC_TAURI_DIR, env: tauriEnv });
+  for (const step of tauriSteps(spec, parsed.extraArgs)) {
+    runWithRetry(() => runCommand(cargoBin, step.args, { cwd: SRC_TAURI_DIR, env: tauriEnv }), step.attempts);
+  }
 
   const releaseDir = targetReleaseDir(SRC_TAURI_DIR, spec.rustTarget, tauriEnv.CARGO_TARGET_DIR);
   const bundleCheckScript = path.join(SCRIPTS_DIR, 'bundle-check.ts');

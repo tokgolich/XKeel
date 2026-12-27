@@ -42,7 +42,7 @@ Daemon 从哪来（`src-tauri/src/runtime.rs`）：
 | --- | --- |
 | `npm run desktop:check` | 经跨平台 `scripts/cargo.ts check` 对 `src-tauri` 与 `win-sandbox` 双 crate 执行 `cargo fmt --check` + `clippy --all-targets -- -D warnings` + `cargo test`（不进默认 `npm run check`） |
 | `npm run desktop:dev` | 编译并直接运行（debug） |
-| `npm run desktop:build` | 构建 Web → Windows 先编译 `win-sandbox`（`--release --locked`）→ `scripts/prepare-bundle.ts`（按目标校验官方 Node、rolldown 打包 Daemon、拷贝控制台与许可证）→ 按平台配置打包（macOS `.app`+`.dmg` / Linux `.AppImage`+`.deb` / Windows NSIS `setup.exe`）→ macOS 验签 / Linux `dpkg-deb` 核验 → `bundle-check` |
+| `npm run desktop:build` | 构建 Web → Windows 先编译 `win-sandbox`（`--release --locked`）→ `scripts/prepare-bundle.ts`（按目标校验官方 Node、rolldown 打包 Daemon、拷贝控制台与许可证）→ 按平台配置打包（macOS `.app`+`.dmg` / Linux `.AppImage`+`.deb` / Windows NSIS `setup.exe`；macOS 先编译再打包，打包失败会隔 15 秒重试，最多 3 次）→ macOS 验签 / Linux `dpkg-deb` 核验 → `bundle-check` |
 | `npm run desktop:bundle-check` | 不开窗口，检查安装包资源：跨平台文件白名单（无 sourcemap / 凭据 / `node_modules`）、包内 Node 版本与 macOS 原签名、Windows `xkeel-win-sandbox.exe --version`/`--power-status`、Hook fail-closed、宿主协议全套子进程测试与控制台冒烟测试 |
 
 调试时可以在启动前设置 `XKEEL_DATA_DIR`、`XKEEL_COMPANY_DIR`、`XKEEL_ADAPTERS` 等变量，壳会原样传给 Daemon（例如指向临时目录、`XKEEL_ADAPTERS=none` 不用真实工具）。

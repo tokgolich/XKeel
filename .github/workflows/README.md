@@ -35,7 +35,7 @@
 3. **测试与双 Rust Crate 门禁**：
    - `npm run check`（TypeScript 类型检查 + 全量单测，含 7 处版本号一致性、`icon.ico` 魔数校验与当前平台真机沙箱测试）；
    - `npm run desktop:check`（依次对 `packages/desktop/src-tauri` 与 `packages/desktop/win-sandbox` 两个 crate 跑 `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 与 `cargo test`）。
-4. **自包含打包与验收**：安装固定版本 Tauri CLI（`2.13.0 --locked`）并执行 `npm run desktop:build`（经 [cargo.ts](../../packages/desktop/scripts/cargo.ts) 自动下载校验对应平台 Node 26.13.0 官方包、打入 Daemon/Web/许可证与 Windows `xkeel-win-sandbox.exe`、执行 `cargo tauri build` 与 [bundle-check.ts](../../packages/desktop/scripts/bundle-check.ts)）：
+4. **自包含打包与验收**：安装固定版本 Tauri CLI（`2.13.0 --locked`）并执行 `npm run desktop:build`（经 [cargo.ts](../../packages/desktop/scripts/cargo.ts) 自动下载校验对应平台 Node 26.13.0 官方包、打入 Daemon/Web/许可证与 Windows `xkeel-win-sandbox.exe`、执行 `cargo tauri build`（macOS 拆为编译与打包两步，DMG 制作偶发失败时自动重试打包，最多 3 次）与 [bundle-check.ts](../../packages/desktop/scripts/bundle-check.ts)）：
    - **macOS**：`codesign --verify --deep --strict` + 包内 `runtime/` 验收；
    - **Linux**：设置 `APPIMAGE_EXTRACT_AND_RUN=1`（兼容无 FUSE 的 Ubuntu CI，避免 `libfuse.so.2` 报错）与 `NO_STRIP=true`（规避 Ubuntu 24.04 `.relr.dyn` strip 兼容问题），构建后复核 `bundle-resources` 及 `dpkg-deb -c` 核验 `.deb` 内含 `runtime/node`、`runtime/daemon/{main,claude-hook}.mjs`、`runtime/web/index.html`；
    - **Windows**：按序编译 `win-sandbox --release --locked` → 准备含 `node.exe` + `xkeel-win-sandbox.exe` 的资源目录 → NSIS 打包 → `bundle-check` 强制校验两份二进制并实跑 `xkeel-win-sandbox.exe --version` 与 `--power-status` 合法 JSON。
