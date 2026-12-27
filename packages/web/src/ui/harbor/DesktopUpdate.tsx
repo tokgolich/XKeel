@@ -1,19 +1,23 @@
 /**
- * T013 桌面端轻量更新检查与升级指引弹窗（Harbor 无损迁移版）：
+ * 桌面端更新：检查新版本、应用内下载并重启更新；不能在应用内更新时给出手动步骤。
  * - 浏览器直连模式（window.__XKEEL_HOST__ 缺省或旧宿主无更新方法）返回 null，零报错；
  * - 监听桌面壳派发的 `xkeel:update-state` 事件，实时刷新新版本胶囊；
- * - 严格调用无参 `bridge.openUpdatePage()` 打开官方 Release 页面，不向壳传入网页可控 URL；
+ * - 下载、取消、重启、打开发布页都是无参调用，不向壳传入网页可控的版本或 URL；
  * - 支持侧栏底脚紧凑样式（variant="sidebar"）与设置「连接与诊断」详情样式（variant="settings"）。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
+  downloadPercent,
   formatVersionTag,
   getHostPlatform,
+  hasHostInstaller,
   hasHostUpdater,
   host,
   hostError,
   isHostUpdateState,
+  type HostInstallBlocked,
+  type HostInstallState,
   type HostPlatform,
   type HostUpdaterBridge,
   type HostUpdateState,
@@ -121,6 +125,63 @@ export function useDesktopUpdate(): DesktopUpdateController {
   return { bridge, state, checking, isAvailable, versionTag, latestTag, notice, checkNow };
 }
 
+const BLOCKED_TEXT: Readonly<Record<HostInstallBlocked, string>> = {
+  translocated: 'macOS 正让 XKeel 从临时位置运行，暂时不能在应用内更新。先退出 XKeel，在 Finder 里把它从「应用程序」拖到桌面，再拖回来，重新打开后就可以。这次也可以手动更新：',
+  read_only: 'XKeel 所在的位置不能写入（例如直接从安装包里打开）。把它移到「应用程序」等可写的位置，重新打开后就能在应用内更新。这次也可以手动更新：',
+  package_manager: '用 .deb 安装的版本需要手动更新：',
+  dev: '开发模式不能在应用内更新。',
+};
+
+const mb = (n: number): string => `${(n / 1024 / 1024).toFixed(1)} MB`;
+
+/** 侧栏与设置页入口上的简短状态 */
+function installLabel(install: HostInstallState | undefined, latestTag: string): string {
+  switch (install?.phase) {
+    case 'downloading': {
+      const pct = downloadPercent(install);
+      return pct === null ? '下载更新中…' : `下载更新中 ${pct}%`;
+    }
+    case 'ready':
+      return `${latestTag} 已下载 · 重启更新`;
+    case 'installing':
+      return '正在安装更新…';
+    case 'failed':
+      return '更新失败 · 查看';
+    default:
+      return `新版本 ${latestTag} · 更新`;
+  }
+}
+
+function InstallPanel(props: { readonly install: HostInstallState }) {
+  const { phase, downloaded, total, error } = props.install;
+  if (phase === 'downloading') {
+    const pct = downloadPercent(props.install);
+    return (
+      <div className="hb-update-steps-box" data-testid="update-progress">
+        <progress className="hb-update-progress" aria-label="下载进度" max={100} value={pct ?? undefined} />
+        <div className="hb-fine hb-tabular">
+          {pct === null ? `已下载 ${mb(downloaded)}` : `正在下载 ${pct}%（${mb(downloaded)} / ${mb(total ?? 0)}）`}
+        </div>
+        <div className="hb-fine">可以关闭这个窗口继续使用，下载不会中断。</div>
+      </div>
+    );
+  }
+  if (phase === 'ready' || phase === 'installing') {
+    return (
+      <div className="hb-update-steps-box" data-testid="update-ready" role="status">
+        <strong>{phase === 'ready' ? '已下载并通过校验' : '正在安装，马上重新打开…'}</strong>
+        <div className="hb-fine">重启时会停止后台服务并换成新版，数据和对话都会保留。有 Bot 在工作时会先问你。</div>
+      </div>
+    );
+  }
+  return (
+    <div className="hb-update-steps-box">
+      <div className="hb-fine">下载时可以继续使用。下载完由你决定什么时候重启，数据和对话都会保留。</div>
+      {phase === 'failed' && error ? <ErrorBox message={error} /> : null}
+    </div>
+  );
+}
+
 export function UpdateGuideModal(props: {
   readonly open: boolean;
   readonly state: HostUpdateState;
@@ -163,15 +224,19 @@ export function UpdateGuideModal(props: {
   const latestTag = formatVersionTag(props.state.latestVersion);
   const platform: HostPlatform | null = getHostPlatform();
 
-  const openDownload = () => {
+  const run = (action: () => Promise<void>) => {
     setOpening(true);
     setOpenError(null);
-    // 安全边界：严格无参调用 openUpdatePage()，由桌面壳侧决定受信 Release URL
-    void props.bridge
-      .openUpdatePage()
+    void action()
       .catch((e: unknown) => setOpenError(hostError(e)))
       .finally(() => setOpening(false));
   };
+  // 安全边界：都不带参数，由桌面壳侧决定受信版本与 URL
+  const openDownload = () => run(() => props.bridge.openUpdatePage());
+  const installer = hasHostInstaller(props.bridge) ? props.bridge : null;
+  const install = props.state.install;
+  const inApp = installer && install && !install.blocked ? { bridge: installer, install } : null;
+  const blockedText = install?.blocked ? BLOCKED_TEXT[install.blocked] : null;
 
   return (
     <dialog
@@ -212,7 +277,12 @@ export function UpdateGuideModal(props: {
             ) : null}
           </div>
 
+          {inApp ? <InstallPanel install={inApp.install} /> : null}
+
+          {inApp ? null : (
+          <>
           <div className="hb-update-steps-box">
+            {blockedText ? <div data-testid="update-blocked">{blockedText}</div> : null}
             <div className="hb-fine">覆盖升级步骤（不会静默中断正在工作的 Bot）：</div>
             {platform === 'macos' ? (
               <ol className="hb-update-steps">
@@ -277,24 +347,57 @@ export function UpdateGuideModal(props: {
                     : '升级前请核验 SHA256SUMS 完整性；未签名安装包首次打开如遇系统安全提示（macOS Gatekeeper / Windows SmartScreen），确认校验一致后再按系统指引放行。'}
             </span>
           </div>
+          </>
+          )}
 
           {openError ? <ErrorBox message={openError} /> : null}
         </div>
 
         <div className="hb-modal-foot">
-          <button type="button" className="hb-btn hb-btn-outline" onClick={handleClose}>
-            稍后
-          </button>
-          <button
-            type="button"
-            className="hb-btn hb-btn-primary"
-            data-testid="update-guide-download"
-            disabled={opening}
-            onClick={openDownload}
-          >
-            <IconExternalLink size={14} />
-            {opening ? '正在打开…' : '前往 GitHub 下载'}
-          </button>
+          {inApp ? (
+            <>
+              {/* 放在左侧：和「下载并更新」错开，双击不会误取消 */}
+              {inApp.install.phase === 'downloading' ? (
+                <button type="button" className="hb-btn hb-btn-outline" onClick={() => run(() => inApp.bridge.cancelUpdateDownload())}>
+                  取消下载
+                </button>
+              ) : null}
+              <button type="button" className="hb-btn hb-btn-quiet" data-testid="update-guide-download" onClick={openDownload}>
+                <IconExternalLink size={14} />
+                {inApp.install.phase === 'failed' ? '前往 GitHub 下载' : '查看更新内容'}
+              </button>
+              {inApp.install.phase === 'downloading' ? null : inApp.install.phase === 'ready' || inApp.install.phase === 'installing' ? (
+                <button
+                  type="button"
+                  className="hb-btn hb-btn-primary"
+                  disabled={opening || inApp.install.phase === 'installing'}
+                  onClick={() => run(() => inApp.bridge.installUpdateAndRestart())}
+                >
+                  重启完成更新
+                </button>
+              ) : (
+                <button type="button" className="hb-btn hb-btn-primary" disabled={opening} onClick={() => run(() => inApp.bridge.startUpdateDownload())}>
+                  {inApp.install.phase === 'failed' ? '重试' : '下载并更新'}
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <button type="button" className="hb-btn hb-btn-outline" onClick={handleClose}>
+                稍后
+              </button>
+              <button
+                type="button"
+                className="hb-btn hb-btn-primary"
+                data-testid="update-guide-download"
+                disabled={opening}
+                onClick={openDownload}
+              >
+                <IconExternalLink size={14} />
+                {opening ? '正在打开…' : '前往 GitHub 下载'}
+              </button>
+            </>
+          )}
         </div>
       </div>
     </dialog>
@@ -312,6 +415,18 @@ export function DesktopUpdate(props: DesktopUpdateProps) {
   const variant = props.variant ?? 'sidebar';
   const { bridge, state, checking, isAvailable, versionTag, latestTag, notice, checkNow } = useDesktopUpdate();
   const [modalOpen, setModalOpen] = useState(false);
+  const installFailed = state?.install?.phase === 'failed';
+
+  // 安装失败后页面会重新载入：主动说明原因。托盘和系统通知也从这里打开弹窗。只由侧栏实例负责，避免叠出两个
+  useEffect(() => {
+    if (variant === 'sidebar' && installFailed) setModalOpen(true);
+  }, [variant, installFailed]);
+  useEffect(() => {
+    if (variant !== 'sidebar') return;
+    const open = () => setModalOpen(true);
+    window.addEventListener('xkeel:open-update', open);
+    return () => window.removeEventListener('xkeel:open-update', open);
+  }, [variant]);
 
   if (!bridge || !state) return null;
 
@@ -334,7 +449,7 @@ export function DesktopUpdate(props: DesktopUpdateProps) {
             <strong>桌面端版本 · {versionTag}</strong>
             <small>
               {isAvailable && latestTag
-                ? `发现新版本 ${latestTag}${state.publishedDate ? `（${state.publishedDate} 发布）` : ''}，可下载 ${packageHint} 覆盖升级`
+                ? `发现新版本 ${latestTag}${state.publishedDate ? `（${state.publishedDate} 发布）` : ''}，${state.install && !state.install.blocked ? '可在应用内更新' : `可下载 ${packageHint} 覆盖升级`}`
                 : state.status === 'disabled'
                   ? '已通过环境变量 XKEEL_UPDATE_CHECK 禁用自动更新检查'
                   : state.error
@@ -353,7 +468,7 @@ export function DesktopUpdate(props: DesktopUpdateProps) {
                 onClick={() => setModalOpen(true)}
               >
                 <IconSparkles size={14} />
-                新版本 {latestTag} · 查看升级指引
+                {state.install ? installLabel(state.install, latestTag) : `新版本 ${latestTag} · 查看升级指引`}
               </button>
             ) : null}
             <button
@@ -391,12 +506,12 @@ export function DesktopUpdate(props: DesktopUpdateProps) {
           type="button"
           className="hb-btn hb-update-pill"
           data-testid={`${prefix}-btn`}
-          aria-label={`新版本 ${latestTag} · 更新`}
-          title={`发现新版本 ${latestTag}，点击查看升级指引`}
+          aria-label={installLabel(state.install, latestTag)}
+          title={`发现新版本 ${latestTag}，点击查看`}
           onClick={() => setModalOpen(true)}
         >
           <IconSparkles size={14} />
-          {props.folded ? null : <span className="hb-update-label hb-clip">新版本 {latestTag} · 更新</span>}
+          {props.folded ? null : <span className="hb-update-label hb-clip hb-tabular">{installLabel(state.install, latestTag)}</span>}
         </button>
       ) : (
         <button

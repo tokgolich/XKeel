@@ -8,6 +8,18 @@ export type HostPlatform = 'macos' | 'linux' | 'windows';
 
 export type HostUpdateStatus = 'idle' | 'checking' | 'up_to_date' | 'available' | 'error' | 'disabled';
 
+export type HostInstallPhase = 'idle' | 'downloading' | 'ready' | 'installing' | 'failed';
+export type HostInstallBlocked = 'translocated' | 'read_only' | 'package_manager' | 'dev';
+
+export interface HostInstallState {
+  readonly phase: HostInstallPhase;
+  readonly downloaded: number;
+  readonly total: number | null;
+  /** 不能在应用内更新的原因；可以更新时为 null */
+  readonly blocked: HostInstallBlocked | null;
+  readonly error: string | null;
+}
+
 export interface HostUpdateState {
   readonly status: HostUpdateStatus;
   readonly currentVersion: string;
@@ -16,6 +28,8 @@ export interface HostUpdateState {
   readonly publishedDate: string | null;
   readonly checkedAt: string | null;
   readonly error: string | null;
+  /** 应用内更新的进度（v0.4.0 之前的桌面壳没有） */
+  readonly install?: HostInstallState;
 }
 
 export interface HostBridge {
@@ -33,14 +47,21 @@ export interface HostBridge {
   getUpdateState?(): Promise<HostUpdateState>;
   checkForUpdates?(): Promise<HostUpdateState>;
   openUpdatePage?(): Promise<void>;
+  /** 应用内更新：都不接收参数，版本和下载地址由桌面壳决定（v0.4.0 之前的桌面壳没有） */
+  startUpdateDownload?(): Promise<void>;
+  cancelUpdateDownload?(): Promise<void>;
+  installUpdateAndRestart?(): Promise<void>;
   /** 系统目录选择框；取消返回 null，路径是否可用由 Daemon 判断（旧版宿主没有） */
   pickDirectory?(): Promise<string | null>;
 }
 
 export type HostUpdaterBridge = HostBridge & Required<Pick<HostBridge, 'getUpdateState' | 'checkForUpdates' | 'openUpdatePage'>>;
+export type HostInstallerBridge = HostUpdaterBridge & Required<Pick<HostBridge, 'startUpdateDownload' | 'cancelUpdateDownload' | 'installUpdateAndRestart'>>;
 
 const HOST_PLATFORMS: ReadonlySet<string> = new Set(['macos', 'linux', 'windows']);
 const UPDATE_STATUSES: ReadonlySet<string> = new Set(['idle', 'checking', 'up_to_date', 'available', 'error', 'disabled']);
+const INSTALL_PHASES: ReadonlySet<string> = new Set(['idle', 'downloading', 'ready', 'installing', 'failed']);
+const INSTALL_BLOCKED: ReadonlySet<string> = new Set(['translocated', 'read_only', 'package_manager', 'dev']);
 
 export function isHostPlatform(v: unknown): v is HostPlatform {
   return typeof v === 'string' && HOST_PLATFORMS.has(v);
@@ -51,7 +72,9 @@ export function host(scope: object = globalThis): HostBridge | null {
   if (!h || typeof h !== 'object') return null;
   const b = h as Partial<Record<keyof HostBridge, unknown>>;
   const requiredFns = [b.revealTask, b.openTaskInIde, b.openExternal].every((f) => typeof f === 'function');
-  const optionalFns = [b.getUpdateState, b.checkForUpdates, b.openUpdatePage, b.pickDirectory].every((f) => f === undefined || typeof f === 'function');
+  const optionalFns = [
+    b.getUpdateState, b.checkForUpdates, b.openUpdatePage, b.startUpdateDownload, b.cancelUpdateDownload, b.installUpdateAndRestart, b.pickDirectory,
+  ].every((f) => f === undefined || typeof f === 'function');
   const validPlatform = b.platform === undefined || isHostPlatform(b.platform);
   const validArch = b.arch === undefined || (typeof b.arch === 'string' && b.arch.length > 0);
   if (
@@ -120,6 +143,29 @@ export function hasHostUpdater(h: HostBridge | null): h is HostUpdaterBridge {
   );
 }
 
+export function hasHostInstaller(h: HostUpdaterBridge): h is HostInstallerBridge {
+  return typeof h.startUpdateDownload === 'function' && typeof h.cancelUpdateDownload === 'function' && typeof h.installUpdateAndRestart === 'function';
+}
+
+function isHostInstallState(v: unknown): v is HostInstallState {
+  if (!v || typeof v !== 'object') return false;
+  const s = v as Partial<Record<keyof HostInstallState, unknown>>;
+  return (
+    typeof s.phase === 'string' &&
+    INSTALL_PHASES.has(s.phase) &&
+    typeof s.downloaded === 'number' &&
+    (s.total === null || typeof s.total === 'number') &&
+    (s.blocked === null || (typeof s.blocked === 'string' && INSTALL_BLOCKED.has(s.blocked))) &&
+    (s.error === null || typeof s.error === 'string')
+  );
+}
+
+/** 下载进度百分比；总大小未知时返回 null */
+export function downloadPercent(s: Pick<HostInstallState, 'downloaded' | 'total'>): number | null {
+  if (!s.total || s.total <= 0) return null;
+  return Math.max(0, Math.min(100, Math.floor((s.downloaded / s.total) * 100)));
+}
+
 export function isHostUpdateState(v: unknown): v is HostUpdateState {
   if (!v || typeof v !== 'object') return false;
   const s = v as Partial<Record<keyof HostUpdateState, unknown>>;
@@ -132,7 +178,8 @@ export function isHostUpdateState(v: unknown): v is HostUpdateState {
     nullableStr(s.releaseUrl) &&
     nullableStr(s.publishedDate) &&
     nullableStr(s.checkedAt) &&
-    nullableStr(s.error)
+    nullableStr(s.error) &&
+    (s.install === undefined || isHostInstallState(s.install))
   );
 }
 

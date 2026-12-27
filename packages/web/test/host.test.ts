@@ -5,6 +5,8 @@ import {
   fileManagerName,
   formatVersionTag,
   getHostPlatform,
+  downloadPercent,
+  hasHostInstaller,
   hasHostUpdater,
   host,
   hostError,
@@ -131,5 +133,33 @@ describe('HostBridge 识别', () => {
     assert.equal(hostError('工作区目录已不存在'), '工作区目录已不存在');
     assert.equal(hostError(new Error('x')), 'x');
     assert.equal(hostError(undefined), '桌面壳没能完成这个操作');
+  });
+});
+
+describe('应用内更新的宿主契约', () => {
+  const install = { phase: 'downloading', downloaded: 5, total: 10, blocked: null, error: null } as const;
+
+  it('旧桌面壳没有安装方法时仍可用；方法类型不对时整个宿主不可信', () => {
+    const old = host({ __XKEEL_HOST__: fullBridge });
+    assert.ok(hasHostUpdater(old));
+    assert.equal(hasHostInstaller(old), false);
+    const full = host({ __XKEEL_HOST__: { ...fullBridge, startUpdateDownload: ok, cancelUpdateDownload: ok, installUpdateAndRestart: ok } });
+    assert.ok(hasHostUpdater(full));
+    assert.equal(hasHostInstaller(full), true);
+    assert.equal(host({ __XKEEL_HOST__: { ...fullBridge, installUpdateAndRestart: 1 } }), null);
+  });
+
+  it('安装状态可缺省，出现时必须符合约定', () => {
+    assert.equal(isHostUpdateState({ ...sampleState, install }), true);
+    for (const bad of [{ phase: 'x' }, { downloaded: '5' }, { blocked: 'other' }, { total: undefined }]) {
+      assert.equal(isHostUpdateState({ ...sampleState, install: { ...install, ...bad } }), false, JSON.stringify(bad));
+    }
+  });
+
+  it('下载百分比：大小未知为 null，始终在 0 到 100', () => {
+    assert.equal(downloadPercent(install), 50);
+    assert.equal(downloadPercent({ downloaded: 5, total: null }), null);
+    assert.equal(downloadPercent({ downloaded: 5, total: 0 }), null);
+    assert.equal(downloadPercent({ downloaded: 20, total: 10 }), 100);
   });
 });
