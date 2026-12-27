@@ -1128,7 +1128,8 @@ dialog.xkharbor-modal.hb-mcp-modal[open] {
 .xkharbor-modal.hb-mcp-modal .mcp-modal-body {
   padding: 16px 18px;
   overflow: auto;
-  flex: 1;
+  /* 弹窗高度由内容撑开；写 flex: 1（基准 0）时 WebKit 会按 0 算正文高度，桌面端弹窗被压扁 */
+  flex: 1 1 auto;
   min-height: 0;
 }
 
