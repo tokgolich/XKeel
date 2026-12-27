@@ -121,12 +121,12 @@ publish (needs: [prepare, build, sign], ubuntu-latest, contents: write)
   - Windows（PowerShell）：`Get-FileHash .\XKeel_<version>_x64-setup.exe -Algorithm SHA256` 并比对 `SHA256SUMS` 对应行
 - **Linux `bubblewrap` 前提**：Linux 端默认沙箱依赖系统 `bubblewrap`（`.deb` 已声明 `Recommends: bubblewrap`），缺失或被 AppArmor 限制时 fail-closed 并输出安装指引。
 - **未签名系统拦截说明**：当前维持免费分发方案（无 Apple 公证 / 无 Windows EV 商业证书），首次打开被 macOS Gatekeeper 或 Windows SmartScreen 拦截时，请先核对 `SHA256SUMS` 确认一致，再分别通过 **系统设置 → 隐私与安全性 → 仍要打开** 或 **更多信息 → 仍要运行** 放行。
-- **升级备份**：升级前请先退出正在运行的 XKeel；若新版包含数据库迁移，Daemon 启动前会自动备份原 SQLite 数据库到运行态目录的 `backups/` 下。
+- **升级与备份**：v0.4.0 起可在应用内更新（`.deb` 除外）；手动升级前请先退出正在运行的 XKeel；若新版包含数据库迁移，Daemon 启动前会自动备份原 SQLite 数据库到运行态目录的 `backups/` 下。
 
 ---
 
 ## 4. 停用与回滚
 
 - **临时停用**：在 GitHub 的 **Actions** 对应工作流菜单中选择 **Disable workflow**。
-- **单目标摘除或回滚**：若某平台 runner（如 `macos-15-intel` 未来退役迁移或上游镜像异常）出现故障，可仅从矩阵、`publish` 的 `EXPECTED_TARGETS` / `UPLOAD_FILES` 清单中临时移除该目标，或通过 `git revert` 撤销涉及 `.github/workflows/` 的提交，不影响其余平台发版。
+- **单目标摘除或回滚**：若某平台 runner（如 `macos-15-intel` 未来退役迁移或上游镜像异常）出现故障，须同时从矩阵、`sign` 的 `EXPECTED_TARGETS` 与签名文件列表、`publish` 的 `UPLOAD_FILES` 与平台数量检查、`packages/desktop/scripts/update-package.ts` 的 `updatePackages()` 及其测试中移除该目标（只改一处会在签名或发布时失败；移除后该平台用户暂时无法在应用内更新），或通过 `git revert` 撤销涉及 `.github/workflows/` 的提交，不影响其余平台发版。
 - **误发 Release 处理**：在 GitHub 的 **Releases** 页面手工删除误发布的 Release；若问题源自标签本身，应删除错误标签并修正代码后发布新版本标签，避免覆盖用户已下载的既有版本。

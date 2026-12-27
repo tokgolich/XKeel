@@ -1,10 +1,12 @@
 /** 应用内更新的签名核对与更新清单。样本由官方 tauri-cli 2.13.0 用一次性密钥签出（私钥已丢弃）。 */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { buildManifest, MAX_PACKAGE_BYTES, updatePackages, verifySignature } from '../scripts/update-package.ts';
 
@@ -45,6 +47,12 @@ describe('更新包签名核对', () => {
     const s = signer();
     assert.throws(() => verifySignature(DATA, s.sign(DATA, 'timestamp:1\tfile:a'), s.pubkey), /没有绑定版本号/);
     assert.throws(() => verifySignature(DATA, 'eA==', PUB), /格式非法/);
+    const extraLine = b64(`${Buffer.from(SIG, 'base64').toString('utf8').trimEnd()}\nextra\n`);
+    assert.throws(() => verifySignature(DATA, extraLine, PUB), /格式非法/);
+    const [head = '', keyLine = ''] = Buffer.from(PUB, 'base64').toString('utf8').split('\n');
+    const wrongAlg = Buffer.from(keyLine, 'base64');
+    wrongAlg.write('XX', 0, 'latin1');
+    assert.throws(() => verifySignature(DATA, SIG, b64(`${head}\n${wrongAlg.toString('base64')}\n`)), /格式非法/);
   });
 });
 
@@ -69,10 +77,10 @@ describe('更新清单', () => {
       assert.equal(m.version, '0.5.0');
       assert.equal(m.pub_date, '2026-12-27T00:00:00.000Z');
       assert.deepEqual(Object.keys(m.platforms).sort(), ['darwin-aarch64', 'darwin-x86_64', 'linux-x86_64', 'windows-x86_64']);
-      assert.equal(
-        m.platforms['darwin-aarch64']?.url,
-        'https://github.com/tokgolich/XKeel/releases/download/v0.5.0/XKeel_0.5.0_aarch64.app.tar.gz',
-      );
+      for (const [platform, file] of Object.entries(updatePackages('0.5.0'))) {
+        assert.equal(m.platforms[platform]?.url, `https://github.com/tokgolich/XKeel/releases/download/v0.5.0/${file}`);
+        assert.equal(m.platforms[platform]?.signature, readFileSync(path.join(dir, `${file}.sig`), 'utf8'));
+      }
     });
   });
 
@@ -89,6 +97,14 @@ describe('更新清单', () => {
       assert.throws(() => buildManifest(dir, '0.5.0', s.pubkey), /x64-setup\.exe：文件内容与签名不符/);
       writeFileSync(path.join(dir, `${f}.sig`), s.sign(Buffer.from('changed'), 'timestamp:1\tversion:0.4.0'));
       assert.throws(() => buildManifest(dir, '0.5.0', s.pubkey), /绑定的版本是 0\.4\.0/);
+    });
+    withDir((dir, s) => {
+      writeFileSync(path.join(dir, f), '');
+      assert.throws(() => buildManifest(dir, '0.5.0', s.pubkey), /大小异常（0 字节）/);
+      const script = fileURLToPath(new URL('../scripts/update-package.ts', import.meta.url));
+      const r = spawnSync(process.execPath, [script, 'manifest', dir, '0.5.0'], { encoding: 'utf8' });
+      assert.notEqual(r.status, 0);
+      assert.equal(existsSync(path.join(dir, 'latest.json')), false, '校验失败时不留下清单');
     });
     assert.throws(() => updatePackages('0.5.0-rc.1'), /版本号格式非法/);
   });

@@ -17,6 +17,7 @@ import {
   hostError,
   isHostUpdateState,
   type HostInstallBlocked,
+  type HostInstallerBridge,
   type HostInstallState,
   type HostPlatform,
   type HostUpdaterBridge,
@@ -126,8 +127,8 @@ export function useDesktopUpdate(): DesktopUpdateController {
 }
 
 const BLOCKED_TEXT: Readonly<Record<HostInstallBlocked, string>> = {
-  translocated: 'macOS 正让 XKeel 从临时位置运行，暂时不能在应用内更新。先退出 XKeel，在 Finder 里把它从「应用程序」拖到桌面，再拖回来，重新打开后就可以。这次也可以手动更新：',
-  read_only: 'XKeel 所在的位置不能写入（例如直接从安装包里打开）。把它移到「应用程序」等可写的位置，重新打开后就能在应用内更新。这次也可以手动更新：',
+  translocated: 'macOS 正让 XKeel 从临时位置运行，暂时不能在应用内更新。先退出 XKeel，在 Finder 里把它拖进「应用程序」（已经在里面的，先拖到桌面再拖回来），重新打开后就可以。这次也可以手动更新：',
+  read_only: 'XKeel 所在的位置不能写入（例如直接从安装包里打开）。把它移到可以写入的位置（macOS 用「应用程序」），重新打开后就能在应用内更新。这次也可以手动更新：',
   package_manager: '用 .deb 安装的版本需要手动更新：',
   dev: '开发模式不能在应用内更新。',
 };
@@ -150,6 +151,11 @@ function installLabel(install: HostInstallState | undefined, latestTag: string):
     default:
       return `新版本 ${latestTag} · 更新`;
   }
+}
+
+/** 能否在应用内更新；弹窗与设置页共用同一判断 */
+function inAppUpdate(bridge: HostUpdaterBridge, state: HostUpdateState): { readonly bridge: HostInstallerBridge; readonly install: HostInstallState } | null {
+  return hasHostInstaller(bridge) && state.install && !state.install.blocked ? { bridge, install: state.install } : null;
 }
 
 function InstallPanel(props: { readonly install: HostInstallState }) {
@@ -177,7 +183,7 @@ function InstallPanel(props: { readonly install: HostInstallState }) {
   return (
     <div className="hb-update-steps-box">
       <div className="hb-fine">下载时可以继续使用。下载完由你决定什么时候重启，数据和对话都会保留。</div>
-      {phase === 'failed' && error ? <ErrorBox message={error} /> : null}
+      {phase === 'failed' ? <ErrorBox message={error ?? '更新失败，可以重试或前往 GitHub 下载'} /> : null}
     </div>
   );
 }
@@ -191,6 +197,7 @@ export function UpdateGuideModal(props: {
   const ref = useRef<HTMLDialogElement>(null);
   const focusRef = useRef<CapturedFocus | null>(null);
   const [opening, setOpening] = useState(false);
+  const [acting, setActing] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
 
   const handleClose = useCallback(() => {
@@ -224,18 +231,18 @@ export function UpdateGuideModal(props: {
   const latestTag = formatVersionTag(props.state.latestVersion);
   const platform: HostPlatform | null = getHostPlatform();
 
-  const run = (action: () => Promise<void>) => {
-    setOpening(true);
+  const track = (setBusy: (busy: boolean) => void, action: () => Promise<void>) => {
+    setBusy(true);
     setOpenError(null);
     void action()
       .catch((e: unknown) => setOpenError(hostError(e)))
-      .finally(() => setOpening(false));
+      .finally(() => setBusy(false));
   };
+  const run = (action: () => Promise<void>) => track(setActing, action);
   // 安全边界：都不带参数，由桌面壳侧决定受信版本与 URL
-  const openDownload = () => run(() => props.bridge.openUpdatePage());
-  const installer = hasHostInstaller(props.bridge) ? props.bridge : null;
+  const openDownload = () => track(setOpening, () => props.bridge.openUpdatePage());
   const install = props.state.install;
-  const inApp = installer && install && !install.blocked ? { bridge: installer, install } : null;
+  const inApp = inAppUpdate(props.bridge, props.state);
   const blockedText = install?.blocked ? BLOCKED_TEXT[install.blocked] : null;
 
   return (
@@ -370,13 +377,13 @@ export function UpdateGuideModal(props: {
                 <button
                   type="button"
                   className="hb-btn hb-btn-primary"
-                  disabled={opening || inApp.install.phase === 'installing'}
+                  disabled={acting || inApp.install.phase === 'installing'}
                   onClick={() => run(() => inApp.bridge.installUpdateAndRestart())}
                 >
                   重启完成更新
                 </button>
               ) : (
-                <button type="button" className="hb-btn hb-btn-primary" disabled={opening} onClick={() => run(() => inApp.bridge.startUpdateDownload())}>
+                <button type="button" className="hb-btn hb-btn-primary" disabled={acting} onClick={() => run(() => inApp.bridge.startUpdateDownload())}>
                   {inApp.install.phase === 'failed' ? '重试' : '下载并更新'}
                 </button>
               )}
@@ -415,15 +422,22 @@ export function DesktopUpdate(props: DesktopUpdateProps) {
   const variant = props.variant ?? 'sidebar';
   const { bridge, state, checking, isAvailable, versionTag, latestTag, notice, checkNow } = useDesktopUpdate();
   const [modalOpen, setModalOpen] = useState(false);
-  const installFailed = state?.install?.phase === 'failed';
+  const phase = state?.install?.phase;
+  const firstPhase = useRef<string | null>(null);
 
-  // 安装失败后页面会重新载入：主动说明原因。托盘和系统通知也从这里打开弹窗。只由侧栏实例负责，避免叠出两个
+  // 安装失败后页面会重新载入：只在载入时就是失败状态才主动说明，下载失败不打断用户。
+  // 托盘和系统通知也从这里打开弹窗。只由侧栏实例负责，已有更新弹窗时不再叠一个
   useEffect(() => {
-    if (variant === 'sidebar' && installFailed) setModalOpen(true);
-  }, [variant, installFailed]);
+    // 桌面壳第一次返回之前是占位状态，没有 install
+    if (variant !== 'sidebar' || !phase || firstPhase.current) return;
+    firstPhase.current = phase;
+    if (phase === 'failed') setModalOpen(true);
+  }, [variant, phase]);
   useEffect(() => {
     if (variant !== 'sidebar') return;
-    const open = () => setModalOpen(true);
+    const open = () => {
+      if (!document.querySelector('[data-testid="desktop-update-modal"][open]')) setModalOpen(true);
+    };
     window.addEventListener('xkeel:open-update', open);
     return () => window.removeEventListener('xkeel:open-update', open);
   }, [variant]);
@@ -449,7 +463,7 @@ export function DesktopUpdate(props: DesktopUpdateProps) {
             <strong>桌面端版本 · {versionTag}</strong>
             <small>
               {isAvailable && latestTag
-                ? `发现新版本 ${latestTag}${state.publishedDate ? `（${state.publishedDate} 发布）` : ''}，${state.install && !state.install.blocked ? '可在应用内更新' : `可下载 ${packageHint} 覆盖升级`}`
+                ? `发现新版本 ${latestTag}${state.publishedDate ? `（${state.publishedDate} 发布）` : ''}，${inAppUpdate(bridge, state) ? '可在应用内更新' : `可下载 ${packageHint} 覆盖升级`}`
                 : state.status === 'disabled'
                   ? '已通过环境变量 XKEEL_UPDATE_CHECK 禁用自动更新检查'
                   : state.error

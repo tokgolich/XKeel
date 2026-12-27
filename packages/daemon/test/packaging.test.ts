@@ -423,6 +423,7 @@ describe('跨平台打包脚手架与官方 Node v26.13.0 哈希表（AC-7）', 
     // 随包 Rust 依赖开源声明覆盖桌面壳与 Windows Helper
     const macNotices = buildRustLicenseNotices('darwin-arm64');
     assert.match(macNotices, /tauri-plugin-dialog/);
+    assert.match(macNotices, /tauri-plugin-updater/);
     assert.match(macNotices, /serde_json/);
     assert.ok(!macNotices.includes('windows-sys'), '非 Windows 目标不含 windows-sys 声明');
     const winNotices = buildRustLicenseNotices('win-x64');

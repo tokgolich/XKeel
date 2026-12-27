@@ -1143,6 +1143,46 @@ mod tests {
     }
 
     #[test]
+    fn ac9_update_assets_do_not_affect_release_detection() {
+        // v0.4.0 起的完整资产清单；v0.3.x 用的是同一段解析逻辑
+        let assets = [
+            "SHA256SUMS",
+            "XKeel_0.4.0_aarch64.app.tar.gz",
+            "XKeel_0.4.0_aarch64.dmg",
+            "XKeel_0.4.0_amd64.AppImage",
+            "XKeel_0.4.0_amd64.deb",
+            "XKeel_0.4.0_x64-setup.exe",
+            "XKeel_0.4.0_x64.app.tar.gz",
+            "XKeel_0.4.0_x64.dmg",
+            "latest.json",
+        ];
+        let url = "https://github.com/tokgolich/XKeel/releases/tag/v0.4.0";
+        let at = "2026-12-27T00:00:00Z";
+        let only_updates = ["latest.json", assets[1], assets[6]];
+        for (os, arch) in [
+            ("macos", "aarch64"),
+            ("macos", "x86_64"),
+            ("linux", "x86_64"),
+            ("windows", "x86_64"),
+        ] {
+            let body = release_json("v0.4.0", false, false, url, at, &assets);
+            assert!(
+                matches!(
+                    parse_latest_release_for_target((0, 3, 1), &body, os, arch),
+                    Ok(ReleaseCheckOutcome::Available(_))
+                ),
+                "({os}, {arch}) 应发现 v0.4.0"
+            );
+            let body = release_json("v0.4.0", false, false, url, at, &only_updates);
+            assert_eq!(
+                parse_latest_release_for_target((0, 3, 1), &body, os, arch),
+                Ok(ReleaseCheckOutcome::UpToDate),
+                "({os}, {arch}) 只有更新包、没有安装包时不提示"
+            );
+        }
+    }
+
+    #[test]
     fn ac8_asset_matching_covers_all_five_targets_and_blocks_cross_platform_false_positives() {
         let cases: &[(&str, &str, &[&str], &[&str])] = &[
             (

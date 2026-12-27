@@ -5,6 +5,7 @@
 //! - 更新包只放内存，取消、失败或退出即丢弃；错误只显示本地固定文案。
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -106,7 +107,7 @@ pub fn detect_blocked(
             let dir = exe.ancestors().nth(4)?;
             read_only(dir).then_some(Blocked::ReadOnly)
         }
-        "linux" => match appimage {
+        "linux" => match appimage.filter(|p| !p.as_os_str().is_empty()) {
             None => Some(Blocked::PackageManager),
             Some(p) => read_only(p.parent()?).then_some(Blocked::ReadOnly),
         },
@@ -114,15 +115,23 @@ pub fn detect_blocked(
     }
 }
 
-/// 只读文件系统（如直接从 DMG 运行）返回 true；仅权限不足不算，系统会另行请求授权
-fn on_read_only_volume(dir: &Path) -> bool {
+/// 应用所在目录能否替换文件。macOS 仅权限不足不算只读，系统会另行请求授权；Linux 没有这一步
+fn is_read_only(dir: &Path) -> bool {
+    probe_read_only(dir, cfg!(target_os = "macos"))
+}
+
+fn probe_read_only(dir: &Path, can_elevate: bool) -> bool {
     let probe = dir.join(format!(".xkeel-update-{}", std::process::id()));
     match std::fs::create_dir(&probe) {
         Ok(()) => {
             let _ = std::fs::remove_dir(&probe);
             false
         }
-        Err(e) => e.kind() == std::io::ErrorKind::ReadOnlyFilesystem,
+        Err(e) => match e.kind() {
+            std::io::ErrorKind::ReadOnlyFilesystem => true,
+            std::io::ErrorKind::PermissionDenied => !can_elevate,
+            _ => false,
+        },
     }
 }
 
@@ -185,8 +194,10 @@ pub enum Progress {
     /// 距上次通知太近，不必刷新界面
     Quiet,
     Emit,
-    /// 已取消或超限，应中止下载
+    /// 已取消，应中止下载
     Stop,
+    /// 超过大小上限，已转为失败，应中止下载
+    TooLarge,
 }
 
 struct Inner<P> {
@@ -201,6 +212,7 @@ struct Inner<P> {
 pub struct Installer<P> {
     inner: Mutex<Inner<P>>,
     blocked: OnceLock<Option<Blocked>>,
+    confirming: AtomicBool,
 }
 
 impl<P> Default for Installer<P> {
@@ -213,6 +225,7 @@ impl<P> Default for Installer<P> {
                 last_emit: None,
             }),
             blocked: OnceLock::new(),
+            confirming: AtomicBool::new(false),
         }
     }
 }
@@ -228,7 +241,7 @@ impl<P> Installer<P> {
                 &exe,
                 appimage.as_deref(),
                 cfg!(debug_assertions),
-                on_read_only_volume,
+                is_read_only,
             )
         })
     }
@@ -270,6 +283,11 @@ impl<P> Installer<P> {
         Some(g.run)
     }
 
+    pub fn is_current(&self, run: u64) -> bool {
+        let g = self.inner.lock().unwrap();
+        g.run == run && g.state.phase == Phase::Downloading
+    }
+
     pub fn progress(&self, run: u64, added: u64, total: Option<u64>, now: Instant) -> Progress {
         let mut g = self.inner.lock().unwrap();
         if g.run != run || g.state.phase != Phase::Downloading {
@@ -283,7 +301,7 @@ impl<P> Installer<P> {
                 error: Some(ERR_TOO_LARGE.into()),
                 ..InstallState::idle()
             };
-            return Progress::Stop;
+            return Progress::TooLarge;
         }
         if g.last_emit
             .is_some_and(|t| now.saturating_duration_since(t) < PROGRESS_INTERVAL)
@@ -318,12 +336,24 @@ impl<P> Installer<P> {
         true
     }
 
-    pub fn cancel(&self) -> bool {
+    /// 返回被取消的代号，调用方据此只中止那一次下载
+    pub fn cancel(&self) -> Option<u64> {
         let mut g = self.inner.lock().unwrap();
         if g.state.phase != Phase::Downloading {
+            return None;
+        }
+        let cancelled = g.run;
+        g.run += 1;
+        g.state = InstallState::idle();
+        Some(cancelled)
+    }
+
+    /// 发现了另一个新版本：上一版的失败提示不再适用
+    pub fn clear_failure(&self) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        if g.state.phase != Phase::Failed {
             return false;
         }
-        g.run += 1;
         g.state = InstallState::idle();
         true
     }
@@ -337,6 +367,20 @@ impl<P> Installer<P> {
         let p = g.package.take()?;
         g.state.phase = Phase::Installing;
         Some(p)
+    }
+
+    /// 有 Bot 在工作时先问；取消则保持“已下载好”，同一时刻只问一次
+    pub fn confirm_then_take(&self, busy: usize, ask: impl FnOnce() -> bool) -> Option<P> {
+        if self.confirming.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let ok = busy == 0 || ask();
+        self.confirming.store(false, Ordering::SeqCst);
+        if ok {
+            self.take_for_install()
+        } else {
+            None
+        }
     }
 
     pub fn install_failed(&self) {
@@ -382,6 +426,11 @@ mod tests {
             blocked("linux", "/tmp/.mount/x", img, true),
             Some(Blocked::ReadOnly)
         );
+        assert_eq!(
+            blocked("linux", "/tmp/.mount/x", Some(""), false),
+            Some(Blocked::PackageManager),
+            "APPIMAGE 为空等于没有"
+        );
         assert_eq!(blocked("windows", r"C:\XKeel\xkeel.exe", None, false), None);
         assert_eq!(
             detect_blocked("macos", Path::new(EXE), None, true, |_| false),
@@ -397,10 +446,69 @@ mod tests {
         });
         let dir = std::env::temp_dir().join(format!("xkeel-probe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(!on_read_only_volume(&dir));
+        assert!(!is_read_only(&dir));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir(&dir).unwrap();
-        assert!(!on_read_only_volume(&dir), "目录不存在不等于只读");
+        assert!(!is_read_only(&dir), "目录不存在不等于只读");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ac5_unwritable_directory_blocks_only_where_the_system_cannot_ask_for_permission() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("xkeel-noperm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // root 不受权限位限制，无法用这种方式验证
+        let enforced = std::fs::create_dir(dir.join("x")).is_err();
+        let (linux, macos) = (probe_read_only(&dir, false), probe_read_only(&dir, true));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        if enforced {
+            assert!(linux);
+            assert!(!macos);
+        }
+    }
+
+    #[test]
+    fn ac3_declining_keeps_the_package_and_only_one_prompt_is_open() {
+        let i = Installer::<&str>::default();
+        let run = i.begin().unwrap();
+        i.finish(run, "pkg");
+        let second = std::cell::Cell::new(false);
+        let r = i.confirm_then_take(2, || {
+            assert_eq!(
+                i.confirm_then_take(2, || {
+                    second.set(true);
+                    true
+                }),
+                None
+            );
+            false
+        });
+        assert_eq!(r, None);
+        assert!(!second.get(), "确认框打开时不再弹第二个");
+        assert_eq!(i.phase(), Phase::Ready, "取消后什么都不变");
+        assert_eq!(i.confirm_then_take(1, || true), Some("pkg"));
+        let run = {
+            i.install_failed();
+            i.begin().unwrap()
+        };
+        i.finish(run, "idle");
+        assert_eq!(
+            i.confirm_then_take(0, || panic!("没有 Bot 在工作时不该问")),
+            Some("idle")
+        );
+    }
+
+    #[test]
+    fn a_newer_release_clears_only_a_stale_failure() {
+        let i = Installer::<&str>::default();
+        let run = i.begin().unwrap();
+        assert!(!i.clear_failure());
+        i.fail(run, ERR_NETWORK);
+        assert!(i.clear_failure());
+        assert_eq!(i.state(false), InstallState::idle());
     }
 
     #[test]
@@ -460,14 +568,14 @@ mod tests {
         assert!(i.finish(run, "pkg"));
         assert_eq!(i.phase(), Phase::Ready);
         assert_eq!(i.begin(), None, "已下载好不再重复下载");
-        assert!(!i.cancel(), "下载完成后没有可取消的下载");
+        assert_eq!(i.cancel(), None, "下载完成后没有可取消的下载");
     }
 
     #[test]
     fn ac1_cancel_discards_late_results_and_allows_retry() {
         let i = Installer::<&str>::default();
         let old = i.begin().unwrap();
-        assert!(i.cancel());
+        assert_eq!(i.cancel(), Some(old), "只中止被取消的那一次");
         assert_eq!(i.state(false), InstallState::idle());
         assert_eq!(i.progress(old, 1, None, Instant::now()), Progress::Stop);
         assert!(!i.finish(old, "late"));
@@ -489,7 +597,7 @@ mod tests {
         let run = i.begin().unwrap();
         assert_eq!(i.state(false).error, None);
         let huge = Some(MAX_PACKAGE_BYTES + 1);
-        assert_eq!(i.progress(run, 1, huge, Instant::now()), Progress::Stop);
+        assert_eq!(i.progress(run, 1, huge, Instant::now()), Progress::TooLarge);
         assert_eq!(i.state(false).error.as_deref(), Some(ERR_TOO_LARGE));
         assert!(!i.finish(run, "pkg"));
         assert!(i.begin().is_some());

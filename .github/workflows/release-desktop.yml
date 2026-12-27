@@ -703,7 +703,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "${RUNNER_TEMP}/signer"
-          curl -fsSL --proto '=https' --retry 3 --max-time 120 -o "${RUNNER_TEMP}/signer.tgz" "${SIGNER_URL}"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --max-time 120 -o "${RUNNER_TEMP}/signer.tgz" "${SIGNER_URL}"
           printf '%s  %s\n' "${SIGNER_SHA256}" "${RUNNER_TEMP}/signer.tgz" | sha256sum -c --strict -
           tar -xzf "${RUNNER_TEMP}/signer.tgz" -C "${RUNNER_TEMP}/signer" cargo-tauri
 

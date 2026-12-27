@@ -39,10 +39,10 @@ after(async () => {
 type Install = Record<string, unknown>;
 const MB = 1024 * 1024;
 
-async function open(initial: Install): Promise<{ page: Page; set: (i: Install) => Promise<void>; calls: () => Promise<unknown[]> }> {
+async function open(initial: Install, holdInstall = false): Promise<{ page: Page; set: (i: Install) => Promise<void>; calls: () => Promise<unknown[]> }> {
   const page = await (await browser.newContext({ viewport: { width: 1360, height: 860 } })).newPage();
   page.setDefaultTimeout(15_000);
-  await page.addInitScript((first: Install) => {
+  await page.addInitScript(({ first, hold }: { first: Install; hold: boolean }) => {
     const calls: unknown[] = [];
     let install: Install = { phase: 'idle', downloaded: 0, total: null, blocked: null, error: null, ...first };
     const state = () => ({
@@ -62,10 +62,10 @@ async function open(initial: Install): Promise<{ page: Page; set: (i: Install) =
       value: Object.freeze({
         kind: 'desktop', version: '0.4.0', platform: 'macos', arch: 'arm64', ide: null, revealTask: ok, openTaskInIde: ok, openExternal: ok,
         getUpdateState: () => Promise.resolve(state()), checkForUpdates: () => Promise.resolve(state()),
-        openUpdatePage: act('open'), startUpdateDownload: act('start'), cancelUpdateDownload: act('cancel'), installUpdateAndRestart: act('install'),
+        openUpdatePage: act('open'), startUpdateDownload: act('start'), cancelUpdateDownload: act('cancel'), installUpdateAndRestart: hold ? () => new Promise(() => {}) : act('install'),
       }),
     });
-  }, initial);
+  }, { first: initial, hold: holdInstall });
   await page.goto(d.newLoginUrl());
   return {
     page,
@@ -127,6 +127,43 @@ it('安装失败后重新载入页面会说明原因，可重试或手动下载�
   await set({});
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('xkeel:open-update')));
   await modal.waitFor();
+  await page.context().close();
+});
+
+it('下载失败不自动弹窗；从设置页更新时不会叠出第二个弹窗', { timeout: 60_000 }, async () => {
+  const { page, set } = await open({});
+  const modals = page.locator('[data-testid="desktop-update-modal"][open]');
+  await page.getByTestId('desktop-update-btn').filter({ hasText: '新版本 v0.5.0 · 更新' }).waitFor();
+  await set({ phase: 'downloading', downloaded: MB, total: null });
+  await page.getByTestId('desktop-update-btn').filter({ hasText: '下载更新中…' }).waitFor();
+  await set({ phase: 'failed', error: null });
+  await page.getByTestId('desktop-update-btn').filter({ hasText: '更新失败 · 查看' }).waitFor();
+  assert.equal(await modals.count(), 0, '下载失败只更新入口文字');
+
+  await set({});
+  await page.keyboard.press('ControlOrMeta+,');
+  await page.getByRole('button', { name: '连接与诊断' }).click();
+  await page.getByText('可在应用内更新').waitFor();
+  await page.getByTestId('settings-desktop-update-btn').click();
+  await modals.waitFor();
+  await set({ phase: 'failed', error: null });
+  await modals.getByText('更新失败，可以重试或前往 GitHub 下载').waitFor();
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('xkeel:open-update')));
+  await page.waitForTimeout(200);
+  assert.equal(await modals.count(), 1);
+  await page.context().close();
+});
+
+it('等待重启确认时，点「查看更新内容」不会让重启按钮提前可点', { timeout: 60_000 }, async () => {
+  const { page } = await open({ phase: 'ready' }, true);
+  await page.getByTestId('desktop-update-btn').click();
+  const modal = page.getByTestId('desktop-update-modal');
+  const restart = modal.getByRole('button', { name: '重启完成更新' });
+  await restart.click();
+  assert.equal(await restart.isDisabled(), true);
+  await modal.getByRole('button', { name: '查看更新内容' }).click();
+  await page.waitForTimeout(200);
+  assert.equal(await restart.isDisabled(), true);
   await page.context().close();
 });
 

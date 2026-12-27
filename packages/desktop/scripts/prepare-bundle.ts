@@ -308,6 +308,7 @@ export function buildRustLicenseNotices(target: BundleTarget): string {
     '- tauri-plugin-dialog (2) — Apache-2.0 OR MIT (https://github.com/tauri-apps/plugins-workspace)',
     '- tauri-plugin-notification (2.8) — Apache-2.0 OR MIT (https://github.com/tauri-apps/plugins-workspace)',
     '- tauri-plugin-single-instance (2) — Apache-2.0 OR MIT (https://github.com/tauri-apps/plugins-workspace)',
+    '- tauri-plugin-updater (2.14) — Apache-2.0 OR MIT (https://github.com/tauri-apps/plugins-workspace)',
     '- tauri-plugin-window-state (2) — Apache-2.0 OR MIT (https://github.com/tauri-apps/plugins-workspace)',
     '- serde (1) / serde_json (1) — Apache-2.0 OR MIT (https://github.com/serde-rs/serde)',
   ];

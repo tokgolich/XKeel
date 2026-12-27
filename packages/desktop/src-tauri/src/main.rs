@@ -104,8 +104,8 @@ struct Shared {
     update: Arc<updater::UpdateManager>,
     /// 应用内下载与安装
     install: Installer<ReadyPackage>,
-    /// 进行中的下载；取消时中止
-    download: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    /// 进行中的下载及其代号；中止时核对代号，不误伤随后重新开始的下载
+    download: Mutex<Option<(u64, tauri::async_runtime::JoinHandle<()>)>>,
     /// 菜单栏版本 / 发现新版本项
     update_status_item: Mutex<Option<MenuItem<Wry>>>,
     /// 菜单栏「检查更新」项
@@ -488,10 +488,8 @@ fn start_update_download(app: AppHandle) -> Result<(), String> {
 #[tauri::command(async)]
 fn cancel_update_download(app: AppHandle) {
     let s = shared(&app);
-    if s.install.cancel() {
-        if let Some(task) = s.download.lock().unwrap().take() {
-            task.abort();
-        }
+    if let Some(run) = s.install.cancel() {
+        abort_download(&s, run);
         host_log(&app, "已取消下载更新");
         emit_update_state(&app);
     }
@@ -517,10 +515,10 @@ fn open_verified_update_page(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// 托盘与通知的入口：能在应用内更新就打开更新弹窗，否则打开下载页
+/// 托盘与通知的入口：打开更新弹窗（不能在应用内更新时，弹窗会说明原因）；页面没就绪才直接打开下载页
 fn open_update_entry(app: &AppHandle) -> Result<(), String> {
     let s = shared(app);
-    if s.install.blocked().is_some() || s.ready.lock().unwrap().is_none() {
+    if s.ready.lock().unwrap().is_none() {
         return open_verified_update_page(app);
     }
     show_main(app);
@@ -610,6 +608,13 @@ fn host_update_state(app: &AppHandle) -> HostUpdateState {
 
 // ───── 应用内更新：下载 → 用户点重启 → 停后台服务 → 替换 → 重启 ─────
 
+fn abort_download(s: &Shared, run: u64) {
+    let mut slot = s.download.lock().unwrap();
+    if let Some((_, task)) = slot.take_if(|(r, _)| *r == run) {
+        task.abort();
+    }
+}
+
 fn start_download(app: &AppHandle) -> Result<(), String> {
     let s = shared(app);
     let check = s.update.state();
@@ -629,7 +634,11 @@ fn start_download(app: &AppHandle) -> Result<(), String> {
     emit_update_state(app);
     let app2 = app.clone();
     let mut slot = s.download.lock().unwrap();
-    *slot = Some(tauri::async_runtime::spawn(async move {
+    // 拿到锁之前可能已被取消，甚至又重新开始
+    if !s.install.is_current(run) {
+        return Ok(());
+    }
+    let task = tauri::async_runtime::spawn(async move {
         let s = shared(&app2);
         let line = match download_package(&app2, run, &expected).await {
             Ok(p) => s
@@ -645,7 +654,8 @@ fn start_download(app: &AppHandle) -> Result<(), String> {
             host_log(&app2, &line);
             emit_update_state(&app2);
         }
-    }));
+    });
+    *slot = Some((run, task));
     Ok(())
 }
 
@@ -689,10 +699,10 @@ async fn download_package(
             |n, total| match s.install.progress(run, n as u64, total, Instant::now()) {
                 Progress::Quiet => {}
                 Progress::Emit => emit_update_state(app),
-                Progress::Stop => {
-                    if let Some(task) = s.download.lock().unwrap().as_ref() {
-                        task.abort();
-                    }
+                Progress::Stop => abort_download(&s, run),
+                Progress::TooLarge => {
+                    host_log(app, "下载更新失败：更新包超过大小上限");
+                    abort_download(&s, run);
                     emit_update_state(app);
                 }
             },
@@ -712,13 +722,9 @@ fn install_and_restart(app: &AppHandle) -> Result<(), String> {
     let busy = busy_count(&s);
     let msg =
         format!("还有 {busy} 个 Bot 正在工作。重启更新会中断正在进行的工作。确定现在更新吗？");
-    if busy > 0 && !platform::confirm_update(app, &msg) {
-        return Ok(());
-    }
-    if s.quitting.load(Ordering::SeqCst) {
-        return Ok(());
-    }
-    let Some(package) = s.install.take_for_install() else {
+    // 确认框开着时用户可能已从托盘退出
+    let confirm = || platform::confirm_update(app, &msg) && !s.quitting.load(Ordering::SeqCst);
+    let Some(package) = s.install.confirm_then_take(busy, confirm) else {
         return Ok(());
     };
     emit_update_state(app);
@@ -727,7 +733,8 @@ fn install_and_restart(app: &AppHandle) -> Result<(), String> {
         &format!("正在安装更新 v{}", clean(&package.update.version, 30)),
     );
     stop_daemon(&s);
-    // Windows 上安装程序启动后本进程直接退出，不会返回
+    // 替换期间不设 quitting：此时 ⌘Q 或关机会被拦下，避免只换到一半。
+    // Windows 上安装程序启动后，更新组件直接 process::exit，不经过退出事件，也不会返回
     match package.update.install(&package.bytes) {
         Ok(()) => {
             host_log(app, "更新已安装，正在重启");
@@ -756,6 +763,7 @@ fn run_update_check(app: &AppHandle, trigger: updater::CheckTrigger) -> updater:
     if s.install.holds_version() {
         return s.update.state();
     }
+    let before = s.update.state().latest_version;
     let report = s.update.check_now(trigger, || {
         sync_update_tray(app);
         emit_update_state(app);
@@ -764,7 +772,8 @@ fn run_update_check(app: &AppHandle, trigger: updater::CheckTrigger) -> updater:
         host_log(app, line);
     }
     sync_update_tray(app);
-    if report.changed || report.fetched {
+    let cleared = report.state.latest_version != before && s.install.clear_failure();
+    if report.changed || report.fetched || cleared {
         emit_update_state(app);
     }
     notify_update_if_needed(app, &report.state);

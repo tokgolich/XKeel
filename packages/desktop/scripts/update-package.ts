@@ -9,7 +9,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -34,12 +34,12 @@ const ED25519_SPKI = Buffer.from('302a300506032b6570032100', 'hex');
 
 /** 核对 Tauri（minisign，预哈希）签名，返回签名里绑定的版本号；不可信时抛错 */
 export function verifySignature(data: Buffer, sig: string, pubkey: string): string {
-  const keyLine = Buffer.from(pubkey, 'base64').toString('utf8').trim().split('\n').at(-1) ?? '';
+  const keyLine = Buffer.from(pubkey, 'base64').toString('utf8').trim().split(/\r?\n/).at(-1) ?? '';
   const key = Buffer.from(keyLine, 'base64');
-  const [, sigLine = '', trusted = '', globalLine = ''] = Buffer.from(sig, 'base64').toString('utf8').split(/\r?\n/);
+  const [, sigLine = '', trusted = '', globalLine = '', ...extra] = Buffer.from(sig, 'base64').toString('utf8').trimEnd().split(/\r?\n/);
   const signature = Buffer.from(sigLine, 'base64');
   const comment = trusted.replace(/^trusted comment: /, '');
-  if (key.length !== 42 || signature.length !== 74 || comment === trusted) throw new Error('签名或公钥格式非法');
+  if (key.length !== 42 || key.toString('latin1', 0, 2) !== 'Ed' || signature.length !== 74 || comment === trusted || extra.length > 0) throw new Error('签名或公钥格式非法');
   if (signature.toString('latin1', 0, 2) !== 'ED') throw new Error('签名算法不受支持');
   if (!signature.subarray(2, 10).equals(key.subarray(2, 10))) throw new Error('签名密钥与应用内置公钥不是一对');
   const publicKey = createPublicKey({ key: Buffer.concat([ED25519_SPKI, key.subarray(10)]), format: 'der', type: 'spki' });
@@ -64,7 +64,9 @@ export function buildManifest(dir: string, version: string, pubkey: string, now 
   const platforms: Record<string, { url: string; signature: string }> = {};
   for (const [platform, file] of Object.entries(updatePackages(version))) {
     const p = path.join(dir, file);
-    const size = statSync(p).size;
+    const st = lstatSync(p);
+    if (!st.isFile()) throw new Error(`${file}：不是普通文件`);
+    const { size } = st;
     if (size === 0 || size > MAX_PACKAGE_BYTES) throw new Error(`${file}：大小异常（${size} 字节）`);
     const signature = readFileSync(`${p}.sig`, 'utf8').trim();
     let signedVersion: string;

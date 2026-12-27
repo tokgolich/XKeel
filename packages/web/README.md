@@ -35,7 +35,7 @@ npm run watch -w @xkeel/web                    # 开发：改代码自动重建�
 - **界面用词**：用户看得到的文字用「工作区、Bot、主控 Bot、你」，不出现「公司、员工、总控、主管、老板、招募、招聘」；内部标识与发给模型的提示词不改。`test/terms.test.ts` 扫描网页、Daemon 与桌面壳的字符串，新增提示词片段要在那里登记数量。库里存的任务指示同时发给模型，显示时经 `lib/questions.ts` 的 `noteText` 换称呼。
 - **空首页**：还没有项目、计划和待办时，工作台只显示「和 Bot 对话」「选择仓库」；没有计划时不显示协作图。
 - **不渲染原始 HTML**：所有 Markdown 经 `lib/markdown.ts` 解析、由 `RichText` 渲染为 React 节点（链接仅放行 `http`/`https`），零 `dangerouslySetInnerHTML`；Bot 自述、冻结原因、代码 Diff 与审批输入一律按纯文本展示。
-- **安全治理与桌面端无损承接**：M1 无沙箱 30/14 天租期、安全冻结高优先级处置与接口故障「权限状态未知」防假安全态在侧栏、顶部 `.hb-headwarn`、收件箱、项目设置与 `#/trust` 全覆盖；T013 桌面端更新检查与无参 `openUpdatePage()` 在侧栏底脚与设置「连接与诊断」页可用，浏览器直连模式零露出。
+- **安全治理与桌面端无损承接**：M1 无沙箱 30/14 天租期、安全冻结高优先级处置与接口故障「权限状态未知」防假安全态在侧栏、顶部 `.hb-headwarn`、收件箱、项目设置与 `#/trust` 全覆盖；桌面端更新检查、应用内更新（动作都不带参数）在侧栏底脚与设置「连接与诊断」页可用，浏览器直连模式零露出。
 
 ## 浏览器端到端测试
 
@@ -44,7 +44,7 @@ npx playwright install chromium   # 首次：下载 Chromium 到用户缓存目�
 npm run build && npm run e2e      # 仓库根目录
 ```
 
-全套 15 组零 Token Playwright E2E（真实 Daemon + StubAdapter + 真实 Git）：
+全套 18 组零 Token Playwright E2E（真实 Daemon + StubAdapter + 真实 Git）：
 - `native-chat.e2e.ts`：对话中的授权（允许一次 / 本会话 / 拒绝）、提问、停止、首次切到全部允许的说明、运行进展与改动的文件、同目录排队与直接开始、390px 宽度。
 - `composer-layout.e2e.ts` / `settings-resources.e2e.ts`：输入框底栏与添加菜单的尺寸；设置里的工具、权限与用量可直接操作，二次确认框按 Esc 不关设置，快捷键可修改、冲突会拦下、刷新后保留（规则在 `src/lib/shortcuts.ts`），手机宽度不溢出。
 - `first-run.e2e.ts`：全新环境直接进 Bot 对话、空首页两个入口（桌面 / 375px）、全程没有主控 Bot 的「选仓库 → 任务卡 → 执行 → 验收 → 合并」、各页面与设置无旧词、只填名字添加 Bot、无主控 Bot 建项目与直派、启用 / 停用主控 Bot、没有工具时重新检测、目录冲突换目录、工具与模型级联菜单（宽屏 / 窄屏 / 键盘）。
@@ -58,6 +58,8 @@ npm run build && npm run e2e      # 仓库根目录
 - `profile.e2e.ts`：Bot 人设与工作记忆编辑、预览防 XSS、Git 历史查看与恢复、注入执行 Prompt、聊天与审阅「记进记忆」。
 - `trust-frozen.e2e.ts`：M1 无沙箱二次确认授权、30/14 天租期续期与撤销、顶部 `.hb-headwarn` 与侧栏红标、收件箱安全冻结排序与 XSS 防护及解冻、404 优雅降级与 500 报错态「权限状态未知」防假安全显示。
 - `host-bridge.e2e.ts`：假桌面壳 `window.__XKEEL_HOST__` 外链交壳、工作区 Finder/IDE 仅传 `taskId`、标题栏 28px 留白，以及 T013 侧栏底脚与设置「连接与诊断」页更新检查、升级指引弹窗、无参 `openUpdatePage()` 与浏览器模式零露出。
+- `desktop-update.e2e.ts`：应用内更新（假桌面壳）的下载进度、取消、重启、失败重试、不能更新的原因，以及设置页与侧栏不叠出两个弹窗。
+- `create-modals.e2e.ts`：四个「新建」弹窗的正文不会被压扁。
 - `harbor.e2e.ts`：工作台待办卡片与协作图双向联动、协作编排缩放/全屏/`Esc` 退出与真实 `/timeline` 回放、运行调度真实引擎槽位、活动记录、知识库新增与阅读、过夜派发预检、交付中心与审阅右栏真实 Daemon 证据及多任务逐项通过、合并确认排除取消任务、设置大弹窗（`⌘,`）修改工作区配置持久化与焦点归还、**320 / 375 / 736 / 1024 / 1440px** 5 档宽度零横向溢出与零假壳文案验证。
 
 真实工具 + 真实浏览器验收（**消耗额度**，默认跳过）：`XKEEL_LIVE_WEB=claude XKEEL_LIVE_HEADED=1 npm run e2e`，可用 `XKEEL_LIVE_BUDGET_USD` 调整费用上限（默认 2）。
