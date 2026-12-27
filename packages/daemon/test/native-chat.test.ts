@@ -268,11 +268,12 @@ describe('原生对话：停止、计时与失败', () => {
   });
 
   it('等用户授权时不计时；工具自己跑太久才超时', async () => {
-    const b = await boot({ limits: { turnTimeoutMs: 1200 } });
+    // 时限要够慢机器启动工具并发出授权请求；等待时间必须超过时限，才能证明等待不计时
+    const b = await boot({ limits: { turnTimeoutMs: 5000 } });
     const t = await b.thread('claude');
     await b.say(t, 'RUN');
     const r = await b.pending(t);
-    await new Promise((x) => setTimeout(x, 1600));
+    await new Promise((x) => setTimeout(x, 5400));
     assert.equal((await b.answer(r.id, { decision: 'allow' })).status, 200);
     await b.answerNo(t);
     await b.say(t, 'HANG');
