@@ -385,9 +385,9 @@ describe('审批与风控（RFC §6.3）', () => {
     assert.equal((await b.get(`/api/tasks/${taskId}`)).pendingApproval, null);
     await b.waitFor('批准后剩余墙钟耗尽超时', taskIs(b, taskId, 'TIMED_OUT'), 3_000);
     // 审批前只跑了几毫秒，剩余墙钟应接近 400ms：既不能立刻超时（审批等待被计入），也不能远超剩余时间；
-    // Windows CI 高并发下 SQLite/HTTP 与 15.6ms 定时器粒度存在较大调度抖动，给予合理余量但仍严格限制在短窗口内。
+    // CI 机器繁忙时调度抖动可达 800ms 以上（Intel Mac 实测总计 1216ms），各平台统一留 2 秒余量。
     const elapsed = Date.now() - allowedAt;
-    const maxJitterMs = process.platform === 'win32' ? 1_200 : 300;
+    const maxJitterMs = 2_000;
     assert.ok(elapsed >= 250, `审批等待不应计入墙钟（批准后 ${elapsed}ms 就超时了）`);
     assert.ok(elapsed < 400 + maxJitterMs, `超时只计剩余时间（实际 ${elapsed}ms）`);
   });
