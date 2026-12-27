@@ -292,16 +292,27 @@ jobs:
             hdiutil verify "${EXPECTED_ASSET}"
           )
 
+          # 应用内更新包：由 desktop:build 打好并解开复核过签名
+          UPDATE_ASSET="${EXPECTED_ASSET%.dmg}.app.tar.gz"
+          UPDATE_PATH="packages/desktop/src-tauri/target/release/bundle/macos/${UPDATE_ASSET}"
+          if [[ ! -f "${UPDATE_PATH}" || -L "${UPDATE_PATH}" || ! -s "${UPDATE_PATH}" ]]; then
+            echo "::error::缺少有效的应用内更新包：${UPDATE_ASSET}"
+            exit 1
+          fi
+
           cp -P "${BUNDLE_DIR}/${EXPECTED_ASSET}" "${STAGE_DIR}/${EXPECTED_ASSET}"
+          cp -P "${UPDATE_PATH}" "${STAGE_DIR}/${UPDATE_ASSET}"
           (
             cd "${STAGE_DIR}"
-            shasum -a 256 "${EXPECTED_ASSET}" > "${CHECKSUM_FILE}"
+            shasum -a 256 "${UPDATE_ASSET}" "${EXPECTED_ASSET}" > "${CHECKSUM_FILE}"
             shasum -a 256 -c "${CHECKSUM_FILE}"
-            ESCAPED_ASSET="${EXPECTED_ASSET//./\\.}"
-            if ! grep -Eq "^[0-9a-f]{64}  ${ESCAPED_ASSET}$" "${CHECKSUM_FILE}"; then
-              echo "::error::${CHECKSUM_FILE} 校验行格式异常"
-              exit 1
-            fi
+            for asset in "${UPDATE_ASSET}" "${EXPECTED_ASSET}"; do
+              ESCAPED_ASSET="${asset//./\\.}"
+              if ! grep -Eq "^[0-9a-f]{64}  ${ESCAPED_ASSET}$" "${CHECKSUM_FILE}"; then
+                echo "::error::${CHECKSUM_FILE} 校验行格式异常：${asset}"
+                exit 1
+              fi
+            done
           )
 
       - name: Verify Linux packages and stage release assets
@@ -446,17 +457,33 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-  publish:
-    name: Publish GitHub Release
+  # 只有这个任务能读到更新签名密钥（release-signing 环境仅允许 v* 标签）：不安装依赖、不编译代码
+  sign:
+    name: Verify assets and sign updates
     needs: [prepare, build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: release-signing
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      artifact: ${{ steps.name.outputs.artifact }}
     defaults:
       run:
         shell: bash
     steps:
+      - name: Checkout release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.13.0'
+          package-manager-cache: false
+
       - name: Download release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -481,7 +508,7 @@ jobs:
             exit 1
           fi
 
-          # 全 4 平台预期发布目标清单（5 个安装包 + 统一 5 行 SHA256SUMS）
+          # 全 4 平台预期发布目标清单（5 个安装包 + 2 个 macOS 更新包 + 统一 7 行 SHA256SUMS）
           EXPECTED_TARGETS=(
             "macos-arm64"
             "macos-x64"
@@ -493,9 +520,11 @@ jobs:
             local target_id="$1"
             case "${target_id}" in
               macos-arm64)
+                printf '%s\n' "XKeel_${VERSION}_aarch64.app.tar.gz"
                 printf '%s\n' "XKeel_${VERSION}_aarch64.dmg"
                 ;;
               macos-x64)
+                printf '%s\n' "XKeel_${VERSION}_x64.app.tar.gz"
                 printf '%s\n' "XKeel_${VERSION}_x64.dmg"
                 ;;
               linux-x64)
@@ -667,6 +696,73 @@ jobs:
           echo "全平台产物与统一 SHA256SUMS 校验通过："
           cat "${STAGE_DIR}/SHA256SUMS"
 
+      - name: Download pinned Tauri signer
+        env:
+          SIGNER_URL: https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.0/cargo-tauri-x86_64-unknown-linux-gnu.tgz
+          SIGNER_SHA256: b1c20ce3911604d27a61b7c7db67bf621e316c6e9d75f52c4b77d78c7069d42a
+        run: |
+          set -euo pipefail
+          mkdir "${RUNNER_TEMP}/signer"
+          curl -fsSL --proto '=https' --retry 3 --max-time 120 -o "${RUNNER_TEMP}/signer.tgz" "${SIGNER_URL}"
+          printf '%s  %s\n' "${SIGNER_SHA256}" "${RUNNER_TEMP}/signer.tgz" | sha256sum -c --strict -
+          tar -xzf "${RUNNER_TEMP}/signer.tgz" -C "${RUNNER_TEMP}/signer" cargo-tauri
+
+      - name: Sign update packages
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for f in \
+            "XKeel_${VERSION}_aarch64.app.tar.gz" \
+            "XKeel_${VERSION}_x64.app.tar.gz" \
+            "XKeel_${VERSION}_amd64.AppImage" \
+            "XKeel_${VERSION}_x64-setup.exe"; do
+            "${RUNNER_TEMP}/signer/cargo-tauri" tauri signer sign --app-version "${VERSION}" "release-assets/${f}" >/dev/null
+          done
+
+      - name: Verify signatures and write update manifest
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          node packages/desktop/scripts/update-package.ts manifest release-assets "${VERSION}"
+          rm release-assets/*.sig
+
+      - name: Name final artifact
+        id: name
+        env:
+          ARTIFACT: XKeel-final-${{ needs.prepare.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
+        run: printf 'artifact=%s\n' "${ARTIFACT}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload final assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.name.outputs.artifact }}
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download final assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.sign.outputs.artifact }}
+          path: release-assets
+          digest-mismatch: error
+
       - name: Create GitHub Release
         working-directory: release-assets
         env:
@@ -681,7 +777,7 @@ jobs:
             exit 1
           fi
 
-          # 严格白名单上传列表（5 个三端安装包 + 1 份统一 SHA256SUMS，绝不上传 SHA256SUMS.* 中间碎片）
+          # 严格白名单上传列表（5 个安装包 + 2 个 macOS 更新包 + 更新清单 + 统一 SHA256SUMS，绝不上传 SHA256SUMS.* 中间碎片）
           ARM64_DMG="XKeel_${VERSION}_aarch64.dmg"
           X64_DMG="XKeel_${VERSION}_x64.dmg"
           LINUX_APPIMAGE="XKeel_${VERSION}_amd64.AppImage"
@@ -693,6 +789,9 @@ jobs:
             "${LINUX_APPIMAGE}"
             "${LINUX_DEB}"
             "${WINDOWS_EXE}"
+            "XKeel_${VERSION}_aarch64.app.tar.gz"
+            "XKeel_${VERSION}_x64.app.tar.gz"
+            "latest.json"
             "SHA256SUMS"
           )
 
@@ -708,6 +807,9 @@ jobs:
               exit 1
             fi
           done
+
+          sha256sum -c --strict SHA256SUMS
+          jq -e --arg v "${VERSION}" '.version == $v and (.platforms | length) == 4' latest.json >/dev/null
 
           if gh release view "${TAG}" --repo "${GH_REPO}" >/dev/null 2>&1; then
             echo "::error::GitHub Release ${TAG} 已存在，拒绝静默覆盖。如需重新发布请人工核实并先处理既有 Release。"
@@ -725,7 +827,8 @@ jobs:
             printf '| Linux x64（`AppImage`） | 通用 Linux 桌面（x86_64） | `%s` |\n' "${LINUX_APPIMAGE}"
             printf '| Linux x64（`DEB`） | Debian / Ubuntu（amd64） | `%s` |\n' "${LINUX_DEB}"
             printf '| Windows x64（`NSIS`） | Windows 10 / 11（64 位，用户态免提权安装） | `%s` |\n' "${WINDOWS_EXE}"
-            printf '| 统一校验文件 | 全部 5 个安装包 SHA-256 清单 | `SHA256SUMS` |\n\n'
+            printf '| 统一校验文件 | 安装包与更新包的 SHA-256 清单 | `SHA256SUMS` |\n\n'
+            printf '`.app.tar.gz` 和 `latest.json` 供应用内更新使用，不需要手动下载。\n\n'
             printf '### 校验完整性\n\n'
             printf '将对应平台的安装包与 `SHA256SUMS` 下载到同一目录，按系统执行校验：\n\n'
             printf -- '- **macOS**（应输出 `<安装包文件名>: OK`）：\n\n'
@@ -742,7 +845,7 @@ jobs:
             - `.AppImage`：执行 `chmod +x XKeel_*_amd64.AppImage` 后运行；`.deb`：执行 `sudo apt install ./XKeel_*_amd64.deb`。
             - **沙箱运行前提（`bubblewrap`）**：Linux 默认 `guarded` / `auto_in_sandbox` 档位依赖系统 `bubblewrap`（`bwrap`）实现 OS 级隔离，缺失或被 AppArmor 拦截时严格 fail-closed（绝不静默裸奔）。请先安装发行版官方包（Debian/Ubuntu：`sudo apt install bubblewrap`；Fedora：`sudo dnf install bubblewrap`；Arch：`sudo pacman -S bubblewrap`）；在 Ubuntu 24.04+ 上请保留发行版随包附带的 `/etc/apparmor.d/bwrap` 配置。
           - **Windows**：双击运行 `XKeel_*_x64-setup.exe` 完成用户态安装（无需管理员提权，安装包已随附 `node.exe` 与原生沙箱辅助程序 `xkeel-win-sandbox.exe`）。
-          - **覆盖升级**：升级前请先退出正在运行的 XKeel；若新版本包含数据库结构迁移，Daemon 启动前会自动备份原 SQLite 数据库至运行态目录的 `backups/` 下。
+          - **升级**：v0.4.0 起可以在应用内点「下载并更新」（`.deb` 除外）；v0.3.x 及更早版本需手动下载安装一次，升级前请先退出正在运行的 XKeel。若新版本包含数据库结构迁移，Daemon 启动前会自动备份原 SQLite 数据库至运行态目录的 `backups/` 下。
 
           ### 首次打开说明（未购买付费商业签名证书）
 

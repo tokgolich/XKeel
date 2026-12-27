@@ -9,12 +9,13 @@
  * 全程采用参数数组调用子进程（不经 Shell），兼容 macOS / Linux / Windows。
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { detectHostTarget, resolveTarget, type BundleTarget } from './prepare-bundle.ts';
+import { packMacUpdate } from './update-package.ts';
 
 export type DesktopCommand = 'check' | 'dev' | 'build';
 export type TargetOs = 'macos' | 'linux' | 'windows';
@@ -415,6 +416,9 @@ export function runDesktopCargo(parsed: ParsedCliArgs): void {
     if (process.platform === 'darwin') {
       runCommand('/usr/bin/codesign', ['--verify', '--deep', '--strict', appPath], { cwd: SRC_TAURI_DIR });
       console.log(`[xkeel] 签名校验通过（ad-hoc）：${appPath}`);
+      const { version } = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as { version: string };
+      const update = packMacUpdate(appPath, version, spec.bundleTarget === 'darwin-x64' ? 'x64' : 'aarch64');
+      console.log(`[xkeel] 应用内更新包：${update} (${formatSize(totalBytes(update))})`);
     }
     runCommand(process.execPath, [bundleCheckScript, '--target', spec.bundleTarget], {
       cwd: ROOT,
